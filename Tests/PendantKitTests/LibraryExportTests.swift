@@ -146,7 +146,7 @@ final class LibraryExportTests: XCTestCase {
 
     // MARK: merged
 
-    private func entry(_ id: UUID, _ into: UUID) -> MergedRecordings.Entry { .init(id: id, into: into) }
+    private func entry(_ id: UUID, _ into: UUID) -> MergedRecordings.Entry { .init(id: id, into: into, at: now) }
 
     func testMergedKeepsOnlyGoneRecordingsThatPointIntoThisExport() {
         let target = recording()
@@ -245,9 +245,9 @@ final class LibraryExportTests: XCTestCase {
         let a = UUID(), b = UUID(), c = UUID()
         try merged.add(a, into: b)
         try merged.add(b, into: c)
-        XCTAssertEqual(try MergedRecordings(root: root).entries, [.init(id: a, into: b), .init(id: b, into: c)])
+        XCTAssertEqual(try MergedRecordings(root: root).entries.map { [$0.id, $0.into] }, [[a, b], [b, c]])
         try merged.add(a, into: c) // the same id again: replaced, not repeated
-        XCTAssertEqual(try merged.entries, [.init(id: b, into: c), .init(id: a, into: c)])
+        XCTAssertEqual(try merged.entries.map { [$0.id, $0.into] }, [[b, c], [a, c]])
     }
 
     func testAnUnreadableFileIsNeverReplacedByAddAndEntriesThrow() throws {

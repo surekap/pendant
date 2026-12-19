@@ -37,10 +37,17 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
         public let lines: [Line]
     }
 
+    /// One merge, as the other program reads it: only `id` and `into`.
+    public struct Merge: Encodable, Equatable, Sendable {
+        public let id: UUID
+        public let into: UUID
+        public init(id: UUID, into: UUID) { self.id = id; self.into = into }
+    }
+
     public let version = 1
     public let exportedAt: Date
     public let recordings: [Recording]
-    public let merged: [MergedRecordings.Entry]
+    public let merged: [Merge]
 
     private enum CodingKeys: String, CodingKey { case version, exportedAt, recordings, merged }
 
@@ -52,7 +59,13 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
     public static func make(recordings: [LibraryRecording], owner: OwnerProfile, merged: [MergedRecordings.Entry], now: Date) -> LibraryExport {
         let library = Set(recordings.map(\.id))
         var target: [UUID: UUID] = [:]
-        for entry in merged { target[entry.id] = entry.into } // the last entry for an id wins
+        let changedAt = Dictionary(recordings.map { ($0.id, $0.audioChangedAt) }, uniquingKeysWith: { first, _ in first })
+        for entry in merged { // the last entry for an id wins
+            // A recording in the library whose audio changed after the entry was written is used again: the entry is out
+            // of date and counts for nothing, also as a step in the chain of another recording.
+            if let later = changedAt[entry.id] ?? nil, later > entry.at { target[entry.id] = nil; continue }
+            target[entry.id] = entry.into
+        }
         let ends = target.keys.reduce(into: [UUID: UUID]()) { result, id in
             if case .target(let end)? = chainEnd(of: id, in: target, library: library) { result[id] = end }
         }
@@ -67,7 +80,7 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
                              endedAt: recording.endedAt ?? last.end, lines: lines)
         }.sorted { ($0.startedAt, $0.id.uuidString) < ($1.startedAt, $1.id.uuidString) }
         let exportedIDs = Set(exported.map(\.id))
-        let entries = ends.filter { exportedIDs.contains($0.value) }.map { MergedRecordings.Entry(id: $0.key, into: $0.value) }
+        let entries = ends.filter { exportedIDs.contains($0.value) }.map { Merge(id: $0.key, into: $0.value) }
             .sorted { $0.id.uuidString < $1.id.uuidString }
         return LibraryExport(exportedAt: now, recordings: exported, merged: entries)
     }

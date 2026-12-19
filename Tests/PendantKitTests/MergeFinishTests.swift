@@ -28,7 +28,7 @@ final class MergeFinishTests: XCTestCase {
     func testASuccessfulMergeWritesEveryEntryAndDeletesTheOthers() async throws {
         let first = ready("joined"), a = ready("a", started: -3000), b = ready("b", started: -2000)
         for r in [first, a, b] { try await store.create(r) }
-        let failed = try await MergedRecordings(root: root).finishMerge([a.id, b.id], into: first.id, store: store)
+        let failed = try await MergedRecordings(root: root).finishMerge([a.id, b.id], into: first.id, store: store, at: now)
         XCTAssertEqual(failed, [])
         let export = try exportNow()
         XCTAssertEqual(export.recordings.map(\.id), [first.id])
@@ -42,7 +42,7 @@ final class MergeFinishTests: XCTestCase {
         let file = root.appendingPathComponent("merged-recordings.json")
         try Data("garbage".utf8).write(to: file)
         do {
-            _ = try await MergedRecordings(root: root).finishMerge([a.id, b.id], into: first.id, store: store)
+            _ = try await MergedRecordings(root: root).finishMerge([a.id, b.id], into: first.id, store: store, at: now)
             XCTFail("should throw")
         } catch {}
         let left = await store.recordings().map(\.id)
@@ -56,7 +56,7 @@ final class MergeFinishTests: XCTestCase {
         try Data("not a folder".utf8).write(to: root.appendingPathComponent(".trash")) // a delete that moves this audio cannot work
         let first = ready("joined"), stuck = ready("stuck", media: "m/audio.wav", started: -3000), b = ready("b", started: -2000)
         for r in [first, stuck, b] { try await store.create(r) }
-        let failed = try await MergedRecordings(root: root).finishMerge([stuck.id, b.id], into: first.id, store: store)
+        let failed = try await MergedRecordings(root: root).finishMerge([stuck.id, b.id], into: first.id, store: store, at: now)
         XCTAssertEqual(failed, [stuck.id])
         let left = await store.recordings().map(\.id)
         XCTAssertEqual(Set(left), [first.id, stuck.id])
@@ -69,9 +69,9 @@ final class MergeFinishTests: XCTestCase {
         var target = ready("t")
         target.audioChangedAt = now.addingTimeInterval(-10)
         let k = ready("k")
-        let result = LibraryExport.make(recordings: [target, k], owner: OwnerProfile(), merged: [.init(id: k.id, into: target.id)], now: now)
+        let result = LibraryExport.make(recordings: [target, k], owner: OwnerProfile(), merged: [.init(id: k.id, into: target.id, at: now)], now: now)
         XCTAssertEqual(result.recordings, [])
-        let later = LibraryExport.make(recordings: [target, k], owner: OwnerProfile(), merged: [.init(id: k.id, into: target.id)], now: now.addingTimeInterval(3600))
+        let later = LibraryExport.make(recordings: [target, k], owner: OwnerProfile(), merged: [.init(id: k.id, into: target.id, at: now)], now: now.addingTimeInterval(3600))
         XCTAssertEqual(later.recordings.map(\.id), [target.id])
         XCTAssertEqual(later.merged, [.init(id: k.id, into: target.id)])
     }
@@ -79,11 +79,11 @@ final class MergeFinishTests: XCTestCase {
     func testAnEntryWhoseTargetIsNotInTheLibraryOrIsALoopHasNoEffect() {
         let k = ready("k"), other = ready("o", started: -100)
         let gone = UUID()
-        let stale = LibraryExport.make(recordings: [k], owner: OwnerProfile(), merged: [.init(id: k.id, into: gone)], now: now)
+        let stale = LibraryExport.make(recordings: [k], owner: OwnerProfile(), merged: [.init(id: k.id, into: gone, at: now)], now: now)
         XCTAssertEqual(stale.recordings.map(\.id), [k.id])
         XCTAssertEqual(stale.merged, [])
         let loop = LibraryExport.make(recordings: [k, other], owner: OwnerProfile(),
-                                      merged: [.init(id: k.id, into: other.id), .init(id: other.id, into: k.id)], now: now)
+                                      merged: [.init(id: k.id, into: other.id, at: now), .init(id: other.id, into: k.id, at: now)], now: now)
         XCTAssertEqual(loop.recordings.count, 2, "no text may disappear because of a loop")
         XCTAssertEqual(loop.merged, [])
     }
@@ -91,7 +91,7 @@ final class MergeFinishTests: XCTestCase {
     func testAChainThroughAKeptRecordingEndsAtTheLastOne() {
         let a = ready("a", started: -300), b = ready("b", started: -200), c = ready("c", started: -100)
         let result = LibraryExport.make(recordings: [a, b, c], owner: OwnerProfile(),
-                                        merged: [.init(id: a.id, into: b.id), .init(id: b.id, into: c.id)], now: now)
+                                        merged: [.init(id: a.id, into: b.id, at: now), .init(id: b.id, into: c.id, at: now)], now: now)
         XCTAssertEqual(result.recordings.map(\.id), [c.id])
         XCTAssertEqual(result.merged, [.init(id: a.id, into: c.id), .init(id: b.id, into: c.id)].sorted { $0.id.uuidString < $1.id.uuidString })
     }
@@ -138,7 +138,7 @@ final class MergeFinishTests: XCTestCase {
                                  TranscriptSegment(startTime: 5, endTime: 6, text: "Bye.")],
             speakerNames: ["Speaker 1": "Anna"])
         r.audioChangedAt = now.addingTimeInterval(-7200)
-        let json = try LibraryExport.make(recordings: [r], owner: OwnerProfile(), merged: [.init(id: gone, into: id)], now: now).json()
+        let json = try LibraryExport.make(recordings: [r], owner: OwnerProfile(), merged: [.init(id: gone, into: id, at: now)], now: now).json()
         let expected = """
         {
           "exportedAt" : "2026-12-20T09:00:00Z",
@@ -177,5 +177,70 @@ final class MergeFinishTests: XCTestCase {
 
         """
         XCTAssertEqual(String(decoding: json, as: UTF8.self), expected)
+    }
+
+    // MARK: a leftover recording that is used again
+
+    private func make(_ list: [LibraryRecording], _ entries: [MergedRecordings.Entry]) -> LibraryExport {
+        LibraryExport.make(recordings: list, owner: OwnerProfile(), merged: entries, now: now)
+    }
+
+    func testALeftoverThatWasSplitOrReSyncedAfterTheEntryIsExportedAgain() {
+        let first = ready("joined"), at = now.addingTimeInterval(-3600)
+        var leftover = ready("later piece", started: -3000)
+        leftover.audioChangedAt = at.addingTimeInterval(60) // synced, cut or merged after the entry was written
+        let result = make([first, leftover], [.init(id: leftover.id, into: first.id, at: at)])
+        XCTAssertEqual(Set(result.recordings.map(\.id)), [first.id, leftover.id])
+        XCTAssertEqual(result.merged, [], "the other program must not be told to delete it")
+    }
+
+    func testALeftoverThatDidNotChangeStaysOutOfTheExport() {
+        let first = ready("joined"), at = now.addingTimeInterval(-3600)
+        var leftover = ready("old", started: -3000)
+        leftover.audioChangedAt = at.addingTimeInterval(-60)
+        let result = make([first, leftover], [.init(id: leftover.id, into: first.id, at: at)])
+        XCTAssertEqual(result.recordings.map(\.id), [first.id])
+        XCTAssertEqual(result.merged, [.init(id: leftover.id, into: first.id)])
+        leftover.audioChangedAt = nil // an older library: the entry counts
+        XCTAssertEqual(make([first, leftover], [.init(id: leftover.id, into: first.id, at: at)]).recordings.map(\.id), [first.id])
+    }
+
+    func testALeftoverUsedAsTheFirstOfANewMergeIsNotHiddenByItsOldEntry() {
+        let old = ready("old target", started: -100), at = now.addingTimeInterval(-3600)
+        var a = ready("A+B", started: -3000)
+        a.audioChangedAt = at.addingTimeInterval(1)
+        XCTAssertEqual(Set(make([old, a], [.init(id: a.id, into: old.id, at: at)]).recordings.map(\.id)), [old.id, a.id])
+    }
+
+    func testAChainThroughARecordingThatIsLiveAgainStopsThere() {
+        let first = ready("first", started: -100), at = now.addingTimeInterval(-3600)
+        var a = ready("A", started: -3000)
+        a.audioChangedAt = at.addingTimeInterval(1) // live again
+        let b = UUID()
+        let result = make([first, a], [.init(id: a.id, into: first.id, at: at), .init(id: b, into: a.id, at: at)])
+        XCTAssertEqual(Set(result.recordings.map(\.id)), [first.id, a.id])
+        XCTAssertEqual(result.merged, [.init(id: b, into: a.id)])
+    }
+
+    func testAChangeJustBeforeOrJustAfterTheEntrySurvivesTheStoreAndTheFile() async throws {
+        let first = ready("joined"), at = Date(timeIntervalSince1970: 1_797_000_000.123456)
+        var before = ready("before", started: -3000), after = ready("after", started: -2000)
+        before.audioChangedAt = at.addingTimeInterval(-0.001)
+        after.audioChangedAt = at.addingTimeInterval(0.001)
+        for r in [first, before, after] { try await store.create(r) }
+        try MergedRecordings(root: root).add(before.id, into: first.id, at: at)
+        try MergedRecordings(root: root).add(after.id, into: first.id, at: at)
+        XCTAssertEqual(try MergedRecordings(root: root).entries.map(\.at), [at, at])
+        let export = try exportNow()
+        XCTAssertEqual(Set(export.recordings.map(\.id)), [first.id, after.id])
+        XCTAssertEqual(export.merged.map(\.id), [before.id])
+    }
+
+    func testTheJSONOfAMergeHasOnlyIDAndInto() throws {
+        let first = ready("joined"), gone = UUID()
+        let data = try make([first], [.init(id: gone, into: first.id, at: now)]).json()
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let merged = try XCTUnwrap((object["merged"] as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(merged.keys), ["id", "into"])
     }
 }

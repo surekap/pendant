@@ -252,7 +252,6 @@ func run(_ raw: [String]) async throws {
     // These two never open the store: opening it creates the library folder, and the export must change nothing.
     if command == "export" || command == "export-done" {
         if command == "export" { // checks the folder itself
-
             let json = try LibraryExport.read(root: root).json()
             signal(SIGPIPE, SIG_IGN) // a closed pipe must be an error here, not a silent stop
             try FileHandle.standardOutput.write(contentsOf: json)

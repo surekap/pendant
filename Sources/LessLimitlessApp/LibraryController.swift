@@ -1579,7 +1579,7 @@ extension LibraryController {
             if !failed.isEmpty {
                 errorMessage = "Could not remove \(failed.count) merged recording(s). Their text is in the merged recording, so you can delete them by hand."
             }
-        } catch { errorMessage = "Could not remove a merged recording. The merge could not be noted, so the old recordings were kept. You can delete them by hand." }
+        } catch { errorMessage = "The recordings were joined, but the merge could not be noted, so the old recordings were kept. Their text is now in the library twice. Delete the old recordings by hand, and remove them in SecondBrain too if they are there." }
         await reload()
         await finishCutting(ids: [first.id], job: job, summaryBackend: summaryBackend)
         return true
