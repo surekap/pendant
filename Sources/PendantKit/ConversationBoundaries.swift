@@ -9,15 +9,17 @@ public struct ConversationBoundaries: Sendable, Equatable {
         var joinBefore: [String]
     }
 
-    private let fileURL: URL
+    private let file: GuardedFile
+    /// Where a file that could not be read was put. It is never overwritten; the lists start empty then.
+    public var damagedFile: URL? { file.damagedCopy }
     /// Pages where a new conversation always starts.
     public private(set) var splitBefore: Set<String>
     /// Pages where the silence-gap rule must not start a new conversation.
     public private(set) var joinBefore: Set<String>
 
     public init(fileURL: URL) {
-        self.fileURL = fileURL
-        let stored = (try? JSONDecoder().decode(Stored.self, from: Data(contentsOf: fileURL)))
+        var stored: Stored?
+        file = GuardedFile(fileURL) { stored = try JSONDecoder().decode(Stored.self, from: $0) }
         splitBefore = Set(stored?.splitBefore ?? [])
         joinBefore = Set(stored?.joinBefore ?? [])
     }
@@ -47,10 +49,12 @@ public struct ConversationBoundaries: Sendable, Equatable {
     private mutating func save(split: Set<String>, join: Set<String>) throws {
         guard split != splitBefore || join != joinBefore else { return }
         let data = try JSONEncoder().encode(Stored(splitBefore: split.sorted(), joinBefore: join.sorted()))
-        try data.write(to: fileURL, options: .atomic)
+        try file.write(data)
         splitBefore = split
         joinBefore = join
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.splitBefore == rhs.splitBefore && lhs.joinBefore == rhs.joinBefore }
 
     /// An assembler for how things would be after `join(at: keys)`, to look before committing to it.
     public func assembler(encounterGapMilliseconds: UInt64, afterJoining keys: [String]) -> PendantSessionAssembler {

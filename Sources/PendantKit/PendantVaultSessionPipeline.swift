@@ -1,4 +1,5 @@
 import Crypto
+import Domain
 import Foundation
 
 /// A page that could not safely contribute to a session archive.
@@ -145,30 +146,38 @@ public struct PendantVaultSessionPipelineReport: Equatable, Sendable {
 
 /// Loads persisted raw pages, verifies them again, and creates immutable Opus archives.
 /// It never acknowledges the pendant. It modifies the raw page vault only through
-/// `removePages`, for a deletion the user approved.
+/// `removeDeletedPages`, for a deletion the user approved.
 public struct PendantVaultSessionPipeline {
     private let ledger: PendantPageLedger
     private let parser: FlashPageParser
     private let assembler: PendantSessionAssembler
+    private let deleted: DeletedEncounterRegistry?
+    private let library: [LibraryRecording]
 
     /// `assembler` carries the encounter gap: the silence after which the next page
-    /// starts a new recording.
-    public init(ledger: PendantPageLedger, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler()) {
+    /// starts a new recording. `deleted` has the pages the user deleted; they are left out of every encounter, unless
+    /// a recording in `library` (all recordings there are) holds them.
+    public init(
+        ledger: PendantPageLedger, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler(),
+        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = []
+    ) {
         self.ledger = ledger
         self.parser = parser
         self.assembler = assembler
+        self.deleted = deleted
+        self.library = library
     }
 
     public init(ledger: PendantPageLedger) throws {
         self.init(ledger: ledger, parser: try FlashPageParser())
     }
 
-    public init(vaultRootURL: URL, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
-        self.init(ledger: try PendantPageLedger.shared(rootURL: vaultRootURL), parser: parser, assembler: assembler)
-    }
-
-    public init(vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler()) throws {
-        try self.init(vaultRootURL: vaultRootURL, parser: FlashPageParser(), assembler: assembler)
+    public init(
+        vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler(),
+        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = []
+    ) throws {
+        self.init(ledger: try PendantPageLedger.shared(rootURL: vaultRootURL), parser: try FlashPageParser(),
+                  assembler: assembler, deleted: deleted, library: library)
     }
 
     /// Builds archives below the caller-owned root. Failed ledger records are reported and excluded;
@@ -202,7 +211,8 @@ public struct PendantVaultSessionPipeline {
     ///
     /// Encounters are worked out from what is known about each page (`PendantPageIndex`), so pages that were read
     /// before are not read again. Encounters with no sound are reported as skipped.
-    public func describeForLibrary(skippingEncounterKeys: Set<String> = []) -> PendantLibrarySyncReport {
+    /// Pages the user deleted are left out, so they do not come back when the pendant sends them again.
+    public func describeForLibrary() -> PendantLibrarySyncReport {
         let load = metadataSessions()
         var exported: [PendantLibraryExportedSession] = []
         var skipped: [PendantSkippedEmptySession] = []
@@ -210,8 +220,6 @@ public struct PendantVaultSessionPipeline {
         for failure in load.failures { lostByBurst[GroupKey(failure.identity), default: 0] += 1 }
 
         for session in load.sessions {
-            // Encounters the user deleted must not come back from pages the pendant re-sent.
-            if !skippingEncounterKeys.isDisjoint(with: Self.pageKeys(for: session)) { continue }
             guard let archiveID = try? Self.archiveID(for: session, ledger: ledger) else { continue }
             if session.contributions.allSatisfy({ $0.sampleCounts.isEmpty }) {
                 skipped.append(PendantSkippedEmptySession(manifestIndex: session.index, archiveID: archiveID))
@@ -242,10 +250,14 @@ public struct PendantVaultSessionPipeline {
     public func exportEncounter(archiveID: String, wavRootURL: URL, encounterKey: String? = nil) throws -> DecodedSessionExport {
         let exporter = try DecodedSessionExporter(rootURL: wavRootURL)
         if let existing = exporter.existingExport(sessionID: archiveID) { return existing }
-        let sessions = metadataSessions().sessions
-        let current = sessions.first { (try? Self.archiveID(for: $0, ledger: ledger)) == archiveID }
-        guard let session = current ?? encounterKey.flatMap({ key in
-            sessions.first { Self.encounterKey(for: $0) == key }.flatMap { prefix(of: $0, matching: archiveID) }
+        let load = metadataSessions()
+        let current = load.sessions.first { (try? Self.archiveID(for: $0, ledger: ledger)) == archiveID }
+        // The pages of the recording's last import are found also when the encounter has grown, or is now a part of
+        // another one (after a merge, or with a longer gap).
+        guard let session = current ?? encounterKey.flatMap({ load.map.run(startingAt: $0, archiveID: archiveID) }).map({ pages in
+            PendantSessionManifest(index: 0, contributions: pages.map {
+                PendantSessionPageContribution(identity: $0.identity, timestamp: $0.timestamp, sampleCounts: [])
+            }, openingBoundary: nil, closingBoundary: nil)
         }) else {
             throw DecodedSessionExporterError.unknownSession(archiveID)
         }
@@ -262,18 +274,35 @@ public struct PendantVaultSessionPipeline {
         Set(metadataSessions().sessions.compactMap { try? Self.archiveID(for: $0, ledger: ledger) })
     }
 
-    /// Deletes the pages of recordings the user deleted (`deletedKeys`), when every page of the encounter was received
-    /// before `cutoff`. Silent pages are never removed here: nothing proves they hold no sound the app could not
-    /// decode, and the Mac may be the only copy. Returns the number of pages removed.
+    /// Removes pages that the user deleted from the vault, and returns how many. A page is removed only if it is in the
+    /// list of deleted pages and no recording in the library holds it, or may hold it. With `receivedBefore` only
+    /// pages the Mac got before that time go. Silent pages that were not deleted are never removed: nothing proves
+    /// they hold no sound the app could not decode, and the Mac may be the only copy.
     @discardableResult
-    public func removePagesOfDeletedRecordings(deletedKeys: Set<String>, receivedBefore cutoff: Date) throws -> Int {
-        var identities: [PendantPageIdentity] = []
-        for session in metadataSessions().sessions {
-            guard !deletedKeys.isDisjoint(with: Self.pageKeys(for: session)) else { continue }
-            let settled = session.contributions.allSatisfy { ledger.record(for: $0.identity).map { $0.receivedAt < cutoff } ?? false }
-            if settled { identities += session.contributions.map(\.identity) }
-        }
-        return identities.isEmpty ? 0 : try ledger.remove(identities)
+    public func removeDeletedPages(receivedBefore cutoff: Date? = nil) throws -> Int {
+        guard let deleted, !deleted.isEmpty else { return 0 }
+        let candidates = ledger.records.filter { record in
+            (cutoff.map { record.receivedAt < $0 } ?? true) && deleted.contains(record.identity)
+        }.map(\.identity)
+        guard !candidates.isEmpty else { return 0 }
+        let holders = pageHolders(of: library)
+        return try ledger.remove(candidates.filter { !holders.mayBeHeld($0) })
+    }
+
+    /// Who holds which page, for a delete.
+    func pageHolders(of recordings: [LibraryRecording]) -> PageHolders { PageHolders(recordings, in: pageMap()) }
+    func pageMap() -> VaultPageMap { metadataSessions().map }
+
+    /// Pages of recordings whose audio was deleted by an older version, which did not note the pages: they must not
+    /// come back either. Pages that a recording with audio holds are left out.
+    public func unnotedPagesOfDeletedAudio() -> [DeletedPage] {
+        let textOnly = library.filter { $0.mediaRelativePath == nil }
+        guard textOnly.contains(where: { if case .pendant = $0.source { return true } else { return false } }) else { return [] }
+        let map = pageMap()
+        let pages = textOnly.flatMap(map.pagesOfDeletedAudio(of:)).filter { !(deleted?.contains($0.identity, key: $0.key) ?? false) }
+        guard !pages.isEmpty else { return [] }
+        let holders = PageHolders(library, in: map)
+        return pages.filter { !holders.mayBeHeld($0.identity) }.map(\.deleted)
     }
 
     /// The pages of an encounter worked out from facts, read for real: each raw file is read, checked against the
@@ -309,6 +338,8 @@ public struct PendantVaultSessionPipeline {
         let sessions: [PendantSessionManifest]
         let failures: [PendantVaultSessionPageFailure]
         let diagnostics: [PendantSessionDiagnostic]
+        /// Every usable page, also the deleted ones that are still in the vault.
+        let map: VaultPageMap
     }
 
     /// The encounters, from what is known about each page. Pages the index has not seen are read once. A page that
@@ -354,8 +385,17 @@ public struct PendantVaultSessionPipeline {
             }
             pages.append(PendantSessionPage(identity: identity, summary: FlashPageSummary(timestamp: trusted(record, known.timestamp), bootUptime: known.bootUptime, chunks: chunks)))
         }
-        let assembly = assembler.assemble(pages)
         let counts = Dictionary(uniqueKeysWithValues: facts.map { ($0.key, $0.value.sampleCounts) })
+        let hashes = Dictionary(uniqueKeysWithValues: candidates.map { ($0.identity, $0.rawPageHash) })
+        let effective = Dictionary(grouping: pages, by: \.identity.deviceID).values
+            .reduce(into: [PendantPageIdentity: UInt64]()) { $0.merge(PendantSessionAssembler.effectiveTimestamps($1)) { old, _ in old } }
+        let registry = deleted
+        let map = VaultPageMap(pages.map { page in
+            VaultPage(identity: page.identity, key: page.identity.stableKey, rawPageHash: hashes[page.identity] ?? "",
+                      timestamp: page.summary.timestamp, time: effective[page.identity],
+                      samples: (counts[page.identity] ?? []).reduce(0, +))
+        }, isDeleted: { registry?.contains($0.identity, key: $0.key) ?? false })
+        let assembly = assembler.assemble(pages, deleted: deletedPages(in: map))
         let sessions = assembly.sessions.map { session in
             PendantSessionManifest(
                 index: session.index,
@@ -366,7 +406,19 @@ public struct PendantVaultSessionPipeline {
                 closingBoundary: session.closingBoundary
             )
         }
-        return MetadataLoad(sessions: sessions, failures: failures, diagnostics: assembly.diagnostics)
+        return MetadataLoad(sessions: sessions, failures: failures, diagnostics: assembly.diagnostics, map: map)
+    }
+
+    /// The pages to leave out: every deleted page, with its place in time. A page that a recording in the library
+    /// certainly holds is not deleted, whatever the list says: the app can stop between noting the pages and
+    /// deleting the recording.
+    private func deletedPages(in map: VaultPageMap) -> [DeletedPage] {
+        guard let deleted, !deleted.isEmpty else { return [] }
+        let here = map.devices.joined().filter { deleted.contains($0.identity, key: $0.key) }
+        let known = Set(here.map(\.identity))
+        let holders = here.isEmpty ? nil : PageHolders(library, in: map)
+        return here.filter { !(holders?.isHeld($0.identity) ?? false) }.map(\.deleted)
+            + deleted.pages.filter { !known.contains($0.identity) }
     }
 
     private func placeholderAudio(start: Bool, stop: Bool, packet: Bool) -> FlashPageAudio {
@@ -441,32 +493,6 @@ public struct PendantVaultSessionPipeline {
         }.map(Self.encounterKey(for:))
     }
 
-    /// Permanently removes every vault page of one encounter. Only for an explicit,
-    /// user-approved deletion; see `PendantPageLedger.remove`. Returns the pages removed.
-    @discardableResult
-    public func removePages(forEncounterKey key: String) throws -> Int {
-        try removePages(forEncounterKeys: [key])
-    }
-
-    /// Removes the pages of every encounter that any of `keys` belongs to, working out the encounters once.
-    @discardableResult
-    public func removePages(forEncounterKeys keys: [String]) throws -> Int {
-        let wanted = Set(keys)
-        let identities = timestampSessions()
-            .filter { !wanted.isDisjoint(with: Self.pageKeys(for: $0)) }
-            .flatMap { $0.contributions.map(\.identity) }
-        guard !identities.isEmpty else { return 0 }
-        // A page that could not be used belongs to no encounter, so it would stay behind once the rest of its burst
-        // is gone. Take it too, unless other usable pages of that burst remain.
-        let removing = Set(identities)
-        let all = ledger.records
-        let stillUsable = Set(all.filter { !removing.contains($0.identity) && $0.state != .failed }.map { GroupKey($0.identity) })
-        let leftovers = all.filter { record in
-            !removing.contains(record.identity) && removing.contains { GroupKey($0) == GroupKey(record.identity) } && !stillUsable.contains(GroupKey(record.identity))
-        }.map(\.identity)
-        return try ledger.remove(identities + leftovers)
-    }
-
     /// The encounters as the assembler cuts them, from what is known about each page. A page that failed, whose
     /// file is gone or that cannot be read is left out on its own; the rest of its burst stays.
     private func timestampSessions() -> [PendantSessionManifest] { metadataSessions().sessions }
@@ -519,24 +545,8 @@ public struct PendantVaultSessionPipeline {
         Set(session.contributions.map { pageKey(for: $0.identity) })
     }
 
-    // A live pendant can append pages between import and transcription. Only rebuild the
-    // exact prefix whose ordered identities and raw hashes match the original cache ID.
-    private func prefix(of session: PendantSessionManifest, matching archiveID: String) -> PendantSessionManifest? {
-        var digest = SHA256()
-        for (index, page) in session.contributions.dropLast().enumerated() {
-            guard let bytes = try? Self.archiveComponent(page.identity, first: index == 0, ledger: ledger) else { return nil }
-            digest.update(data: bytes)
-            if Self.archiveName(digest) == archiveID {
-                return PendantSessionManifest(index: session.index, contributions: Array(session.contributions.prefix(index + 1)),
-                                              openingBoundary: session.openingBoundary, closingBoundary: nil)
-            }
-        }
-        return nil
-    }
-
-    private static func archiveComponent(_ identity: PendantPageIdentity, first: Bool, ledger: PendantPageLedger) throws -> Data {
-        guard let record = ledger.record(for: identity) else { throw PendantPageLedgerError.missingPage(identity) }
-        let fields = [identity.deviceID, identity.sessionID, identity.runID, String(identity.sequence), String(identity.pageIndex), record.rawPageHash]
+    static func archiveComponent(_ identity: PendantPageIdentity, rawPageHash: String, first: Bool) -> Data {
+        let fields = [identity.deviceID, identity.sessionID, identity.runID, String(identity.sequence), String(identity.pageIndex), rawPageHash]
         return Data(((first ? "" : "\u{1E}") + fields.joined(separator: "\u{1F}")).utf8)
     }
 
@@ -547,7 +557,8 @@ public struct PendantVaultSessionPipeline {
     private static func archiveID(for session: PendantSessionManifest, ledger: PendantPageLedger) throws -> String {
         var digest = SHA256()
         for (index, page) in session.contributions.enumerated() {
-            digest.update(data: try archiveComponent(page.identity, first: index == 0, ledger: ledger))
+            guard let record = ledger.record(for: page.identity) else { throw PendantPageLedgerError.missingPage(page.identity) }
+            digest.update(data: archiveComponent(page.identity, rawPageHash: record.rawPageHash, first: index == 0))
         }
         return archiveName(digest)
     }

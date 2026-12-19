@@ -43,6 +43,8 @@ public enum PendantSessionBoundary: Equatable, Sendable {
     case timestampGap(previous: PendantPageIdentity, next: PendantPageIdentity)
     /// The user cut the recording here.
     case manualSplit(PendantPageIdentity)
+    /// The user deleted what was recorded just before this page.
+    case afterDeletedPage(PendantPageIdentity)
 }
 
 public enum PendantSessionDiagnostic: Equatable, Sendable {
@@ -103,13 +105,16 @@ public struct PendantSessionAssembler: Sendable {
         self.suppressedSplitKeys = suppressedSplitKeys
     }
 
-    public func assemble(_ pages: [PendantSessionPage]) -> PendantSessionAssembly {
+    /// `deleted` are pages the user deleted, in `pages` or already gone. They are left out, and what lies before and
+    /// after one of them is never in the same encounter, also when the gap is short or the user joined them before.
+    public func assemble(_ pages: [PendantSessionPage], deleted: [DeletedPage] = []) -> PendantSessionAssembly {
         let grouped = Dictionary(grouping: pages, by: GroupKey.init)
         var sessions: [PendantSessionManifest] = []
         var diagnostics: [PendantSessionDiagnostic] = []
 
+        let deletedByDevice = Dictionary(grouping: deleted, by: \.identity.deviceID)
         for key in grouped.keys.sorted() {
-            let result = assembleGroup(grouped[key] ?? [])
+            let result = assembleGroup(grouped[key] ?? [], deleted: deletedByDevice[key.deviceID] ?? [])
             diagnostics.append(contentsOf: result.diagnostics)
             for session in result.sessions {
                 sessions.append(PendantSessionManifest(
@@ -127,15 +132,27 @@ public struct PendantSessionAssembler: Sendable {
     /// timestamp gap splits it into encounters; `didStartRecording`/`didStopRecording`
     /// fire once per burst on real firmware and are recorded as provenance on the
     /// opening/closing page of an encounter, never as a split trigger.
-    private func assembleGroup(_ pages: [PendantSessionPage]) -> PendantSessionAssembly {
+    private func assembleGroup(_ pages: [PendantSessionPage], deleted: [DeletedPage]) -> PendantSessionAssembly {
         let effective = Self.effectiveTimestamps(pages)
-        let ordered = pages.sorted { isOrderedBefore($0, $1, effective: effective) }
+        let gone = Set(deleted.map(\.identity))
+        let ordered = pages.filter { !gone.contains($0.identity) }
+            .map { (page: $0, position: PendantPagePosition($0.identity, time: effective[$0.identity])) }
+            .sorted { $0.position < $1.position }
+        let deletedPositions = deleted.map { PendantPagePosition($0.identity, time: $0.time) }.sorted()
+        var nextDeleted = 0
         var sessions: [PendantSessionManifest] = []
         var diagnostics: [PendantSessionDiagnostic] = []
         var contributions: [PendantSessionPageContribution] = []
         var openingBoundary: PendantSessionBoundary?
         var pendingClosing: PendantSessionBoundary?
         var previous: PendantSessionPage?
+
+        /// True when a deleted page lies between the last page and this one. Pages come in order, so one pass is enough.
+        func passesDeletedPage(before position: PendantPagePosition) -> Bool {
+            let start = nextDeleted
+            while nextDeleted < deletedPositions.count, deletedPositions[nextDeleted] < position { nextDeleted += 1 }
+            return nextDeleted > start
+        }
 
         func finish(_ closingBoundary: PendantSessionBoundary?) {
             guard !contributions.isEmpty else { return }
@@ -150,7 +167,8 @@ public struct PendantSessionAssembler: Sendable {
             pendingClosing = nil
         }
 
-        for page in ordered {
+        for (page, position) in ordered {
+            let afterDeleted = passesDeletedPage(before: position)
             let audio = page.summary.chunks.compactMap(\.audioData)
             let hasStart = audio.contains { $0.didStartRecording == true }
             let hasStop = audio.contains { $0.didStopRecording == true }
@@ -170,9 +188,10 @@ public struct PendantSessionAssembler: Sendable {
                     // this split an untimed page could join two encounters.
                     gap = !(key.map(suppressedSplitKeys.contains) ?? false)
                 }
-                if forced || gap {
+                if forced || gap || afterDeleted {
                     let boundary: PendantSessionBoundary = forced
                         ? .manualSplit(page.identity)
+                        : afterDeleted ? .afterDeletedPage(page.identity)
                         : .timestampGap(previous: previous.identity, next: page.identity)
                     finish(pendingClosing ?? boundary)
                     openingBoundary = boundary
@@ -236,19 +255,6 @@ public struct PendantSessionAssembler: Sendable {
         return result
     }
 
-    /// Total order across a whole encounter, which may span many bursts (and thus many sessionIDs/sequence counters):
-    /// by effective timestamp (pages with none first), then sessionID (numeric, since it restarts per burst), then
-    /// sequence, then pageIndex. Every key is compared the same way for every pair, so the order is consistent.
-    private func isOrderedBefore(_ lhs: PendantSessionPage, _ rhs: PendantSessionPage, effective: [PendantPageIdentity: UInt64]) -> Bool {
-        let l = effective[lhs.identity] ?? 0, r = effective[rhs.identity] ?? 0
-        if l != r { return l < r }
-        let lSessionID = lhs.identity.sessionID, rSessionID = rhs.identity.sessionID
-        if let l = Int(lSessionID), let r = Int(rSessionID), l != r { return l < r }
-        if lSessionID != rSessionID { return lSessionID < rSessionID }
-        if lhs.identity.sequence != rhs.identity.sequence { return lhs.identity.sequence < rhs.identity.sequence }
-        return lhs.identity.pageIndex < rhs.identity.pageIndex
-    }
-
     private struct GroupKey: Hashable, Comparable {
         let deviceID: String
 
@@ -257,5 +263,32 @@ public struct PendantSessionAssembler: Sendable {
         }
 
         static func < (lhs: GroupKey, rhs: GroupKey) -> Bool { lhs.deviceID < rhs.deviceID }
+    }
+}
+
+/// The place of a page among all pages of its device: a total order across bursts (and thus across sessionIDs and
+/// sequence counters). By effective timestamp (pages with none first), then sessionID (numeric, since it restarts per
+/// burst), then sequence, then pageIndex. Every key is compared the same way for every pair, so the order is consistent.
+struct PendantPagePosition: Comparable {
+    let time: UInt64
+    let sessionID: String
+    private let sessionNumber: Int?
+    let sequence: Int
+    let pageIndex: Int
+
+    init(_ identity: PendantPageIdentity, time: UInt64?) {
+        self.time = time ?? 0
+        sessionID = identity.sessionID
+        sessionNumber = Int(identity.sessionID)
+        sequence = identity.sequence
+        pageIndex = identity.pageIndex
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.time != rhs.time { return lhs.time < rhs.time }
+        if let l = lhs.sessionNumber, let r = rhs.sessionNumber, l != r { return l < r }
+        if lhs.sessionID != rhs.sessionID { return lhs.sessionID < rhs.sessionID }
+        if lhs.sequence != rhs.sequence { return lhs.sequence < rhs.sequence }
+        return lhs.pageIndex < rhs.pageIndex
     }
 }

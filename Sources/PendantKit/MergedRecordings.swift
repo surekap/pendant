@@ -1,3 +1,4 @@
+import Domain
 import Foundation
 
 /// Which recording was merged into which. It is kept in `merged-recordings.json`, next to `library.json`. When the app
@@ -45,6 +46,21 @@ public struct MergedRecordings: Sendable {
     /// Notes that `id` was merged into `into`. An older entry for the same `id` is replaced. The library folder must
     /// exist. Two processes that add at the same time wait for each other.
     public func add(_ id: UUID, into: UUID, at: Date = Date()) throws { try addAll([id], into: into, at: at) }
+
+    /// The recordings of `leftovers` that still need a note that their audio, and so their text, is now in `target`.
+    /// One whose note is already there, and not out of date, needs none.
+    public static func unnoted(_ leftovers: [LibraryRecording], into target: UUID, entries: [Entry]) -> [UUID] {
+        leftovers.filter { recording in !entries.contains { $0.into == target && isCurrent($0, for: recording) } }.map(\.id)
+    }
+
+    /// True while an entry says that `recording` is merged away.
+    public static func isMergedAway(_ recording: LibraryRecording, entries: [Entry]) -> Bool {
+        entries.contains { isCurrent($0, for: recording) }
+    }
+
+    private static func isCurrent(_ entry: Entry, for recording: LibraryRecording) -> Bool {
+        entry.id == recording.id && !(recording.audioChangedAt.map { $0 > entry.at } ?? false)
+    }
 
     /// Notes several merges in one atomic write: all of them or none.
     public func addAll(_ ids: [UUID], into: UUID, at: Date = Date()) throws {

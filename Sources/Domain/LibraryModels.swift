@@ -363,13 +363,21 @@ extension Collection where Element == LibraryRecording {
     /// none, so those match by an identical start time instead; when several do (the
     /// duplicates this fixes), the longest one wins so it is the one that keeps growing.
     public func recordingForPendantEncounter(keys: Set<String>, startedAt: Date?) -> LibraryRecording? {
-        // Several can match after a merge or split; the earliest is the one that carries the encounter on.
+        recordingsForPendantEncounter(keys: keys, startedAt: startedAt).first
+    }
+
+    /// Every recording that belongs to an encounter. Several can match after a merge that stopped half-way, or with a
+    /// longer gap between recordings. The first, the earliest one, carries the encounter on; the others are left over.
+    public func recordingsForPendantEncounter(keys: Set<String>, startedAt: Date?) -> [LibraryRecording] {
         let keyed = filter { $0.pendantEncounterKey.map(keys.contains) ?? false }
-        if let match = keyed.min(by: { $0.startedAt < $1.startedAt }) { return match }
-        guard let startedAt else { return nil }
+        if !keyed.isEmpty {
+            // The same order at every sync, also for equal start times, so that the first one never changes.
+            return keyed.sorted { ($0.startedAt, $0.createdAt, $0.id.uuidString) < ($1.startedAt, $1.createdAt, $1.id.uuidString) }
+        }
+        guard let startedAt else { return [] }
         return filter { recording in
             guard recording.pendantEncounterKey == nil, case .pendant = recording.source else { return false }
             return recording.startedAt == startedAt
-        }.max { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }
+        }.max { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }.map { [$0] } ?? []
     }
 }

@@ -36,7 +36,11 @@ final class LibraryController: ObservableObject {
     private var supersededWhileInUse: Set<String> = []
     /// False until the first read of the library has finished.
     @Published private(set) var hasLoaded = false
-    private var isSyncingPendant = false
+    /// True while an import or a delete works out which pages belong to which recording. One at a time: each must see the
+    /// result of the other.
+    private var isChangingPages = false
+    /// A message about a damaged file or a delete, shown as an alert until the user closes it.
+    @Published var notice: String?
     /// The gap that splits the pendant's pages into recordings, as last used. It decides the names of the audio files,
     /// so audio made on demand must use the same one as the sync that imported the recording.
     var encounterGapMilliseconds = PendantSessionAssembler.defaultEncounterGapMilliseconds
@@ -62,11 +66,32 @@ final class LibraryController: ObservableObject {
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
+        noteDamagedFiles([deletedEncounters.damagedFile, ConversationBoundaries(fileURL: root.appendingPathComponent("conversation-boundaries.json")).damagedFile])
         if store != nil { watchLibraryDirectory() }
         startup = Task {
             await reload()
             await recoverInterruptedWork()
         }
+    }
+
+    /// Says once that a file was damaged. The file is kept under another name, so the next load finds nothing wrong.
+    private func noteDamagedFiles(_ files: [URL?]) {
+        let names = files.compactMap { $0?.lastPathComponent }
+        guard !names.isEmpty else { return }
+        notice = "A file of the library could not be read. It was kept as \(names.joined(separator: " and ")), and Pendant goes on with an empty list. Deleted recordings that are still on the Pendant can come back, and cuts and merges can be undone by the next sync."
+    }
+
+    /// Returns when no import, delete, cut or merge is running.
+    private func waitForPageWork(alsoCutting: Bool) async {
+        while isChangingPages || (alsoCutting && isCuttingConversations) { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    /// What decides which pages belong to which recording, as it is now.
+    private func libraryPages(encounterGapMilliseconds: UInt64) async -> PendantLibraryPages {
+        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        noteDamagedFiles([boundaries.damagedFile])
+        return PendantLibraryPages(vaultRootURL: vaultRootURL, encounterGapMilliseconds: encounterGapMilliseconds, boundaries: boundaries,
+                                   deleted: deletedEncounters, library: await store?.recordings() ?? [])
     }
 
     /// The first load and the recovery of work that a quit interrupted.
@@ -189,8 +214,6 @@ final class LibraryController: ObservableObject {
             : await store.search(query)
     }
 
-    /// Deletes a recording for good: its audio, its pendant pages in the vault, and the
-    /// text. The encounter is remembered as deleted so the pendant cannot send it back.
     /// Saves only the fields the detail page edits, on top of the latest stored recording,
     /// so a stale page can never overwrite a newer transcript, summary or generated title.
     func saveEdits(of id: UUID, title: String, tags: [String], notes: String) async {
@@ -218,93 +241,59 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// Deletes a recording for good: its audio, the pendant pages it showed, and the text. The pages are remembered as
+    /// deleted, so the pendant cannot send them back.
     func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
         await deleteRecordings(ids: [recording.id], encounterGapMilliseconds: encounterGapMilliseconds)
     }
 
-    /// Deletes only a recording's audio and its pendant pages in the vault. Transcript,
-    /// summary, tasks, notes and tags stay, and later syncs leave the recording alone.
+    /// Deletes only a recording's audio and the pendant pages it showed. Transcript, summary, tasks, notes and tags
+    /// stay, and later syncs leave the recording alone.
     func deleteAudio(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
-        guard let store, recording.mediaRelativePath != nil else { return }
-        let activity = begin(.deleting, recording: recording.id)
-        defer { end(activity) }
-        guard let keys = await purgeVaultPages(of: [recording], encounterGapMilliseconds: encounterGapMilliseconds) else {
-            errorMessage = "Could not remove this recording's pendant pages, so its audio was kept"
-            return
-        }
-        do {
-            try await store.removeMedia(id: recording.id, pendantEncounterKey: keys.first)
-            await reload()
-        } catch {
-            errorMessage = "Could not delete the audio"
-        }
+        guard recording.mediaRelativePath != nil else { return }
+        await delete([recording.id], part: .audioOnly, encounterGapMilliseconds: encounterGapMilliseconds)
     }
 
-    /// Bulk delete for the Library view's multi-select mode. Calls the store
-    /// directly instead of looping `delete(_:)`, so N deletions cost one
-    /// `reload()`/`@Published` update, not N.
+    /// Bulk delete for the Library view's multi-select mode.
     // ponytail: still one library.json rewrite per item inside the store;
     // fine at this size (26 KB). Batch it in LocalLibraryStore if libraries
     // ever get large.
     @discardableResult
     func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
+        await delete(Array(ids), part: .recording, encounterGapMilliseconds: encounterGapMilliseconds)
+    }
+
+    /// The rules are in `RecordingDeletion`. Returns how many were deleted.
+    @discardableResult
+    private func delete(_ ids: [UUID], part: RecordingDeletion.Part, encounterGapMilliseconds: UInt64) async -> Int {
         guard let store else { return 0 }
-        let doomed = recordings.filter { ids.contains($0.id) }
-        // Their encounter keys go into the registry first, so a sync that runs before the pages are gone skips them
-        // (a recording from before keys existed has none; it is found by its start time in the cleanup below).
-        try? deletedEncounters.insert(doomed.compactMap(\.pendantEncounterKey))
-        var removed: [LibraryRecording] = []
-        for recording in doomed {
-            do {
-                try await store.delete(id: recording.id)
-                removed.append(recording)
-            } catch {
-                errorMessage = "Could not delete \(doomed.count - removed.count) recording(s)"
-            }
-        }
+        await waitForPageWork(alsoCutting: true)
+        isChangingPages = true
+        let activity = begin(.deleting, recording: part == .audioOnly ? ids.first : nil)
+        var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
+        let before = pages
+        let result = await Task.detached(priority: .userInitiated) {
+            await RecordingDeletion(store: store).delete(ids, part: part, deleted: before.deleted, pipeline: try? before.pipeline())
+        }.value
+        deletedEncounters = result.deleted
+        isChangingPages = false
+        if let message = result.report.message(for: part) { errorMessage = message; notice = message }
         await reload()
         // The rows are gone now. Removing the pages from the raw vault takes seconds, so it goes on behind them, shown
-        // in the sidebar.
-        if removed.contains(where: { if case .pendant = $0.source { return true } else { return false } }) {
-            let cleanup = begin(.deleting)
-            setStage("Removing the pendant's pages", for: cleanup)
-            Task {
-                await forgetPendantData(of: removed, encounterGapMilliseconds: encounterGapMilliseconds)
-                end(cleanup)
-            }
+        // in the sidebar. If it does not finish, the next import removes them after a day.
+        pages.deleted = result.deleted
+        pages.library = await store.recordings()
+        setStage("Removing the pendant's pages", for: activity)
+        let after = pages
+        Task {
+            let removed = await Task.detached(priority: .utility) { (try? after.pipeline().removeDeletedPages()) != nil }.value
+            if !removed { errorMessage = "Could not remove all pendant pages from the vault. The next syncs try again." }
+            end(activity)
         }
-        return removed.count
+        return result.report.done.count
     }
 
     private var vaultRootURL: URL { rootURL.appendingPathComponent("RawPageVault", isDirectory: true) }
-
-    /// Permanently removes the vault pages behind pendant recordings and returns their
-    /// encounter keys, or nil if the vault could not be opened or a removal failed.
-    /// Recordings imported before encounter keys existed are found by their start time.
-    private func purgeVaultPages(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async -> [String]? {
-        let pendant = recordings.filter { if case .pendant = $0.source { return true } else { return false } }
-        guard !pendant.isEmpty else { return [] }
-        let vaultRootURL = vaultRootURL
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
-        return await Task.detached(priority: .utility) { () -> [String]? in
-            guard let pipeline = try? PendantVaultSessionPipeline(
-                vaultRootURL: vaultRootURL,
-                assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
-            ) else { return nil }
-            let keys = pendant.compactMap { $0.pendantEncounterKey ?? pipeline.encounterKey(startingAt: $0.startedAt) }
-            do { try pipeline.removePages(forEncounterKeys: keys) } catch { return nil }
-            return keys
-        }.value
-    }
-
-    /// Removes the vault pages of deleted pendant recordings and remembers the encounters,
-    /// so a sync cannot rebuild them from pages the pendant sends again.
-    private func forgetPendantData(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async {
-        let purged = await purgeVaultPages(of: recordings, encounterGapMilliseconds: encounterGapMilliseconds)
-        if purged == nil { errorMessage = "Could not remove all pendant pages from the vault" }
-        let keys = Set((purged ?? []) + recordings.compactMap(\.pendantEncounterKey))
-        try? deletedEncounters.insert(Array(keys))
-    }
 
     /// The audio file of a recording. A pendant recording's WAV is a cache of what the vault's pages decode to:
     /// when it is gone it is made again here, and the file is marked as used so pruning keeps it the longest.
@@ -323,18 +312,13 @@ final class LibraryController: ObservableObject {
         guard folder.hasSuffix(".wav.export") else { return false }
         let archiveID = String(folder.dropLast(".wav.export".count))
         if let running = audioBuilds[archiveID] { return await running.value }
-        let vaultRootURL = vaultRootURL
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
-        let gap = encounterGapMilliseconds
         let build = Task { @MainActor () -> Bool in
             let activity = begin(.preparingAudio, recording: recordingID)
             defer { end(activity); audioBuilds[archiveID] = nil }
+            let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
             return await Task.detached(priority: .userInitiated) {
-                guard let pipeline = try? PendantVaultSessionPipeline(
-                    vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: gap)
-                ) else { return false }
-                return (try? pipeline.exportEncounter(archiveID: archiveID, wavRootURL: wavRootURL, encounterKey: encounterKey)) != nil
+                (try? pages.pipeline().exportEncounter(archiveID: archiveID, wavRootURL: wavRootURL, encounterKey: encounterKey)) != nil
             }.value
         }
         audioBuilds[archiveID] = build
@@ -346,10 +330,8 @@ final class LibraryController: ObservableObject {
     /// Deletes the decoded audio that was used longest ago until the folder is under the limit. Only audio that can be
     /// made again from the vault is deleted, and nothing used in the last ten minutes.
     func prunePendantAudio() async {
-        let vaultRootURL = vaultRootURL
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
-        let gap = encounterGapMilliseconds
+        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let limit = Self.pendantAudioCacheBytes
         let inUse = Set(pathsInTranscription.keys.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent })
         await Task.detached(priority: .utility) {
@@ -364,8 +346,7 @@ final class LibraryController: ObservableObject {
             }
             var total = entries.reduce(Int64(0)) { $0 + $1.bytes }
             guard total > limit,
-                  let pipeline = try? PendantVaultSessionPipeline(vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: gap))
-            else { return }
+                  let pipeline = try? pages.pipeline() else { return }
             let rebuildable = pipeline.rebuildableArchiveIDs()
             let recent = Date().addingTimeInterval(-600)
             for entry in entries.sorted(by: { $0.used < $1.used }) where total > limit {
@@ -391,35 +372,46 @@ final class LibraryController: ObservableObject {
         if !hasLoaded { _ = await $hasLoaded.values.first(where: { $0 }) }
         guard hasLoaded else { return PendantImportResult(count: 0, error: "The library did not load") }
         // One import at a time: two at once could each create the same new recording.
-        while isSyncingPendant { try? await Task.sleep(for: .milliseconds(100)) }
-        isSyncingPendant = true
-        defer { isSyncingPendant = false }
+        await waitForPageWork(alsoCutting: false)
+        isChangingPages = true
+        defer { isChangingPages = false }
         self.encounterGapMilliseconds = encounterGapMilliseconds
         errorMessage = nil // an old failure must not be reported as this sync's result
-        let vaultRootURL = rootURL.appendingPathComponent("RawPageVault", isDirectory: true)
-        let deletedKeys = deletedEncounters.keys
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let report: PendantLibrarySyncReport
         do {
-            let result = try await Task.detached(priority: .utility) {
-                let pipeline = try PendantVaultSessionPipeline(
-                    vaultRootURL: vaultRootURL,
-                    assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
-                )
-                let report = pipeline.describeForLibrary(skippingEncounterKeys: deletedKeys)
-                // Only the pages of recordings the user deleted are removed. Silent pages stay on the Mac.
-                let removed = (try? pipeline.removePagesOfDeletedRecordings(
-                    deletedKeys: deletedKeys, receivedBefore: Date().addingTimeInterval(-86_400)
-                )) ?? 0
-                return (report, removed)
+            // Audio deleted by an older version: its pages were not noted then, and would come back now.
+            let before = pages
+            let unnoted = try await Task.detached(priority: .utility) { try before.pipeline().unnotedPagesOfDeletedAudio() }.value
+            do { try deletedEncounters.insert(unnoted) } catch {
+                fail("The list of deleted pages could not be saved, so nothing was imported.")
+                return PendantImportResult(count: 0, error: importError)
+            }
+            pages.deleted = deletedEncounters
+            let now = pages
+            report = try await Task.detached(priority: .utility) {
+                let pipeline = try now.pipeline()
+                // Only pages that the user deleted are removed. Silent pages stay on the Mac.
+                _ = try? pipeline.removeDeletedPages(receivedBefore: Date().addingTimeInterval(-86_400))
+                return pipeline.describeForLibrary()
             }.value
-            report = result.0
         } catch {
             fail("Could not sync pendant pages to the library")
             return PendantImportResult(count: 0, error: importError)
         }
 
-        var known = recordings
+        var known = pages.library
+        let merges = MergedRecordings(root: rootURL)
+        let mergeEntries = try? merges.entries
+        /// The recordings that the first one took the audio from keep their rows, with their notes and tags. They are noted as merged, so that the
+        /// export does not give their text twice.
+        func noteLeftovers(_ leftovers: [LibraryRecording], into target: UUID) {
+            let ids = MergedRecordings.unnoted(leftovers, into: target, entries: mergeEntries ?? [])
+            guard !ids.isEmpty else { return }
+            do { try merges.addAll(ids, into: target) } catch {
+                fail("Two recordings now hold the same audio, and this could not be noted in \(MergedRecordings.fileName).")
+            }
+        }
         var importedCount = 0
         var createdCount = 0
         for session in report.exportedSessions {
@@ -434,11 +426,16 @@ final class LibraryController: ObservableObject {
             // audio archive has a new ID, but it is still one recording. Update it in place
             // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
             let anchors = Self.clockAnchors(from: session.pageOffsets)
-            if let existing = known.recordingForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart) {
-                // Audio deleted on purpose: the recording is just its text now. Leave it alone.
-                if existing.mediaRelativePath == nil { continue }
+            // A recording whose audio was deleted on purpose is just its text now: it takes no new audio. Its pages are
+            // in the list of deleted pages, so what is here is speech from before or after it.
+            let matches = known.filter { $0.mediaRelativePath != nil }.recordingsForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart)
+            if let existing = matches.first {
+                let leftovers = Array(matches.dropFirst())
                 let grew = existing.mediaRelativePath != relative
-                guard grew || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
+                // It stands on its own here, so an old note that another recording has its audio is out of date.
+                let separated = MergedRecordings.isMergedAway(existing, entries: mergeEntries ?? [])
+                if !grew { noteLeftovers(leftovers, into: existing.id) }
+                guard grew || separated || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
                 // Pages that can no longer be read (a changed or missing file) make the new export shorter than the
                 // one the recording has. The old audio still holds them, so keep it rather than lose them.
                 if grew, session.lostPages > 0, !existing.clockAnchors.isEmpty, anchors.count < existing.clockAnchors.count {
@@ -450,6 +447,7 @@ final class LibraryController: ObservableObject {
                     let updated = try await store.update(id: existing.id) { latest in
                         latest.pendantEncounterKey = session.encounterKey
                         latest.clockAnchors = anchors // the pages and their times, now that the audio may have grown
+                        if separated { latest.audioChangedAt = Date() }
                         if grew {
                             latest.mediaRelativePath = relative
                             latest.markAudioChanged() // the text export waits for it to settle
@@ -463,6 +461,7 @@ final class LibraryController: ObservableObject {
                     }
                     if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
                     if grew {
+                        noteLeftovers(leftovers, into: existing.id)
                         importedCount += 1
                         removeSupersededExport(existing.mediaRelativePath, keeping: known)
                     }
@@ -1184,13 +1183,10 @@ final class LibraryController: ObservableObject {
         guard !wanted.isEmpty else { return }
         isBackfillingClock = true
         defer { isBackfillingClock = false }
-        let vaultRootURL = vaultRootURL
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let keys = wanted.map { ($0.id, $0.pendantEncounterKey!) }
         let found = await Task.detached(priority: .utility) { () -> [UUID: [ClockAnchor]] in
-            guard let pipeline = try? PendantVaultSessionPipeline(
-                vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
-            ) else { return [:] }
+            guard let pipeline = try? pages.pipeline() else { return [:] }
             let encounters = pipeline.allEncounterPageOffsets()
             var result: [UUID: [ClockAnchor]] = [:]
             for (id, key) in keys {
@@ -1336,10 +1332,12 @@ extension LibraryController {
         job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
     ) async -> [UUID]? {
-        guard let store, !requests.isEmpty, !isCuttingConversations else { return nil }
+        await waitForPageWork(alsoCutting: false)
+        guard let store, !requests.isEmpty, !isCuttingConversations, recordings.contains(where: { $0.id == recording.id }) else { return nil }
         errorMessage = nil
         if let blocker = cutBlocker(for: recording) { errorMessage = blocker; return nil }
         guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
+        if holdsNoAudioOfItsOwn(recording) { errorMessage = Self.mergedAwayMessage; return nil }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
         let activity = begin(.cutting, recording: recording.id)
@@ -1393,12 +1391,9 @@ extension LibraryController {
         _ recording: LibraryRecording, at requests: [ConversationCutRequest], encounterGapMilliseconds: UInt64
     ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])? {
         struct Plan { let key: String; let cuts: [(request: ConversationCutRequest, pageKey: String, offset: TimeInterval)] }
-        let vaultRootURL = vaultRootURL
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let plan = await Task.detached(priority: .utility) { () -> Plan? in
-            guard let pipeline = try? PendantVaultSessionPipeline(
-                vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
-            ), let key = recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt) else { return nil }
+            guard let pipeline = try? pages.pipeline(), let key = recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt) else { return nil }
             let offsets = pipeline.pageAudioOffsets(forEncounterKey: key)
             var seen = Set<String>()
             let cuts = requests.sorted { $0.time < $1.time }.compactMap { request -> (ConversationCutRequest, String, TimeInterval)? in
@@ -1413,7 +1408,7 @@ extension LibraryController {
             return nil
         }
 
-        var stored = boundaries
+        var stored = pages.boundaries
         do { try stored.split(at: plan.cuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return nil }
         guard case .pendant(let deviceName) = recording.source else { return nil }
         await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)
@@ -1483,6 +1478,15 @@ extension LibraryController {
         return ([recording.id] + created, cuts)
     }
 
+    private static let mergedAwayMessage = "The audio of this recording is already part of an earlier recording. Cut or merge that one. If you do not need this one, delete it: the audio stays in the earlier recording."
+
+    /// Left over from a merge: the pages of this recording are now in another recording of the library, so a cut or a
+    /// merge would work on that recording's audio.
+    private func holdsNoAudioOfItsOwn(_ recording: LibraryRecording) -> Bool {
+        let others = Set(recordings.map(\.id))
+        return MergedRecordings.isMergedAway(recording, entries: ((try? MergedRecordings(root: rootURL).entries) ?? []).filter { others.contains($0.into) })
+    }
+
     /// Joins pendant recordings that follow each other into one. The recordings must be next to each other in time.
     @discardableResult
     func mergePendantRecordings(
@@ -1491,6 +1495,7 @@ extension LibraryController {
         job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
+        await waitForPageWork(alsoCutting: false)
         guard let store, !isCuttingConversations else { return false }
         errorMessage = nil
         let chosen = recordings.filter { ids.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
@@ -1509,6 +1514,7 @@ extension LibraryController {
             errorMessage = error.localizedDescription
             return false
         }
+        if chosen.contains(where: holdsNoAudioOfItsOwn) { errorMessage = Self.mergedAwayMessage; return false }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
         let activity = begin(.cutting, recording: first.id)
@@ -1516,22 +1522,16 @@ extension LibraryController {
 
         // Each later recording is joined at the first page it starts with; look before changing anything.
         struct Plan { let joinKeys: [String]; let offsets: [TimeInterval] }
-        let vaultRootURL = vaultRootURL
-        let boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let plan = await Task.detached(priority: .utility) { () -> Plan? in
-            guard let pipeline = try? PendantVaultSessionPipeline(
-                vaultRootURL: vaultRootURL, assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
-            ) else { return nil }
+            guard let pipeline = try? pages.pipeline() else { return nil }
             func key(_ recording: LibraryRecording) -> String? {
                 (recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt)).flatMap(pipeline.currentEncounterKey(for:))
             }
             guard let firstKey = key(first) else { return nil }
             let joinKeys = chosen.dropFirst().compactMap(key)
             guard joinKeys.count == chosen.count - 1,
-                  let merged = try? PendantVaultSessionPipeline(
-                    vaultRootURL: vaultRootURL,
-                    assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterJoining: joinKeys)
-                  ) else { return nil }
+                  let merged = try? pages.pipeline(joining: joinKeys) else { return nil }
             let offsets = merged.pageAudioOffsets(forEncounterKey: firstKey)
             let starts = joinKeys.compactMap { joinKey in offsets.first { $0.pageKey == joinKey }?.startSeconds }
             return starts.count == joinKeys.count ? Plan(joinKeys: joinKeys, offsets: starts) : nil
@@ -1541,7 +1541,7 @@ extension LibraryController {
             return false
         }
 
-        var stored = boundaries
+        var stored = pages.boundaries
         do { try stored.join(at: plan.joinKeys) } catch { errorMessage = "Could not save the merge"; return false }
         guard case .pendant(let deviceName) = first.source else { return false }
         await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)

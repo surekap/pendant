@@ -84,34 +84,9 @@ final class ConversationCuttingTests: XCTestCase {
         let preview = boundaries.assembler(encounterGapMilliseconds: 120_000, afterJoining: [identities[2].stableKey])
         XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: preview)
             .pageAudioOffsets(forEncounterKey: firstKey).map(\.startSeconds), [0, 0.02, 0.06, 0.08])
-
-        // Removing the second half's pages leaves the first half's pages in the vault.
-        XCTAssertEqual(try split.removePages(forEncounterKey: identities[2].stableKey), 2)
-        XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }, Array(identities[0..<2]))
     }
 
-    func testDeletingTheMiddleOfThreeCutPiecesLeavesTheOtherTwoWhole() throws {
-        let vault = try makeRoot(), boundariesRoot = try makeRoot()
-        defer { for url in [vault, boundariesRoot] { try? FileManager.default.removeItem(at: url) } }
-        let ledger = try PendantPageLedger(rootURL: vault)
-        let packets = try encodedPackets(frameSizes: Array(repeating: 320, count: 6))
-        let identities = (0..<6).map { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: $0, pageIndex: $0) }
-        for (index, identity) in identities.enumerated() {
-            _ = try ledger.ingest(opusPage(timestamp: UInt64(1_000 + index * 1_000), opus: packets[index]), for: identity)
-        }
-        // The two cuts of "delete this stretch": before page 2 and before page 4.
-        var boundaries = ConversationBoundaries(fileURL: boundariesRoot.appendingPathComponent("b.json"))
-        try boundaries.split(at: [identities[2].stableKey, identities[4].stableKey])
-        let pipeline = try PendantVaultSessionPipeline(ledger: ledger, parser: FlashPageParser(), assembler: boundaries.assembler(encounterGapMilliseconds: 120_000))
-        let sessions = pipeline.describeForLibrary().exportedSessions
-        XCTAssertEqual(sessions.count, 3)
-
-        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: [sessions[1].encounterKey]), 2)
-        let left = try PendantPageLedger(rootURL: vault).records.map(\.identity).sorted { $0.sequence < $1.sequence }
-        XCTAssertEqual(left, [identities[0], identities[1], identities[4], identities[5]])
-    }
-
-    func testRemovingEncountersUsesTheTimestampIndexAndHandlesSeveralAtOnce() throws {
+    func testAnEncounterIsFoundByItsStartTime() throws {
         let vault = try makeRoot()
         defer { try? FileManager.default.removeItem(at: vault) }
         let ledger = try PendantPageLedger(rootURL: vault)
@@ -126,26 +101,6 @@ final class ConversationCuttingTests: XCTestCase {
         let pipeline = try PendantVaultSessionPipeline(ledger: ledger)
         XCTAssertEqual(pipeline.encounterKey(startingAt: Date(timeIntervalSince1970: 700)), identities[2].stableKey)
         XCTAssertTrue(FileManager.default.fileExists(atPath: vault.appendingPathComponent("page-index.json").path), "the index is written the first time")
-
-        // Both encounters in one call, without touching the third group.
-        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: [identities[0].stableKey, identities[3].stableKey]), 4)
-        XCTAssertEqual(try PendantPageLedger(rootURL: vault).records.map(\.identity), [stranger])
-        XCTAssertEqual(try pipeline.removePages(forEncounterKeys: ["encounter-unknown"]), 0)
-    }
-
-    func testAFailedPageGoesWithTheRestOfItsBurstButNotWhileUsablePagesRemain() throws {
-        let vault = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: vault) }
-        let ledger = try PendantPageLedger(rootURL: vault)
-        let packets = try encodedPackets(frameSizes: [320, 320])
-        let a = PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: 0, pageIndex: 0)
-        let b = PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: 1, pageIndex: 1)
-        _ = try ledger.ingest(opusPage(timestamp: 1_000, opus: packets[0]), for: a)
-        _ = try ledger.ingest(opusPage(timestamp: 2_000, opus: packets[1]), for: b)
-        try ledger.markFailed(b, reason: "corrupt")
-        // The failed page belongs to no encounter; once the usable page of its burst is removed it goes too.
-        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [a.stableKey]), 2)
-        XCTAssertTrue(ledger.records.isEmpty)
     }
 
     func testOneBadPageCostsOnlyItselfAndIsCountedAsLost() throws {
@@ -164,21 +119,6 @@ final class ConversationCuttingTests: XCTestCase {
         XCTAssertEqual(session.pageOffsets.count, 3, "the three good pages of the burst are kept")
         let export = try PendantVaultSessionPipeline(ledger: ledger).exportEncounter(archiveID: session.archiveID, wavRootURL: exports)
         XCTAssertEqual(export.manifest.wavByteCount, 44 + 3 * 320 * 2)
-    }
-
-    func testAFailedPageStaysWhileAnotherEncounterStillUsesItsBurst() throws {
-        let vault = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: vault) }
-        let ledger = try PendantPageLedger(rootURL: vault)
-        let packets = try encodedPackets(frameSizes: [320, 320, 320])
-        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "d", sessionID: "s", runID: "r", sequence: n, pageIndex: n) }
-        // One burst, two encounters (a big gap in the middle), and a failed page in the middle of the second.
-        _ = try ledger.ingest(opusPage(timestamp: 1_000, opus: packets[0]), for: id(0))
-        _ = try ledger.ingest(opusPage(timestamp: 900_000, opus: packets[1]), for: id(1))
-        _ = try ledger.ingest(opusPage(timestamp: 900_100, opus: packets[2]), for: id(2))
-        try ledger.markFailed(id(2), reason: "corrupt")
-        XCTAssertEqual(try PendantVaultSessionPipeline(ledger: ledger).removePages(forEncounterKeys: [id(0).stableKey]), 1)
-        XCTAssertEqual(ledger.records.map(\.identity.sequence).sorted(), [1, 2], "page 1 is still usable, so the failed page 2 stays")
     }
 
     private func page(_ sequence: Int, timestamp: UInt64) -> PendantSessionPage {

@@ -5,6 +5,7 @@ import SwiftUI
 struct AppShellView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var navigation: AppNavigation
+    @EnvironmentObject private var library: LibraryController
     /// What the sidebar shows as selected and the detail shows. Kept as view state so a click updates both
     /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘5).
     @State private var selection: Destination? = .library
@@ -42,6 +43,11 @@ struct AppShellView: View {
             if selection != new { selection = new }
         }
         .navigationSplitViewStyle(.balanced)
+        .alert("Library", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {
+            Button("OK") { library.notice = nil }
+        } message: {
+            Text(library.notice ?? "")
+        }
         .onChange(of: settings.showMacRecording) { _, shown in
             if !shown, navigation.destination == .record { navigation.destination = .library }
         }

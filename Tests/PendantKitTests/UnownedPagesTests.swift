@@ -27,29 +27,10 @@ final class UnownedPagesTests: XCTestCase {
         let v = try makeVault()
         defer { try? FileManager.default.removeItem(at: v.vault); try? FileManager.default.removeItem(at: v.wavs) }
         XCTAssertEqual(v.pipeline.describeForLibrary().skippedEmptySessions.count, 2)
-        let removed = try v.pipeline.removePagesOfDeletedRecordings(deletedKeys: [], receivedBefore: Date())
+        let removed = try v.pipeline.removeDeletedPages(receivedBefore: Date())
         XCTAssertEqual(removed, 0)
         XCTAssertNotNil(v.ledger.record(for: identity("b", 0, 3)))
         XCTAssertNotNil(v.ledger.record(for: identity("c", 0, 4)))
         XCTAssertEqual((0..<3).compactMap { v.ledger.record(for: identity("a", $0, $0)) }.count, 3)
-    }
-
-    func testPagesOfARecentlyReceivedDeletedRecordingWaitForTheCutoff() throws {
-        let v = try makeVault()
-        defer { try? FileManager.default.removeItem(at: v.vault); try? FileManager.default.removeItem(at: v.wavs) }
-        let key = PendantVaultSessionPipeline.pageKey(for: identity("a", 0, 0))
-        let removed = try v.pipeline.removePagesOfDeletedRecordings(deletedKeys: [key], receivedBefore: Date().addingTimeInterval(-10 * 86_400))
-        XCTAssertEqual(removed, 0)
-        XCTAssertNotNil(v.ledger.record(for: identity("a", 0, 0)))
-    }
-
-    func testPagesOfADeletedRecordingAreRemovedToo() throws {
-        let v = try makeVault()
-        defer { try? FileManager.default.removeItem(at: v.vault); try? FileManager.default.removeItem(at: v.wavs) }
-        let key = PendantVaultSessionPipeline.pageKey(for: identity("a", 0, 0))
-        let removed = try v.pipeline.removePagesOfDeletedRecordings(deletedKeys: [key], receivedBefore: Date())
-        XCTAssertEqual(removed, 3)
-        XCTAssertNil(v.ledger.record(for: identity("a", 1, 1)))
-        XCTAssertNotNil(v.ledger.record(for: identity("b", 0, 3)), "silent pages are never removed")
     }
 }

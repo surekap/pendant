@@ -24,8 +24,10 @@ public extension PendantPageIdentity {
     /// page keys, and conversation cuts are stored as the key of the page where a new one starts.
     var stableKey: String {
         let source = "\(deviceID)\u{1F}\(sessionID)\u{1F}\(runID)\u{1F}\(sequence)\u{1F}\(pageIndex)"
-        let hash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
-        return "encounter-\(hash.prefix(24))"
+        // Every page is named at every sync, so the digits are not made with `String(format:)`, which is slow.
+        let digits = Array("0123456789abcdef".utf8)
+        let hash = SHA256.hash(data: Data(source.utf8)).prefix(12).flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }
+        return "encounter-" + String(decoding: hash, as: UTF8.self)
     }
 }
 
