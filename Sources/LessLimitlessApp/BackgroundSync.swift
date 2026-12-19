@@ -91,7 +91,8 @@ final class BackgroundSync: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await library.waitForStartup()
-            await settings.warmUpEncoderIfNeeded()
+            // The warm-up has its own task. If whisper hangs, the backfill and the transcriptions do not wait for it.
+            Task { @MainActor [settings] in await settings.warmUpEncoderIfNeeded() }
             await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
             await library.processPendingTranscriptions(
                 job: settings.transcriptionChoice,
@@ -102,29 +103,35 @@ final class BackgroundSync: ObservableObject {
 
     /// Every 15 minutes: one notification when no sync has worked for the limit in Settings. The first check is one
     /// interval after launch, and the wait does not count time asleep (the suspending clock), so a wake does not
-    /// make it fire at once.
+    /// make it fire at once. A check that the quiet time after launch or wake skipped runs again when that quiet
+    /// time ends, not 15 minutes later. Every pass of the inner loop waits first, so it cannot spin.
     private func startStaleSyncCheck() {
         staleCheckTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.staleCheckInterval), clock: .suspending)
-                await self?.alertIfSyncIsStale()
+                while !Task.isCancelled, let wait = await self?.alertIfSyncIsStale() {
+                    try? await Task.sleep(for: .seconds(wait), clock: .suspending)
+                }
             }
         }
     }
 
-    private func alertIfSyncIsStale() async {
-        guard staleGate.begin(now: Date()) else { return }
+    /// Returns the seconds to wait before checking again when the quiet time skipped this check, else nil.
+    private func alertIfSyncIsStale() async -> TimeInterval? {
+        let start = Date()
+        guard staleGate.begin(now: start) else { return staleGate.quietRemaining(now: start) }
         defer { staleGate.end() }
         let hours = settings.staleSyncLimitHours
-        guard hours > 0, StaleSyncAlert.isDue(now: Date(), lastSuccess: lastSuccess, lastAlert: lastAlert, limitHours: hours) else { return }
+        guard hours > 0, StaleSyncAlert.isDue(now: Date(), lastSuccess: lastSuccess, lastAlert: lastAlert, limitHours: hours) else { return nil }
         // `lastAlert` is only written when the system took the notification. If the user has not allowed
         // notifications, the next check tries again, and nothing is claimed that did not happen.
         let sent = await NotificationService.shared.post(title: "No Pendant sync for \(Int(hours)) hours",
                                                          body: "Open the Pendant menu to see what is wrong.")
-        guard sent else { return }
+        guard sent else { return nil }
         let now = Date()
         lastAlert = now
         defaults.set(now, forKey: Self.lastAlertKey)
+        return nil
     }
 
     /// Sync now, also when automatic sync is off. The same loop runs it, so only one sync is ever running, and the

@@ -19,6 +19,8 @@ final class LibraryController: ObservableObject {
     @Published private(set) var recordings: [LibraryRecording] = []
     @Published private(set) var searchResults: [LibrarySearchResult] = []
     @Published private(set) var errorMessage: String?
+    /// Which person is the user. The same as `owner.json` on disk: it changes only after a save worked.
+    @Published private(set) var ownerProfile: OwnerProfile
     @Published private(set) var activeRecordingID: UUID?
     /// What the app is busy with right now.
     @Published private(set) var activities: [Activity] = []
@@ -56,6 +58,7 @@ final class LibraryController: ObservableObject {
         // LESSLIMITLESS_LIBRARY: use another folder, for screenshots and tests, so the real library is never touched.
         let root = AppIdentity.libraryRoot()
         rootURL = root
+        ownerProfile = OwnerProfile.load(root: root)
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
@@ -907,6 +910,7 @@ final class LibraryController: ObservableObject {
         guard let store else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != old else { return }
+        var renamed = false
         do {
             for recording in await allRecordings() where recording.speakerNames.values.contains(old) {
                 try await store.update(id: recording.id) { latest in
@@ -915,10 +919,40 @@ final class LibraryController: ObservableObject {
                     }
                 }
             }
+            renamed = true
         } catch {
             errorMessage = "Could not rename the person"
         }
+        // The mark follows only a rename that was saved. A rename that stopped part-way leaves it where it was.
+        if renamed {
+            var next = ownerProfile
+            next.personRenamed(from: old, to: trimmed)
+            if next != ownerProfile { saveOwnerProfile(next) }
+        }
         await reload()
+    }
+
+    /// Marks `person` as the user. Another person who had the mark loses it: there is one mark.
+    func markOwner(_ person: String) {
+        var next = ownerProfile
+        next.mark(person)
+        saveOwnerProfile(next)
+    }
+
+    func clearOwner() {
+        var next = ownerProfile
+        next.clear()
+        saveOwnerProfile(next)
+    }
+
+    /// Writes `owner.json`, and only then shows the new mark. A failed save keeps the old mark and says so.
+    private func saveOwnerProfile(_ next: OwnerProfile) {
+        do {
+            try next.save(root: rootURL)
+            ownerProfile = next
+        } catch {
+            errorMessage = "Could not save which person is you"
+        }
     }
 
     private var isLearningVoices = false

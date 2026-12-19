@@ -576,6 +576,22 @@ struct PendantView: View {
     }
 }
 
+/// "This is me" on a person who is not marked, "Me" on the one who is. A click on "Me" removes the mark.
+private struct OwnerMarkButton: View {
+    let name: String
+    let isMe: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(isMe ? "Me" : "This is me", action: action)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(isMe ? .accentColor : nil)
+            .help(isMe ? "This is you. Click to remove the mark." : "Mark \(name) as you. Your lines will be exported as \"You\".")
+            .accessibilityLabel(isMe ? "\(name) is you. Remove the mark" : "Mark \(name) as you")
+    }
+}
+
 /// Who is who: recordings that still have unnamed or guessed speakers, and everyone named so far with the voice
 /// print that lets the next recording recognise them. Names here gate the automatic summary.
 struct SpeakersView: View {
@@ -596,6 +612,8 @@ struct SpeakersView: View {
 
     var body: some View {
         let known = Set(VoicePrints.people(in: library.recordings).keys)
+        // One row only is "me", also when two names differ only in case.
+        let ownerName = library.ownerProfile.matchingPerson(in: people.map(\.name))
         NavigationStack {
             Group {
                 if needNames.isEmpty && people.isEmpty {
@@ -631,6 +649,10 @@ struct SpeakersView: View {
                                             Task { await library.renamePerson(from: person.name, to: new) }
                                         }
                                         .frame(width: 200)
+                                        OwnerMarkButton(name: person.name, isMe: person.name == ownerName) {
+                                            // The row decides, not the name: a row that differs only in case is not "Me".
+                                            if person.name == ownerName { library.clearOwner() } else { library.markOwner(person.name) }
+                                        }
                                         Text("\(person.recordings.count) recording\(person.recordings.count == 1 ? "" : "s")" + (known.contains(person.name) ? " · voice known" : ""))
                                             .font(.caption).foregroundStyle(.secondary)
                                     }

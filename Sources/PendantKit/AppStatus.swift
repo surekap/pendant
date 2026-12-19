@@ -249,4 +249,14 @@ public struct StaleCheckGate: Sendable {
     }
 
     public mutating func end() { running = false }
+
+    /// The shortest wait before a skipped check tries again, so that a retry loop cannot spin.
+    public static let minimumRetrySeconds: TimeInterval = 1
+
+    /// How long until the quiet time ends, when it has not ended. A check that `begin` skipped for this reason runs
+    /// again then, and not a whole interval later. Nil when the quiet time is over, also while a check is running.
+    public func quietRemaining(now: Date) -> TimeInterval? {
+        guard now < quietUntil else { return nil }
+        return max(quietUntil.timeIntervalSince(now), Self.minimumRetrySeconds)
+    }
 }

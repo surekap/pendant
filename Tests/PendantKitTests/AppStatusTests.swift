@@ -252,6 +252,26 @@ final class AppStatusTests: XCTestCase {
         XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(10_600)))
     }
 
+    func testASkippedCheckKnowsWhenTheQuietTimeEnds() {
+        var gate = StaleCheckGate(launchedAt: t0)
+        XCTAssertEqual(gate.quietRemaining(now: t0.addingTimeInterval(540)), 60)
+        XCTAssertFalse(gate.begin(now: t0.addingTimeInterval(540)))
+        XCTAssertNil(gate.quietRemaining(now: t0.addingTimeInterval(600)))
+        XCTAssertNil(gate.quietRemaining(now: t0.addingTimeInterval(601)))
+        gate.noteWake(at: t0.addingTimeInterval(1_000))
+        XCTAssertEqual(gate.quietRemaining(now: t0.addingTimeInterval(1_100)), 500)
+    }
+
+    func testTheWaitForTheQuietTimeNeverRunsWithoutADelay() {
+        var gate = StaleCheckGate(launchedAt: t0)
+        // A tiny remainder still waits at least a second, so a retry loop cannot spin.
+        XCTAssertEqual(gate.quietRemaining(now: t0.addingTimeInterval(599.9999)), StaleCheckGate.minimumRetrySeconds)
+        XCTAssertNil(gate.quietRemaining(now: t0.addingTimeInterval(600)))
+        // A check that is already running is not a quiet time: no retry is asked for.
+        XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(700)))
+        XCTAssertNil(gate.quietRemaining(now: t0.addingTimeInterval(701)))
+    }
+
     func testASyncThatDidNotRunLeavesTheProblemAlone() {
         XCTAssertEqual(SyncAttempt.held.problem(replacing: "old"), "old")
         XCTAssertEqual(SyncAttempt.skipped.problem(replacing: "old"), "old")
