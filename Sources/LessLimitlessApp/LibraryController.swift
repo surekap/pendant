@@ -358,6 +358,10 @@ final class LibraryController: ObservableObject {
     @discardableResult
     func syncPendant(deviceName: String, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
         guard let store else { return 0 }
+        // The recordings known so far decide which sessions are new. Before the first read of library.json that
+        // list is empty, so an import would register every session again as a new recording.
+        if !hasLoaded { _ = await $hasLoaded.values.first(where: { $0 }) }
+        guard hasLoaded else { return 0 }
         // One import at a time: two at once could each create the same new recording.
         while isSyncingPendant { try? await Task.sleep(for: .milliseconds(100)) }
         isSyncingPendant = true
@@ -980,15 +984,24 @@ final class LibraryController: ObservableObject {
         transcriptionQueueCompleted = 0
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
-        while !isCuttingConversations, let next = recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }) {
-            await transcribe(next, job: job, incremental: true)
-            if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
-                await summarizeAutomatically(updated, backend: summaryBackend)
+        // A sync can import a recording while the last steps below run. It would start this queue, be refused
+        // because it is still running, and the recording would wait for the next sync. So look again after those
+        // steps, with no await between that check and the flag being cleared.
+        repeat {
+            while !isCuttingConversations, let next = nextPendingTranscription {
+                await transcribe(next, job: job, incremental: true)
+                if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
+                    await summarizeAutomatically(updated, backend: summaryBackend)
+                }
+                transcriptionQueueCompleted += 1
             }
-            transcriptionQueueCompleted += 1
-        }
-        await learnVoices()
-        await prunePendantAudio()
+            await learnVoices()
+            await prunePendantAudio()
+        } while !isCuttingConversations && nextPendingTranscription != nil
+    }
+
+    private var nextPendingTranscription: LibraryRecording? {
+        recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription })
     }
 
     /// Re-transcribes every recording with local media, regardless of its

@@ -53,6 +53,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Encrypted pages received by the latest sync. They stay on the pendant. Reset when the next sync starts,
     /// not when this one ends, so the app can read it afterwards.
     @Published public private(set) var encryptedPagesInLastSync = 0
+    /// How the latest sync that really ran ended. Nil until one has. It is not cleared when a sync begins, so a
+    /// reader that needs the outcome of one particular sync must use what `syncStoredPages` returns.
+    @Published public private(set) var lastOutcome: SyncOutcome?
     @Published public private(set) var lastCleanup: String?
     private var history: PendantSyncHistory?
     private var syncing = false
@@ -326,9 +329,11 @@ public final class PendantClient: NSObject, ObservableObject {
 
     /// Snapshot the batch before optional cleanup, so pages recorded while waiting for
     /// status cannot change its counts or extend the request to free storage.
-    public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> String {
+    /// `outcome` is nil only when no sync ran (the pendant was not ready, or one was already running); otherwise it
+    /// belongs to this very call, and is also stored in `lastOutcome`.
+    public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> (details: String, outcome: SyncOutcome?) {
         guard state == .ready, let device = connectedPeripheral?.identifier, let source = dataCharacteristic,
-              !syncing else { return "Pendant unavailable or already syncing." }
+              !syncing else { return ("Pendant unavailable or already syncing.", nil) }
         syncing = true
         defer { syncing = false }
         let started = Date()
@@ -347,8 +352,9 @@ public final class PendantClient: NSObject, ObservableObject {
         var result = PendantSyncReport(device: device, started: started)
         let plan = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
-            return "Sync interrupted."
+            return ("Sync interrupted.", finishOutcome(for: result, batchTarget: nil, freeing: freeAfterSync()))
         }
+        var batchRan = false
         if let plan {
             syncStarted = startTime
             result.verifiedLivePages = plan.verified.count
@@ -369,6 +375,7 @@ public final class PendantClient: NSObject, ObservableObject {
         if (plan == nil || plan?.outstanding != nil), state == .ready,
            dataCharacteristic === source, !Task.isCancelled {
             if plan == nil { livePages.reset() }
+            batchRan = true
             result.finish = "disconnected"
             syncStarted = ProcessInfo.processInfo.systemUptime
             report = result
@@ -386,7 +393,9 @@ public final class PendantClient: NSObject, ObservableObject {
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
-            guard let batch = report else { return "Sync interrupted." }
+            guard let batch = report else {
+                return ("Sync interrupted.", finishOutcome(for: result, batchTarget: nil, freeing: freeAfterSync()))
+            }
             report = nil
             result = batch
             if plan == nil { result.target = syncGate.targetPages }
@@ -403,9 +412,29 @@ public final class PendantClient: NSObject, ObservableObject {
             result.storage = await checkCleanup(source: source)
             if dataCharacteristic === source { lastCleanup = result.storage.message }
         }
-        guard let history else { return result.summary + " Sync history unavailable." }
-        do { return try await history.append(result).summary }
-        catch { return result.summary + " Could not save sync history." }
+        // Taken before the history is written, so pages that arrive meanwhile are not counted in this outcome.
+        let outcome = finishOutcome(for: result, batchTarget: batchRan ? syncGate.targetPages : nil, freeing: freeAfterSync())
+        guard let history else { return (result.summary + " Sync history unavailable.", outcome) }
+        do { return (try await history.append(result).summary, outcome) }
+        catch { return (result.summary + " Could not save sync history.", outcome) }
+    }
+
+    /// Turns the report of the sync that just ended into its outcome, and keeps it as `lastOutcome`.
+    /// `batchTarget` is what the pendant said it held when the batch began; nil when no batch was read.
+    private func finishOutcome(for result: PendantSyncReport, batchTarget: Int?, freeing: Bool) -> SyncOutcome {
+        let received = syncPagesReceived + syncPagesFlagged
+        let statusArrived = storageSample.map { $0.time >= syncStarted } ?? false
+        let outcome = SyncOutcome(
+            finish: SyncOutcome.Finish(reportFinish: result.finish, pagesArrived: received > 0, statusArrived: statusArrived),
+            received: received,
+            target: batchTarget ?? result.target,
+            failures: result.failures,
+            encrypted: encryptedPagesInLastSync,
+            freedPages: result.storage.reduction ?? 0,
+            freeingEnabled: freeing
+        )
+        lastOutcome = outcome
+        return outcome
     }
 
     /// A status from before this sync, even if its count matches, cannot establish

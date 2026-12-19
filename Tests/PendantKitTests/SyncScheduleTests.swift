@@ -1,0 +1,175 @@
+import XCTest
+@testable import PendantKit
+
+final class SyncScheduleTests: XCTestCase {
+    private func outcome(
+        _ finish: SyncOutcome.Finish, received: Int = 0, target: Int? = nil, failures: Int = 0,
+        encrypted: Int = 0, freed: Int = 0, freeing: Bool = false
+    ) -> SyncOutcome {
+        SyncOutcome(finish: finish, received: received, target: target, failures: failures,
+                    encrypted: encrypted, freedPages: freed, freeingEnabled: freeing)
+    }
+
+    // MARK: SyncOutcome, one test for each row of the table
+
+    func testCaughtUp() {
+        let o = outcome(.caughtUp, received: 100, target: 100)
+        XCTAssertTrue(o.succeeded)
+        XCTAssertNil(o.problem)
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testIdleOnAnEmptyPendantSucceeds() {
+        let o = outcome(.idle, received: 0, target: nil)
+        XCTAssertTrue(o.succeeded)
+        XCTAssertNil(o.problem)
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testIdleWithNothingReceivedFromAPendantWithPagesIsAProblem() {
+        let o = outcome(.idle, received: 0, target: 50)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertEqual(o.problem, "The Pendant did not send its recordings.")
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testTimedOutWhileFreeingStorageAndFreeingSomeSyncsAgainAtOnce() {
+        let o = outcome(.timedOut, received: 9_000, target: 20_000, freed: 8_000, freeing: true)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertNil(o.problem)
+        XCTAssertEqual(o.nextDelay, 0)
+    }
+
+    func testTimedOutWhileFreeingStorageButFreeingNothingIsAProblem() {
+        let o = outcome(.timedOut, received: 9_000, target: 20_000, freed: 0, freeing: true)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertEqual(o.problem, "The backlog cannot finish, because no Pendant storage was freed.")
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testTimedOutWithFreeingOffIsAProblem() {
+        let o = outcome(.timedOut, received: 9_000, target: 20_000, freed: 0, freeing: false)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertEqual(o.problem, "The backlog is too long to copy while freeing storage is off.")
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testPagesFreedWithFreeingOffNeverMeansAnImmediateRepeat() {
+        XCTAssertEqual(outcome(.timedOut, freed: 5, freeing: false).nextDelay, 600)
+    }
+
+    func testFailuresAreAProblem() {
+        let o = outcome(.caughtUp, received: 10, target: 10, failures: 2)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertEqual(o.problem, "2 pages could not be saved.")
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testEncryptedPagesAreAProblem() {
+        let o = outcome(.caughtUp, received: 10, target: 10, encrypted: 3)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertEqual(o.problem, "3 pages are encrypted and stay on the Pendant.")
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testInterruptedIsNotASuccessAndHasNoProblemText() {
+        let o = outcome(.interrupted)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertNil(o.problem)
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testOneFailedPageAndOneEncryptedPageUseTheSingularWording() {
+        XCTAssertEqual(outcome(.caughtUp, failures: 1).problem, "1 page could not be saved.")
+        XCTAssertEqual(outcome(.caughtUp, encrypted: 1).problem, "1 page is encrypted and stays on the Pendant.")
+    }
+
+    func testTheFirstProblemWinsInTheOrderFailuresEncryptedBacklog() {
+        XCTAssertEqual(outcome(.timedOut, failures: 1, encrypted: 2).problem, "1 page could not be saved.")
+        XCTAssertEqual(outcome(.timedOut, encrypted: 2).problem, "2 pages are encrypted and stay on the Pendant.")
+    }
+
+    func testVerifiedLiveSucceeds() {
+        let o = outcome(.verifiedLive, received: 0, target: 12, freed: 12, freeing: true)
+        XCTAssertTrue(o.succeeded)
+        XCTAssertNil(o.problem)
+    }
+
+    func testIdleAfterSomePagesButNotAllIsNotASuccessAndNotAProblem() {
+        let o = outcome(.idle, received: 20, target: 50)
+        XCTAssertFalse(o.succeeded)
+        XCTAssertNil(o.problem)
+        XCTAssertEqual(o.nextDelay, 600)
+    }
+
+    func testFinishFromTheSyncReport() {
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "caughtUp"), .caughtUp)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle"), .idle)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "timedOut"), .timedOut)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "verifiedLive"), .verifiedLive)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "disconnected"), .interrupted)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "cancelled"), .interrupted)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "anything else"), .interrupted)
+    }
+
+    func testIdleWithNoStatusAndNoPageIsInterrupted() {
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: false, statusArrived: false), .interrupted)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: false, statusArrived: true), .idle)
+        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: true, statusArrived: false), .idle)
+    }
+
+    // MARK: What the loop does next
+
+    func testARealSyncSetsTheDelayFromItsOutcome() {
+        let backlog = outcome(.timedOut, freed: 1, freeing: true)
+        XCTAssertEqual(SyncAttempt.completed(backlog, imported: 1, importFailed: false).nextDelay, 0)
+        XCTAssertEqual(SyncAttempt.completed(outcome(.caughtUp), imported: 0, importFailed: false).nextDelay, 600)
+    }
+
+    func testAFailedImportNeverCausesAnImmediateRepeat() {
+        let backlog = outcome(.timedOut, freed: 1, freeing: true)
+        XCTAssertEqual(SyncAttempt.completed(backlog, imported: 0, importFailed: true).nextDelay, 600)
+    }
+
+    func testASkippedSyncWaitsTheNormalDelayAndAHeldOneWaitsAMinute() {
+        XCTAssertEqual(SyncAttempt.skipped.nextDelay, 600)
+        XCTAssertEqual(SyncAttempt.held.nextDelay, 60)
+    }
+
+    func testOnlyACleanSyncWithACleanImportCountsAsASuccess() {
+        let good = outcome(.caughtUp, received: 3, target: 3)
+        XCTAssertTrue(SyncAttempt.completed(good, imported: 2, importFailed: false).isSuccess)
+        XCTAssertFalse(SyncAttempt.completed(good, imported: 2, importFailed: true).isSuccess)
+        XCTAssertFalse(SyncAttempt.completed(outcome(.caughtUp, failures: 1), imported: 0, importFailed: false).isSuccess)
+        XCTAssertFalse(SyncAttempt.skipped.isSuccess)
+        XCTAssertFalse(SyncAttempt.held.isSuccess)
+    }
+
+    func testOnlyAnImportWithoutAnErrorUpdatesTheImportedCount() {
+        let good = outcome(.caughtUp)
+        XCTAssertEqual(SyncAttempt.completed(good, imported: 4, importFailed: false).completedImportCount, 4)
+        XCTAssertNil(SyncAttempt.completed(good, imported: 4, importFailed: true).completedImportCount)
+        XCTAssertNil(SyncAttempt.skipped.completedImportCount)
+    }
+
+    // MARK: Holding the app awake enough for timers
+
+    @MainActor
+    func testTheActivityIsBegunOnceAndEndedOnce() {
+        var begun = 0
+        var ended = 0
+        let hold = BackgroundActivityHold(begin: { begun += 1; return NSObject() }, end: { _ in ended += 1 })
+        hold.setHolding(false)
+        XCTAssertEqual(ended, 0)
+        hold.setHolding(true)
+        hold.setHolding(true)
+        XCTAssertEqual(begun, 1)
+        XCTAssertTrue(hold.isHolding)
+        hold.setHolding(false)
+        hold.setHolding(false)
+        XCTAssertEqual(ended, 1)
+        XCTAssertFalse(hold.isHolding)
+        hold.setHolding(true)
+        XCTAssertEqual(begun, 2)
+    }
+}

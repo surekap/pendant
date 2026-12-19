@@ -415,6 +415,7 @@ struct PendantView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var sync: PendantSyncCoordinator
+    @EnvironmentObject private var background: BackgroundSync
 
     var body: some View {
         content
@@ -490,9 +491,7 @@ struct PendantView: View {
                     if client.state == .disabled {
                         Button("Enable Bluetooth") { client.enable() }.buttonStyle(.borderedProminent)
                     } else if client.state == .ready {
-                        Button("Sync") {
-                            Task { await sync.sync(client: client, library: library, settings: settings) }
-                        }
+                        Button("Sync") { background.syncNow() }
                         .buttonStyle(.borderedProminent)
                         .disabled(sync.isSyncing)
                         Button("Disconnect") { client.disconnect() }

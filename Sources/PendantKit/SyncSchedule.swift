@@ -1,0 +1,129 @@
+import Foundation
+
+/// How one run of `PendantClient.syncStoredPages` ended, and what that means for the next one.
+/// Pure, so the decisions about success, problem text and delay can be tested without Bluetooth.
+public struct SyncOutcome: Equatable, Sendable {
+    public enum Finish: Equatable, Sendable {
+        /// As many pages arrived as the pendant said it held.
+        case caughtUp
+        /// No page arrived for a while.
+        case idle
+        /// Every page was already stored and checked on this Mac, so none were read again.
+        case verifiedLive
+        /// The time limit ended the read before the backlog was done.
+        case timedOut
+        /// The link was lost, the task was cancelled, or the pendant never answered.
+        case interrupted
+
+        /// `finish` is the word in the sync report. A read that ended quiet with no status and no page means
+        /// the pendant did not answer at all, which is not the same as an empty pendant.
+        public init(reportFinish: String, pagesArrived: Bool = true, statusArrived: Bool = true) {
+            switch reportFinish {
+            case "caughtUp": self = .caughtUp
+            case "verifiedLive": self = .verifiedLive
+            case "timedOut": self = .timedOut
+            case "idle": self = (pagesArrived || statusArrived) ? .idle : .interrupted
+            default: self = .interrupted
+            }
+        }
+    }
+
+    public var finish: Finish
+    /// Pages the pendant sent during this sync, including ones it flagged as unreadable.
+    public var received: Int
+    /// Pages the pendant said it held when the sync began. Nil when it held none, or never said.
+    public var target: Int?
+    /// Pages that arrived but could not be saved.
+    public var failures: Int
+    /// Encrypted pages. They stay on the pendant.
+    public var encrypted: Int
+    /// How many pages the pendant reported fewer in use after the cleanup.
+    public var freedPages: Int
+    public var freeingEnabled: Bool
+
+    public init(finish: Finish, received: Int, target: Int?, failures: Int, encrypted: Int,
+                freedPages: Int, freeingEnabled: Bool) {
+        self.finish = finish
+        self.received = received
+        self.target = target
+        self.failures = failures
+        self.encrypted = encrypted
+        self.freedPages = freedPages
+        self.freeingEnabled = freeingEnabled
+    }
+
+    /// The whole backlog was copied and nothing went wrong.
+    public var succeeded: Bool {
+        guard failures == 0, encrypted == 0 else { return false }
+        switch finish {
+        case .caughtUp, .verifiedLive: return true
+        case .idle: return target.map { received >= $0 } ?? true
+        case .timedOut, .interrupted: return false
+        }
+    }
+
+    /// One line for the person, or nil when nothing needs saying. Failures first, then encrypted, then backlog.
+    public var problem: String? {
+        if failures > 0 {
+            return failures == 1 ? "1 page could not be saved." : "\(failures) pages could not be saved."
+        }
+        if encrypted > 0 {
+            return encrypted == 1
+                ? "1 page is encrypted and stays on the Pendant."
+                : "\(encrypted) pages are encrypted and stay on the Pendant."
+        }
+        switch finish {
+        case .idle where received == 0 && target != nil:
+            return "The Pendant did not send its recordings."
+        case .timedOut where !freeingEnabled:
+            return "The backlog is too long to copy while freeing storage is off."
+        case .timedOut where freedPages == 0:
+            return "The backlog cannot finish, because no Pendant storage was freed."
+        default:
+            return nil
+        }
+    }
+
+    /// Seconds until the next automatic sync. Zero only when this sync ran out of time but freed room,
+    /// so the next one makes progress.
+    public var nextDelay: TimeInterval {
+        finish == .timedOut && freeingEnabled && freedPages > 0 ? 0 : SyncSchedule.regularDelay
+    }
+}
+
+public enum SyncSchedule {
+    /// After the pendant becomes ready, before the first sync.
+    public static let firstDelay: TimeInterval = 3
+    public static let regularDelay: TimeInterval = 600
+    /// When a sync could not start because another one runs, or the user is cutting conversations.
+    public static let heldDelay: TimeInterval = 60
+}
+
+/// What one pass of the sync loop did. Only `completed` carries an outcome from a sync that really ran.
+public enum SyncAttempt: Equatable, Sendable {
+    case completed(SyncOutcome, imported: Int, importFailed: Bool)
+    /// Could not start now (another sync runs, or conversations are being cut). Try again soon.
+    case held
+    /// Did not run: the setting is off, the pendant is not ready, or the read gave no outcome.
+    case skipped
+
+    public var nextDelay: TimeInterval {
+        switch self {
+        case .completed(let outcome, _, let importFailed): importFailed ? SyncSchedule.regularDelay : outcome.nextDelay
+        case .held: SyncSchedule.heldDelay
+        case .skipped: SyncSchedule.regularDelay
+        }
+    }
+
+    /// Both the read and the import into the library went well.
+    public var isSuccess: Bool {
+        if case .completed(let outcome, _, let importFailed) = self { return outcome.succeeded && !importFailed }
+        return false
+    }
+
+    /// The number of recordings added, for an import that finished without an error.
+    public var completedImportCount: Int? {
+        if case .completed(_, let imported, false) = self { return imported }
+        return nil
+    }
+}

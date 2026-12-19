@@ -5,9 +5,6 @@ import SwiftUI
 struct AppShellView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var navigation: AppNavigation
-    @EnvironmentObject private var client: PendantClient
-    @EnvironmentObject private var library: LibraryController
-    @EnvironmentObject private var sync: PendantSyncCoordinator
     /// What the sidebar shows as selected and the detail shows. Kept as view state so a click updates both
     /// at once; `AppNavigation` mirrors it for the menu commands (⌘1…⌘5).
     @State private var selection: Destination? = .library
@@ -48,7 +45,6 @@ struct AppShellView: View {
         .onChange(of: settings.showMacRecording) { _, shown in
             if !shown, navigation.destination == .record { navigation.destination = .library }
         }
-        .task(id: client.state) { await autoSync() }
         .task { await settings.warmUpEncoderIfNeeded() }
     }
 
@@ -60,19 +56,6 @@ struct AppShellView: View {
         case .record: RecordView()
         case .pendant: PendantView()
         case .speakers: SpeakersView()
-        }
-    }
-
-    /// While the pendant is connected: sync right away, then every ten minutes. Each pass
-    /// is skipped if the setting is off; leaving the connected state cancels this task.
-    private func autoSync() async {
-        guard client.state == .ready else { return }
-        try? await Task.sleep(for: .seconds(3))
-        while !Task.isCancelled {
-            if settings.autoSyncPendant {
-                await sync.sync(client: client, library: library, settings: settings, automatic: true)
-            }
-            try? await Task.sleep(for: .seconds(600))
         }
     }
 }

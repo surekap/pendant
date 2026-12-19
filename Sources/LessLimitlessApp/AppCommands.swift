@@ -7,6 +7,7 @@ struct AppCommands: Commands {
     @ObservedObject var navigation: AppNavigation
     @ObservedObject var client: PendantClient
     @ObservedObject var sync: PendantSyncCoordinator
+    @ObservedObject var background: BackgroundSync
     @ObservedObject var library: LibraryController
     @ObservedObject var settings: AppSettingsController
     @FocusedValue(\.recordingActions) private var recording
@@ -23,9 +24,7 @@ struct AppCommands: Commands {
             }
         }
         CommandMenu("Pendant") {
-            Button("Sync Now") {
-                Task { await sync.sync(client: client, library: library, settings: settings) }
-            }
+            Button("Sync Now") { background.syncNow() }
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(client.state != .ready || sync.isSyncing)
             Button("Scan for Pendant") { client.scan() }
