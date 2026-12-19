@@ -55,20 +55,20 @@ final class OwnerProfileTests: XCTestCase {
         XCTAssertNil(OwnerProfile.load(root: root).name)
     }
 
-    func testIsOwnerIgnoresCaseAndSpacesAndIsFalseForAnEmptyName() {
-        let owner = OwnerProfile(name: "Robin")
-        XCTAssertTrue(owner.isOwner("robin"))
-        XCTAssertTrue(owner.isOwner(" ROBIN "))
+    func testIsOwnerComparesTrimmedNamesExactly() {
+        let owner = OwnerProfile(name: "Sam")
+        XCTAssertTrue(owner.isOwner("Sam"))
+        XCTAssertTrue(owner.isOwner(" Sam \n"))
+        XCTAssertFalse(owner.isOwner("sam"))
+        XCTAssertFalse(owner.isOwner("SAM"))
         XCTAssertFalse(owner.isOwner("Casey"))
         XCTAssertFalse(owner.isOwner(""))
         XCTAssertFalse(OwnerProfile().isOwner(""))
-        XCTAssertFalse(OwnerProfile().isOwner("Robin"))
+        XCTAssertFalse(OwnerProfile().isOwner("Sam"))
     }
 
-    func testIsOwnerDoesNotDependOnTheLanguageOfTheMac() {
-        // In Turkish, "I" lowercases to a dotless i. The comparison must not follow the Mac's language.
-        XCTAssertTrue(OwnerProfile(name: "Iris").isOwner("iris"))
-        XCTAssertFalse(OwnerProfile(name: "Iris").isOwner("ıris"))
+    func testTheSameLettersInTwoUnicodeFormsAreOneName() {
+        XCTAssertTrue(OwnerProfile(name: "Jos\u{E9}").isOwner("Jose\u{301}"))
     }
 
     func testRenamingTheOwnerMovesTheMark() {
@@ -78,10 +78,19 @@ final class OwnerProfileTests: XCTestCase {
         XCTAssertFalse(owner.isOwner("Robin"))
     }
 
-    func testARenameOfOnlyUpperAndLowerCaseFollows() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.personRenamed(from: "robin", to: "ROBIN")
-        XCTAssertEqual(owner.name, "ROBIN")
+    func testARenameOfOnlyUpperAndLowerCaseOfTheOwnerFollows() {
+        var owner = OwnerProfile(name: "sam")
+        owner.personRenamed(from: "sam", to: "Sam")
+        XCTAssertEqual(owner.name, "Sam")
+    }
+
+    func testACaseTwinRenamedDoesNotMoveTheMark() {
+        var owner = OwnerProfile(name: "Sam")
+        owner.personRenamed(from: "sam", to: "Pat")
+        XCTAssertEqual(owner.name, "Sam")
+        var other = OwnerProfile(name: "sam")
+        other.personRenamed(from: "Sam", to: "Pat")
+        XCTAssertEqual(other.name, "sam")
     }
 
     func testARenameOfAnotherPersonChangesNothing() {
@@ -114,13 +123,9 @@ final class OwnerProfileTests: XCTestCase {
         XCTAssertNil(owner.name)
     }
 
-    func testOnlyOnePersonInAListIsTheOwner() {
-        let owner = OwnerProfile(name: "Robin")
-        XCTAssertEqual(owner.matchingPerson(in: ["robin", "Robin", "Casey"]), "Robin", "the exact name wins")
-        XCTAssertEqual(owner.matchingPerson(in: ["Casey", "ROBIN"]), "ROBIN")
-        XCTAssertEqual(owner.matchingPerson(in: ["ROBIN", "robin"]), "ROBIN", "otherwise the first one")
-        XCTAssertNil(owner.matchingPerson(in: ["Casey"]))
-        XCTAssertNil(OwnerProfile().matchingPerson(in: ["Casey"]))
+    func testOnlyOneOfTwoCaseTwinsIsTheOwner() {
+        let owner = OwnerProfile(name: "Sam")
+        XCTAssertEqual(["Sam", "sam"].filter(owner.isOwner), ["Sam"])
     }
 
     func testTheFileHoldsOnlyTheName() throws {

@@ -921,7 +921,7 @@ final class LibraryController: ObservableObject {
             }
             renamed = true
         } catch {
-            errorMessage = "Could not rename the person"
+            errorMessage = "Could not rename the person in every recording. Try again."
         }
         // The mark follows only a rename that was saved. A rename that stopped part-way leaves it where it was.
         if renamed {

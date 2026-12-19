@@ -612,11 +612,12 @@ struct SpeakersView: View {
 
     var body: some View {
         let known = Set(VoicePrints.people(in: library.recordings).keys)
-        // One row only is "me", also when two names differ only in case.
-        let ownerName = library.ownerProfile.matchingPerson(in: people.map(\.name))
+        // Names are exact, so at most one row is "me".
+        let owner = library.ownerProfile
+        let orphanOwner = owner.name.flatMap { name in people.contains { owner.isOwner($0.name) } ? nil : name }
         NavigationStack {
             Group {
-                if needNames.isEmpty && people.isEmpty {
+                if needNames.isEmpty && people.isEmpty && orphanOwner == nil {
                     ContentUnavailableView("No speakers yet", systemImage: "person.2", description: Text("Speakers show up here after a recording with several voices is transcribed."))
                 } else {
                     List {
@@ -635,6 +636,16 @@ struct SpeakersView: View {
                             }
                         }
                         Section("People") {
+                            if let orphanOwner {
+                                HStack {
+                                    Text("Marked as you: \(orphanOwner). This name is not in any recording.")
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Remove") { library.clearOwner() }
+                                        .controlSize(.small)
+                                        .accessibilityLabel("Remove the mark from \(orphanOwner)")
+                                }
+                            }
                             if people.isEmpty { Text("Nobody is named yet.").foregroundStyle(.secondary) }
                             ForEach(people, id: \.name) { person in
                                 DisclosureGroup {
@@ -649,9 +660,8 @@ struct SpeakersView: View {
                                             Task { await library.renamePerson(from: person.name, to: new) }
                                         }
                                         .frame(width: 200)
-                                        OwnerMarkButton(name: person.name, isMe: person.name == ownerName) {
-                                            // The row decides, not the name: a row that differs only in case is not "Me".
-                                            if person.name == ownerName { library.clearOwner() } else { library.markOwner(person.name) }
+                                        OwnerMarkButton(name: person.name, isMe: owner.isOwner(person.name)) {
+                                            if owner.isOwner(person.name) { library.clearOwner() } else { library.markOwner(person.name) }
                                         }
                                         Text("\(person.recordings.count) recording\(person.recordings.count == 1 ? "" : "s")" + (known.contains(person.name) ? " · voice known" : ""))
                                             .font(.caption).foregroundStyle(.secondary)

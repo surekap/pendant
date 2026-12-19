@@ -38,11 +38,13 @@ public struct OwnerProfile: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: root.appendingPathComponent(Self.fileName), options: .atomic)
     }
 
-    /// True when `person` is the marked name, without regard to case or the spaces at either end. The comparison
-    /// does not depend on the language of the Mac.
+    /// True when `person` is the marked name, with its spaces at either end ignored. Case counts: the library treats
+    /// "Sam" and "sam" as two people, so the mark does too. A missed match only leaves a line without "You"; a wrong
+    /// match would put someone else's words in the user's mouth. Swift compares two Unicode forms of the same letters
+    /// as equal.
     public func isOwner(_ person: String) -> Bool {
         guard let name, let other = Self.normalized(person) else { return false }
-        return Self.key(name) == Self.key(other)
+        return name == other
     }
 
     /// Marks `person`. Another mark is replaced. An empty name clears the mark.
@@ -50,7 +52,8 @@ public struct OwnerProfile: Codable, Equatable, Sendable {
 
     public mutating func clear() { name = nil }
 
-    /// Follows a rename in the library. The owner's rename, also of case only, moves the mark. A rename to an empty
+    /// Follows a rename in the library. The owner's rename, also of case only, moves the mark. A person whose name
+    /// differs from the mark only in case is someone else and does not move it. A rename to an empty
     /// name (the app then removes the name) clears it. Renaming someone else, also to the owner's name (the app
     /// then merges the two), leaves the mark where it is.
     public mutating func personRenamed(from old: String, to new: String) {
@@ -58,19 +61,8 @@ public struct OwnerProfile: Codable, Equatable, Sendable {
         name = Self.normalized(new)
     }
 
-    /// The one entry of `names` that shows as the owner. A name that is the same as the mark wins, so two people
-    /// who differ only in case are never both "me". Otherwise the first match.
-    public func matchingPerson(in names: [String]) -> String? {
-        guard let name else { return nil }
-        if names.contains(name) { return name }
-        return names.first { isOwner($0) }
-    }
-
     private static func normalized(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return trimmed
     }
-
-    /// Case-insensitive and not localized.
-    private static func key(_ value: String) -> String { value.folding(options: [.caseInsensitive], locale: nil) }
 }

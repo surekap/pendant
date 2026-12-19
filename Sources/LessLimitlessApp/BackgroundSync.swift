@@ -92,6 +92,7 @@ final class BackgroundSync: ObservableObject {
             guard let self else { return }
             await library.waitForStartup()
             // The warm-up has its own task. If whisper hangs, the backfill and the transcriptions do not wait for it.
+            // It may overlap the first transcription. That is accepted.
             Task { @MainActor [settings] in await settings.warmUpEncoderIfNeeded() }
             await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
             await library.processPendingTranscriptions(
