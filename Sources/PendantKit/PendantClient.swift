@@ -517,38 +517,22 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
-    /// The only place that sends the delete command. The limit comes from `StoredPageAckTracker.freeing(within:)`.
+    /// The only place that sends the delete command. `BeforeFreeing.decide` says whether, and up to which page.
     private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage,
                               isWanted: @MainActor () -> Bool) async -> PendantStorageCheck {
         var check = PendantStorageCheck()
-        guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
-            check.skippedReason = "sync interrupted"
-            return check
-        }
+        guard let pageIngestor else { check.skippedReason = "vault unavailable"; return check }
         let upper: UInt32, pageCount: Int, firstMissing: Int?
-        switch ackTracker.freeing(within: coverage) {
+        switch await BeforeFreeing.decide(
+            coverage: coverage, tracker: { ackTracker },
+            isConnected: { state == .ready && dataCharacteristic === source && !Task.isCancelled },
+            isWanted: isWanted, flush: { try await pageIngestor.flush() }
+        ) {
         case .free(let through, let pages, let missing):
             (upper, pageCount, firstMissing) = (through, pages, missing)
         case .skip(let reason, let missing):
             check.skippedReason = reason
             check.firstMissingPage = missing
-            return check
-        }
-        do {
-            guard let pageIngestor else { check.skippedReason = "vault unavailable"; return check }
-            try await pageIngestor.flush()
-        } catch {
-            check.skippedReason = "the stored pages could not be written to the disk"
-            return check
-        }
-        // The flush takes time. Only the pages chosen before it are on the disk for certain, and what arrived since,
-        // a lost link or the switch in Settings can forbid freeing them.
-        guard state == .ready, dataCharacteristic === source, !Task.isCancelled, isWanted() else {
-            check.skippedReason = "sync interrupted"
-            return check
-        }
-        if let reason = ackTracker.objection(to: upper, within: coverage) {
-            check.skippedReason = reason
             return check
         }
         let before = storageSample.flatMap { $0.time >= syncStarted ? $0 : nil }

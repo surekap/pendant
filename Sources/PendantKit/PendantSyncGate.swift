@@ -25,10 +25,12 @@ struct PendantSyncGate {
     private let shortestLimit: TimeInterval
     /// A read slower than this is ended by the hard limit. A normal read brings more than 15 pages per second.
     static let slowestPagesPerSecond = 10.0
+    /// The most pages a Pendant can hold. A wrong number in its status must not make the limit longer than these need.
+    static let mostPages = 95_232
     /// The hard limit: 15 minutes, or longer for a long backlog. Every read starts at the oldest page on the pendant,
     /// so while nothing is freed a fixed limit would end every read at the same page and never reach the newest ones.
     var maximumDuration: TimeInterval {
-        max(shortestLimit, Double(coverage.range?.count ?? targetPages ?? 0) / Self.slowestPagesPerSecond)
+        max(shortestLimit, Double(min(coverage.range?.count ?? targetPages ?? 0, Self.mostPages)) / Self.slowestPagesPerSecond)
     }
 
     init(maximumDuration: TimeInterval = 15 * 60) {

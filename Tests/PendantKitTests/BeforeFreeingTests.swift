@@ -103,6 +103,54 @@ final class BeforeFreeingTests: XCTestCase {
         XCTAssertEqual(tracker.objection(to: upper, within: coverage), "a page is encrypted")
     }
 
+    /// Pages 5 to 7 are stored, and the Pendant holds 5 to 8. `during` runs inside the flush.
+    @MainActor
+    private func decide(connected: Bool = true, during: @escaping @MainActor (inout Link) throws -> Void = { _ in }) async -> (PageFreeing, flushes: Int) {
+        var coverage = PageCoverage()
+        coverage.setRange(oldest: 5, newest: 8)
+        var link = Link(connected: connected), flushes = 0
+        for n in 5...7 { coverage.stored(n); link.tracker.recordStored(index: UInt64(n)) }
+        let result = await BeforeFreeing.decide(
+            coverage: coverage, tracker: { link.tracker }, isConnected: { link.connected }, isWanted: { link.wanted },
+            flush: { flushes += 1; await Task.yield(); try during(&link) })
+        return (result, flushes)
+    }
+
+    private struct Link { var tracker = StoredPageAckTracker(), connected = true, wanted = true; init(connected: Bool) { self.connected = connected } }
+
+    @MainActor
+    func testPagesAreFreedOnlyAfterTheyAreOnTheDisk() async {
+        let (result, flushes) = await decide()
+        XCTAssertEqual(result, .free(through: 7, pages: 3))
+        XCTAssertEqual(flushes, 1)
+        let (failed, _) = await decide { _ in throw POSIXError(.EIO) }
+        XCTAssertEqual(failed, .skip(reason: "the stored pages could not be written to the disk"))
+    }
+
+    @MainActor
+    func testEverythingIsAskedAgainAfterTheFlush() async {
+        let (more, _) = await decide { $0.tracker.recordStored(index: 8) }
+        XCTAssertEqual(more, .free(through: 7, pages: 3), "page 8 is perhaps not on the disk")
+        let (encrypted, _) = await decide { $0.tracker.recordEncrypted(index: 6) }
+        XCTAssertEqual(encrypted, .skip(reason: "a page is encrypted"))
+        let (lost, _) = await decide { $0.connected = false }
+        XCTAssertEqual(lost, .skip(reason: "sync interrupted"))
+        let (off, _) = await decide { $0.wanted = false }
+        XCTAssertEqual(off, .skip(reason: "freeing was turned off during the sync"))
+        let (both, _) = await decide { $0.connected = false; $0.wanted = false }
+        XCTAssertEqual(both, .skip(reason: "sync interrupted"))
+    }
+
+    @MainActor
+    func testNothingIsFlushedWhenNothingMayBeFreed() async {
+        let (result, flushes) = await decide(connected: false)
+        XCTAssertEqual(result, .skip(reason: "sync interrupted"))
+        XCTAssertEqual(flushes, 0)
+        let none = await BeforeFreeing.decide(coverage: PageCoverage(), tracker: { StoredPageAckTracker() }, isConnected: { true }, isWanted: { true },
+                                              flush: { XCTFail("there is nothing to free") })
+        XCTAssertEqual(none, .skip(reason: "no eligible pages"))
+    }
+
     func testUnreadablePagesAreCountedAndDoNotHideAnotherProblem() {
         func outcome(_ unreadable: Int, missing: Int = 0) -> SyncOutcome {
             SyncOutcome(SyncReadEnd(reportFinish: "caughtUp", batchNeeded: true, batchRan: true, batchTarget: 9, planTarget: nil, pagesReceived: 9,

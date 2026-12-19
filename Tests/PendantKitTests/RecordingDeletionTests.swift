@@ -54,10 +54,10 @@ final class RecordingDeletionTests: XCTestCase {
         let pipeline = try pages.pipeline()
         try pipeline.removeDeletedPages(receivedBefore: Date().addingTimeInterval(-86_400))
         for session in pipeline.describeForLibrary().exportedSessions {
-            let path = "PendantAudio/\(session.archiveID).wav.export/audio.wav"
+            let path = session.mediaRelativePath
             let anchors = session.pageOffsets.map { ClockAnchor(audioOffset: $0.startSeconds, wallTime: date($0.timestampMilliseconds!)) }
-            let matches = await store.recordings().filter { $0.mediaRelativePath != nil }.recordingsForPendantEncounter(keys: session.pageKeys, startedAt: nil)
-            if let first = matches.first {
+            switch session.target(in: await store.recordings(), startedAt: nil) {
+            case .existing(let first, let leftovers):
                 if first.mediaRelativePath != path {
                     try await store.update(id: first.id) {
                         $0.pendantEncounterKey = session.encounterKey
@@ -66,9 +66,10 @@ final class RecordingDeletionTests: XCTestCase {
                         $0.endedAt = date(session.latestTimestampMilliseconds!)
                     }
                 }
-                let ids = MergedRecordings.unnoted(Array(matches.dropFirst()), into: first.id, entries: try merges.entries)
+                let ids = MergedRecordings.unnoted(leftovers, into: first.id, entries: try merges.entries)
                 if !ids.isEmpty { try merges.addAll(ids, into: first.id) }
-            } else {
+            case .nothingToDo: break
+            case .new:
                 try await store.create(LibraryRecording(
                     title: "r", source: .pendant(deviceName: "P"), mediaRelativePath: path, startedAt: date(session.earliestTimestampMilliseconds!),
                     endedAt: date(session.latestTimestampMilliseconds!), clockAnchors: anchors, pendantEncounterKey: session.encounterKey))

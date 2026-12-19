@@ -181,6 +181,9 @@ public final class PendantPageLedger: @unchecked Sendable {
         return changes
     }
 
+    /// A page could not be read, or its saved facts are wrong: the next import must look again.
+    func noteChange() { lock.withLock { changes += 1 } }
+
     /// Puts every page that arrived so far, and the list of pages, on the disk itself. The pendant must not be told to
     /// free pages before this has returned without an error. It can take many seconds after a long read, so it is not
     /// part of storing a page, and must not run on the main thread.

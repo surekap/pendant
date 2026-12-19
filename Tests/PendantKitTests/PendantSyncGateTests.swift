@@ -49,6 +49,11 @@ final class PendantSyncGateTests: XCTestCase {
         var count = PendantSyncGate() // the Pendant did not say which pages it holds
         count.noteStatus(usedPages: 20_000)
         XCTAssertEqual(count.maximumDuration, 2_000)
+        // A Pendant cannot hold more pages than this. A status with a wrong number must not make a sync last for days.
+        var wrong = PendantSyncGate()
+        wrong.noteStatus(usedPages: 4_000_000_000, range: 0...3_999_999_999)
+        XCTAssertEqual(wrong.maximumDuration, 9_523.2, accuracy: 0.01)
+        XCTAssertEqual(PendantSyncGate(maximumDuration: 20_000).maximumDuration, 20_000)
     }
 
     // MARK: With a known range

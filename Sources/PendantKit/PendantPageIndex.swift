@@ -26,6 +26,9 @@ enum PendantPageIndex {
         var entries: [String: PendantPageFacts]
     }
 
+    /// Older versions saved this when a file could not be read once. It says nothing about the page.
+    private static let unreadable = "parse:file unreadable"
+
     /// How many raw page files have been read to fill the index, for tests.
     private static let readLock = NSLock()
     nonisolated(unsafe) private static var reads = 0
@@ -39,10 +42,12 @@ enum PendantPageIndex {
     }
 
     /// Facts for the given records. Pages the index does not know, or whose file changed, are read once (in parallel),
-    /// hash-checked against the ledger and parsed. A page whose file is gone is left out of the result.
+    /// hash-checked against the ledger and parsed. A page whose file is gone, or cannot be read now, is left out of the
+    /// result. Nothing is saved about it, and the next import tries again.
     /// With `checkingFiles` false, the files of pages the index knows are not looked at.
     static func facts(for records: [PendantPageRecord], ledger: PendantPageLedger, parser: FlashPageParser, checkingFiles: Bool = true) -> [PendantPageIdentity: PendantPageFacts] {
         var document = load(ledger)
+        document.entries = document.entries.filter { $0.value.problem != unreadable }
         var stats: [PendantPageIdentity: (size: Int, modified: Int)] = [:]
         var keys: [PendantPageIdentity: String] = [:]
         for record in records {
@@ -74,6 +79,7 @@ enum PendantPageIndex {
                 lock.lock(); read[index] = facts; lock.unlock()
             }
             for (record, facts) in zip(stale, read) { document.entries[keys[record.identity]!] = facts }
+            if read.contains(where: { $0 == nil }) { ledger.noteChange() }
             readLock.lock(); reads += stale.count; readLock.unlock()
         }
         let live = Set(keys.values)
@@ -93,14 +99,16 @@ enum PendantPageIndex {
         var document = load(ledger)
         for identity in identities { document.entries.removeValue(forKey: identity.stableKey) }
         if let data = try? JSONEncoder().encode(document) { try? data.write(to: fileURL(ledger), options: .atomic) }
+        ledger.noteChange()
     }
 
-    private static func readFacts(_ record: PendantPageRecord, size: Int, modified: Int, ledger: PendantPageLedger, parser: FlashPageParser) -> PendantPageFacts {
+    /// Nil when the file cannot be read: that can be different the next time.
+    private static func readFacts(_ record: PendantPageRecord, size: Int, modified: Int, ledger: PendantPageLedger, parser: FlashPageParser) -> PendantPageFacts? {
         func facts(problem: String?, summary: FlashPageSummary? = nil, kept: [Int] = [], start: Bool = false, stop: Bool = false) -> PendantPageFacts {
             PendantPageFacts(hash: record.rawPageHash, size: size, modifiedMilliseconds: modified, timestamp: summary?.timestamp,
                              bootUptime: summary?.bootUptime, sampleCounts: kept, didStart: start, didStop: stop, problem: problem)
         }
-        guard let url = try? ledger.rawPageURL(for: record.identity), let data = try? Data(contentsOf: url) else { return facts(problem: "parse:file unreadable") }
+        guard let url = try? ledger.rawPageURL(for: record.identity), let data = try? Data(contentsOf: url) else { return nil }
         let actual = PendantPageLedger.sha256Hex(data)
         guard actual == record.rawPageHash else { return facts(problem: "hash:\(actual)") }
         do {

@@ -432,7 +432,7 @@ final class LibraryController: ObservableObject {
         var importedCount = 0
         var createdCount = 0
         for session in report.exportedSessions {
-            let relative = "PendantAudio/\(session.archiveID).wav.export/audio.wav"
+            let relative = session.mediaRelativePath
             let plausibleStart = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
             let ended = session.latestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
             // A new recording starts at its first sound. The first page can hold only log entries, and its time
@@ -443,11 +443,8 @@ final class LibraryController: ObservableObject {
             // audio archive has a new ID, but it is still one recording. Update it in place
             // (keeping notes, tags, title and tasks) and re-transcribe the longer audio.
             let anchors = Self.clockAnchors(from: session.pageOffsets)
-            // A recording whose audio was deleted on purpose is just its text now: it takes no new audio. Its pages are
-            // in the list of deleted pages, so what is here is speech from before or after it.
-            let matches = known.filter { $0.mediaRelativePath != nil }.recordingsForPendantEncounter(keys: session.pageKeys, startedAt: plausibleStart)
-            if let existing = matches.first {
-                let leftovers = Array(matches.dropFirst())
+            let target = session.target(in: known, startedAt: plausibleStart)
+            if case .existing(let existing, let leftovers) = target {
                 let grew = existing.mediaRelativePath != relative
                 // It stands on its own here, so an old note that another recording has its audio is out of date.
                 let separated = MergedRecordings.isMergedAway(existing, entries: mergeEntries ?? [])
@@ -491,7 +488,7 @@ final class LibraryController: ObservableObject {
                 continue
             }
 
-            guard !known.contains(where: { $0.mediaRelativePath == relative }) else { continue }
+            guard target == .new else { continue }
             let recording = LibraryRecording(
                 title: "Pendant recording",
                 source: .pendant(deviceName: deviceName),

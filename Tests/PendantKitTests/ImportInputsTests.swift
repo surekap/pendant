@@ -48,6 +48,44 @@ final class ImportInputsTests: XCTestCase {
         XCTAssertNotEqual(ImportInputs(changed, vaultChanges: try pages.vaultChangeCount()), third, "a recording that went")
     }
 
+    func testAPageWhoseFileCouldNotBeReadOnceIsReadAgain() throws {
+        let packets = try PageFixtures.encodedPackets(frameSizes: [320, 320])
+        let ledger = try PendantPageLedger.shared(rootURL: root)
+        for n in 0..<2 { _ = try ledger.ingest(PageFixtures.flashPage(timestamp: 1_700_000_000_000 + UInt64(n) * 1_000, opus: packets[n]), for: id(n)) }
+        func report(checking: Bool = true) throws -> PendantLibrarySyncReport { try PendantVaultSessionPipeline(vaultRootURL: root, checksOldFiles: checking).describeForLibrary() }
+        let file = try ledger.rawPageURL(for: id(1)).path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file) }
+        let before = ledger.changeCount
+        XCTAssertEqual(try report().failedPages, [.rawPageUnavailable(id(1))])
+        XCTAssertGreaterThan(ledger.changeCount, before, "the next sync must not skip the import")
+        // The size and the date of the file are the same.
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+        XCTAssertEqual(try report(checking: false).exportedSessions.first?.pageKeys.count, 2)
+
+        // What an older version saved about such a page.
+        let index = root.appendingPathComponent("page-index.json")
+        var document = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
+        var entries = try XCTUnwrap(document["entries"] as? [String: [String: Any]])
+        entries[id(1).stableKey]?["problem"] = "parse:file unreadable"
+        document["entries"] = entries
+        try JSONSerialization.data(withJSONObject: document).write(to: index)
+        for checking in [false, true] { XCTAssertEqual(try report(checking: checking).exportedSessions.first?.pageKeys.count, 2) }
+    }
+
+    func testAPageThatTurnsOutToBeUnreadableStartsAnImport() throws {
+        let packets = try PageFixtures.encodedPackets(frameSizes: [320, 320])
+        let ledger = try PendantPageLedger.shared(rootURL: root)
+        for n in 0..<2 { _ = try ledger.ingest(PageFixtures.flashPage(timestamp: 1_700_000_000_000 + UInt64(n) * 1_000, opus: packets[n]), for: id(n)) }
+        let pipeline = try PendantVaultSessionPipeline(vaultRootURL: root, checksOldFiles: false)
+        let archive = try XCTUnwrap(pipeline.describeForLibrary().exportedSessions.first?.archiveID)
+        try Data("damaged".utf8).write(to: ledger.rawPageURL(for: id(1)))
+        let before = ledger.changeCount
+        XCTAssertThrowsError(try pipeline.exportEncounter(archiveID: archive, wavRootURL: root.appendingPathComponent("wav")))
+        XCTAssertGreaterThan(ledger.changeCount, before)
+        XCTAssertEqual(pipeline.describeForLibrary().failedPages.count, 1)
+    }
+
     func testOldRawFilesAreLookedAtOnlyWhenAsked() throws {
         let packets = try PageFixtures.encodedPackets(frameSizes: [320, 320])
         let ledger = try PendantPageLedger.shared(rootURL: root)
