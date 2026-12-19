@@ -162,7 +162,7 @@ public enum SyncSchedule {
 
 /// What one pass of the sync loop did. Only `completed` carries an outcome from a sync that really ran.
 public enum SyncAttempt: Equatable, Sendable {
-    case completed(SyncOutcome, imported: Int, importFailed: Bool)
+    case completed(SyncOutcome, imported: Int, importFailed: Bool, importError: String? = nil)
     /// Could not start now (another sync runs, or conversations are being cut). Try again soon.
     case held
     /// Did not run: the setting is off, the pendant is not ready, or the read gave no outcome.
@@ -170,7 +170,7 @@ public enum SyncAttempt: Equatable, Sendable {
 
     public var nextDelay: TimeInterval {
         switch self {
-        case .completed(let outcome, _, let importFailed): importFailed ? SyncSchedule.regularDelay : outcome.nextDelay
+        case .completed(let outcome, _, let importFailed, _): importFailed ? SyncSchedule.regularDelay : outcome.nextDelay
         case .held: SyncSchedule.heldDelay
         case .skipped: SyncSchedule.regularDelay
         }
@@ -178,13 +178,13 @@ public enum SyncAttempt: Equatable, Sendable {
 
     /// Both the read and the import into the library went well.
     public var isSuccess: Bool {
-        if case .completed(let outcome, _, let importFailed) = self { return outcome.succeeded && !importFailed }
+        if case .completed(let outcome, _, let importFailed, _) = self { return outcome.succeeded && !importFailed }
         return false
     }
 
     /// The number of recordings added, for an import that finished without an error.
     public var completedImportCount: Int? {
-        if case .completed(_, let imported, false) = self { return imported }
+        if case .completed(_, let imported, false, _) = self { return imported }
         return nil
     }
 }

@@ -38,7 +38,9 @@ Options:
   --test                  Run swift test before building.
   --skip-whisper          Do not build and bundle whisper.cpp (faster local iteration).
   --install               Copy dist/Pendant.app to /Applications/Pendant.app after the signature check.
-                          Stops with an error if Pendant is running.
+                          Stops with an error if Pendant is running (checked before the build
+                          and again before the copy). Installs after notarization. The copy gets a
+                          temporary name and a signature check before it replaces the old app.
   --help                  Show this help.
 
 Environment:
@@ -51,6 +53,47 @@ Examples:
       --notary-profile lesslimitless-notary --notarize --dmg
 EOF
 }
+
+# Stops when the app is running. Called before the build starts and again before the copy, because the user
+# can start the app in between (the build takes minutes).
+refuse_if_running() {
+  if pgrep -x "$EXECUTABLE" >/dev/null; then
+    echo "error: $EXECUTABLE is running. Quit $APP_NAME and run the install again." >&2
+    return 1
+  fi
+}
+
+# The check on the copy before it replaces the installed app. A test may define its own.
+verify_app() {
+  codesign --verify --deep --strict "$1"
+}
+
+# install_app SOURCE.app DESTINATION_DIR NAME
+# Copies to a temporary name next to the target, verifies the copy, and only then swaps it in. The old app is kept
+# until the new one is in place, so a failed copy or a failed check never leaves the user without an app.
+install_app() {
+  local source="$1" directory="$2" name="$3"
+  local final="$directory/$name.app" staged="$directory/.$name.app.installing" previous="$directory/.$name.app.previous"
+  rm -rf "$staged" "$previous"
+  if ! ditto "$source" "$staged"; then
+    rm -rf "$staged"; echo "error: could not copy the app. The installed app was not changed." >&2; return 1
+  fi
+  if ! verify_app "$staged"; then
+    rm -rf "$staged"; echo "error: the copy failed its signature check. The installed app was not changed." >&2; return 1
+  fi
+  if [[ -e "$final" ]] && ! mv "$final" "$previous"; then
+    rm -rf "$staged"; echo "error: could not move the installed app aside. It was not changed." >&2; return 1
+  fi
+  if ! mv "$staged" "$final"; then
+    # Put the old app back.
+    if [[ -e "$previous" ]]; then mv "$previous" "$final" || true; fi
+    rm -rf "$staged"; echo "error: could not put the new app in place. The old app was restored." >&2; return 1
+  fi
+  rm -rf "$previous"
+}
+
+# Sourced by a test: the functions above are defined, and nothing else runs.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 while (($#)); do
   case "$1" in
@@ -92,6 +135,8 @@ fi
 install_name_tool() {
   { command install_name_tool "$@" 2>&1 1>&3 | { grep -v 'will invalidate the code signature' >&2 || true; }; } 3>&1
 }
+
+if (( INSTALL )); then refuse_if_running || exit 1; fi
 
 cd "$ROOT"
 if (( RUN_TESTS )); then swift test -c "$CONFIGURATION"; fi
@@ -201,15 +246,6 @@ else
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 
-if (( INSTALL )); then
-  if pgrep -x "$EXECUTABLE" >/dev/null; then
-    echo "error: $EXECUTABLE is running. Quit $APP_NAME and run the install again." >&2; exit 1
-  fi
-  rm -rf "/Applications/$APP_NAME.app"
-  ditto "$APP" "/Applications/$APP_NAME.app"
-  echo "Installed: /Applications/$APP_NAME.app"
-fi
-
 OUTPUT="$APP"
 if (( MAKE_DMG )); then
   DMG="$DIST/Pendant.dmg"
@@ -232,6 +268,13 @@ if (( NOTARIZE )); then
   xcrun notarytool submit "$OUTPUT" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$OUTPUT"
   xcrun stapler validate "$OUTPUT"
+fi
+
+# After notarization, so that a failed notarization never replaces the installed app.
+if (( INSTALL )); then
+  refuse_if_running || exit 1
+  install_app "$APP" /Applications "$APP_NAME" || exit 1
+  echo "Installed: /Applications/$APP_NAME.app"
 fi
 
 printf '\nBuilt: %s\n' "$OUTPUT"

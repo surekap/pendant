@@ -57,11 +57,17 @@ final class LibraryController: ObservableObject {
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
         if store != nil { watchLibraryDirectory() }
-        Task {
+        startup = Task {
             await reload()
             await recoverInterruptedWork()
         }
     }
+
+    /// The first load and the recovery of work that a quit interrupted.
+    private var startup: Task<Void, Never>?
+
+    /// Returns when the library has loaded and interrupted work is back in the queue.
+    func waitForStartup() async { await startup?.value }
 
     /// Reloads when anything else (the `lesslimitless` CLI) rewrites `library.json`. The store
     /// replaces the file atomically, so a watch on the file itself would go stale; the
@@ -574,7 +580,13 @@ final class LibraryController: ObservableObject {
         if left > 0 { pathsInTranscription[path] = left; return }
         pathsInTranscription[path] = nil
         // The import moved this recording to new audio while it was being read. Now the old file can go.
-        if supersededWhileInUse.remove(path) != nil { removeSupersededExport(path, keeping: recordings) }
+        // `recordings` can be older than the store (an import may have just moved a recording onto this path), so
+        // the decision uses the store's own list.
+        guard supersededWhileInUse.remove(path) != nil, let store else { return }
+        Task { @MainActor [weak self] in
+            let current = await store.recordings()
+            self?.removeSupersededExport(path, keeping: current)
+        }
     }
 
     private func runTranscription(of recording: LibraryRecording, with choice: TranscriptionChoice, incremental: Bool, mediaURL: URL, activity: UUID) async {

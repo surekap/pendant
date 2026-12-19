@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import PendantKit
-@preconcurrency import UserNotifications
 
 /// Runs a pendant sync: read pages, optionally free them, import into the library, queue
 /// transcription. One place for the Sync button, the Pendant menu and automatic sync.
@@ -41,7 +40,7 @@ final class PendantSyncCoordinator: ObservableObject {
         let imported = await Task { @MainActor in
             await self.importToLibrary(client: client, library: library, settings: settings, automatic: automatic, note: " " + read.details)
         }.value
-        return .completed(outcome, imported: imported.count, importFailed: imported.error != nil)
+        return .completed(outcome, imported: imported.count, importFailed: imported.error != nil, importError: imported.error)
     }
 
     /// Returns when no sync or import is running. Ends early if the caller is cancelled.
@@ -75,15 +74,8 @@ final class PendantSyncCoordinator: ObservableObject {
         return imported
     }
 
-    /// Only used for background syncs, so the permission prompt appears the first time one finds something.
+    /// Only used for background syncs. Permission was asked after the first good sync; without it nothing is shown.
     private func notify(_ title: String, body: String) {
-        let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = title
-            content.body = body
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        }
+        Task { _ = await NotificationService.shared.post(title: title, body: body) }
     }
 }

@@ -105,6 +105,9 @@ public final class PendantClient: NSObject, ObservableObject {
     private var enabled = false
     private var reconnectPolicy = ReconnectPolicy()
     private var retryTask: Task<Void, Never>?
+    private var stableReadyTask: Task<Void, Never>?
+    /// True while the client waits out a delay before it tries the remembered pendant again.
+    @Published public private(set) var isRetryPending = false
     private var readyTimeLimitTask: Task<Void, Never>?
     /// True from the moment a connection request is open until `didConnect` or until the attempt ends.
     /// macOS keeps the request open until the pendant is in range.
@@ -232,7 +235,7 @@ public final class PendantClient: NSObject, ObservableObject {
         cancelRetry()
         bootstrapEncryptionRetryCount = 0
         pageStoreFailureCount = 0
-        pageVaultError = nil
+        // `pageVaultError` stays: a new attempt does not fix a full disk. A saved page or a good sync clears it.
         ackTracker = StoredPageAckTracker()
         central.stopScan()
         connectedPeripheral = peripheral
@@ -247,6 +250,7 @@ public final class PendantClient: NSObject, ObservableObject {
     private func cancelRetry() {
         retryTask?.cancel()
         retryTask = nil
+        isRetryPending = false
     }
 
     private func apply(_ action: ReconnectPolicy.Action) {
@@ -256,10 +260,12 @@ public final class PendantClient: NSObject, ObservableObject {
             connectAutomatically()
             return
         }
+        isRetryPending = true
         retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             self.retryTask = nil
+            self.isRetryPending = false
             self.connectAutomatically()
         }
     }
@@ -441,6 +447,7 @@ public final class PendantClient: NSObject, ObservableObject {
             freeingEnabled: freeing
         ))
         lastOutcome = outcome
+        if outcome.succeeded { pageVaultError = nil }
         return outcome
     }
 
@@ -574,6 +581,13 @@ public final class PendantClient: NSObject, ObservableObject {
         lastEvent = "Pendant is ready"
         defaults.set(connectedPeripheral?.identifier.uuidString, forKey: Self.rememberedPeripheralKey)
         _ = reconnectPolicy.handle(.ready)
+        // Only a link that stays ready for a while makes the next loss a fresh one, with the first retry delay.
+        stableReadyTask?.cancel()
+        stableReadyTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: ReconnectPolicy.stableReadyTime)
+            guard !Task.isCancelled, let self, self.state == .ready else { return }
+            _ = self.reconnectPolicy.handle(.readyStable)
+        }
         restartIdleDetection()
         requestDeviceInfo()
         requestDeviceStatus()
@@ -619,6 +633,8 @@ public final class PendantClient: NSObject, ObservableObject {
         connectedPeripheral = nil
         readyTimeLimitTask?.cancel()
         readyTimeLimitTask = nil
+        stableReadyTask?.cancel()
+        stableReadyTask = nil
         isWaitingForPendant = false
         deviceStatus = nil
         storageSample = nil
@@ -963,6 +979,7 @@ extension PendantClient: CBPeripheralDelegate {
                     }
                     if ingestion.summary?.hasEncryptedAudio == true { self.encryptedPagesInLastSync += 1 }
                     self.syncPagesReceived += 1
+                    self.pageVaultError = nil // a page was saved, so the vault works
                     if case .stored = ingestion.result { self.syncPagesNew += 1 }
                     self.publishProgress(payload.count, ingestion.summary == nil
                         ? "Stored raw page; metadata needs review"

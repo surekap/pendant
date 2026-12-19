@@ -10,6 +10,8 @@ public struct ReconnectPolicy: Sendable {
         case pairingSuspect
         /// An encryption error happened inside an attempt that is still going (a bootstrap retry).
         case encryptionErrorSeen
+        /// The link has stayed ready for `stableReadyTime`. Only now are the retry delays forgotten.
+        case readyStable
     }
 
     public enum PairingError: Equatable, Sendable {
@@ -20,6 +22,8 @@ public struct ReconnectPolicy: Sendable {
     public static let suspectLimit = 3
     /// The longest time from `didConnect` to `ready`. It is long enough to accept the pairing prompt.
     public static let readyTimeLimit: Duration = .seconds(120)
+    /// How long a link must stay ready before a loss counts as a fresh one, with the retry delay back at the start.
+    public static let stableReadyTime: Duration = .seconds(30)
 
     public enum Action: Equatable, Sendable {
         case connect(after: TimeInterval)
@@ -37,6 +41,8 @@ public struct ReconnectPolicy: Sendable {
     private var stopped = false
     private var failures = 0
     private var wasReady = false
+    /// The one immediate retry after a link that was ready is used. It is given back by `readyStable`.
+    private var immediateRetryUsed = false
     private var suspects = 0
     private var attemptHadEncryptionError = false
     private var pairingStop = false
@@ -58,6 +64,7 @@ public struct ReconnectPolicy: Sendable {
             suspects = 0
             attemptHadEncryptionError = false
             wasReady = false
+            immediateRetryUsed = false
             return .connect(after: 0)
         case .userStopped:
             stopped = true
@@ -68,10 +75,14 @@ public struct ReconnectPolicy: Sendable {
             pairingStop = true
             return .doNothing
         case .ready:
-            failures = 0
+            // The delays are not reset here: a link that fails again just after `ready` must keep backing off.
             suspects = 0
             attemptHadEncryptionError = false
             wasReady = true
+            return .doNothing
+        case .readyStable:
+            failures = 0
+            immediateRetryUsed = false
             return .doNothing
         case .encryptionErrorSeen:
             attemptHadEncryptionError = true
@@ -95,9 +106,12 @@ public struct ReconnectPolicy: Sendable {
             }
         }
         if wasReady {
-            // A link that worked is lost: try again at once, then back off.
             wasReady = false
-            return .connect(after: 0)
+            // A link that worked is lost: try again at once, but only once until a link stays ready for a while.
+            if !immediateRetryUsed {
+                immediateRetryUsed = true
+                return .connect(after: 0)
+            }
         }
         let delay = Self.delays[min(failures, Self.delays.count - 1)]
         failures += 1

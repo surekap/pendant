@@ -20,12 +20,12 @@ The pendant is not our hardware or firmware, so treat this as guidance that may 
 3. Keep holding through the purple light, and release when it goes out.
 4. A blue light means it is ready to pair.
 
-A reset deletes recordings that have not synced.
+A reset erases every recording that is still on the Pendant. Sync first. Use it only if nothing else works.
 
 ## Pairing
 
 - A pendant keeps one pairing only, so the old one must be forgotten first.
-- If the old device is gone, reset the pendant.
+- If it does not appear, remove the Pendant in System Settings > Bluetooth, then scan again.
 - Unplug it from the charger first, because the orange charging light makes the reset colors confusing.
 
 ## On the Mac after a reset

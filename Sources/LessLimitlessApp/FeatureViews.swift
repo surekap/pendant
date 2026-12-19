@@ -80,7 +80,7 @@ struct LibraryView: View {
                 await library.reload()
                 await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
                 await library.prunePendantAudio()
-                await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                // The transcription queue is taken up at launch by `BackgroundSync`, not by this window.
             }
             .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
             .onChange(of: settings.whisperExecutablePath) { _, _ in retryAfterSetupChange() }
@@ -511,6 +511,11 @@ struct PendantView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 }
 
+                if client.isRetryPending {
+                    Label("Could not reach the Pendant. Trying again soon…", systemImage: "clock.arrow.circlepath")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 if let syncPhase = sync.phase {
                     VStack(spacing: 6) {
                         switch syncPhase {
@@ -745,6 +750,7 @@ struct TaskRow: View {
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var library: LibraryController
+    @EnvironmentObject private var loginItem: LoginItemController
     @State private var confirmingRetranscribeAll = false
 
     private var onlineTranscriptionSettings: some View {
@@ -831,6 +837,19 @@ struct SettingsView: View {
                     Text("10 minutes").tag(10.0)
                 }
                 Toggle("Sync automatically while connected", isOn: $settings.autoSyncPendant)
+                if loginItem.state == .requiresApproval {
+                    Button(loginItem.state.title) { loginItem.set(true) }
+                } else {
+                    Toggle(loginItem.state.title, isOn: Binding(get: { loginItem.state.isOn }, set: { loginItem.set($0) }))
+                }
+                if let error = loginItem.errorText {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                Stepper(value: $settings.staleSyncLimitHours, in: 0...168, step: 1) {
+                    Text(settings.staleSyncLimitHours > 0
+                         ? "Alert after \(Int(settings.staleSyncLimitHours)) hours without a sync"
+                         : "No alert when syncing stops")
+                }
                 Toggle("Free pendant storage after syncing", isOn: $settings.freePendantStorageAfterSync)
                 Text("Deletes pages from the pendant once they're safely stored here. Can't be undone.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1069,21 +1088,22 @@ private struct PendantHelp: View {
                 section("Pair this pendant", symbol: "link") {
                     steps([
                         "Unplug it from the charger.",
-                        "The light should be blue. If it isn't, reset it first (below).",
-                        "Turn on Bluetooth above, press Scan, then Connect on your pendant. macOS may ask to pair."
+                        "The light should be blue.",
+                        "Turn on Bluetooth above, press Scan, then Connect on your pendant. macOS may ask to pair.",
+                        "If it does not appear, remove the Pendant in System Settings > Bluetooth, then scan again."
                     ])
                 }
                 section("Pair with a different device", symbol: "arrow.left.arrow.right") {
-                    note("A pendant keeps one pairing. Forget it in the old Limitless app (Forget This Device) and remove it under System Settings > Bluetooth on this Mac, then connect again. If the old device is gone, reset the pendant.")
+                    note("A pendant keeps one pairing. Forget it in the old Limitless app (Forget This Device) and remove it under System Settings > Bluetooth on this Mac, then connect again.")
                 }
                 section("Reset the pendant", symbol: "arrow.counterclockwise") {
+                    note("A reset erases every recording that is still on the Pendant. Sync first. Use it only if nothing else works.", warning: true)
                     steps([
                         "Make sure there is no red light. If there is, hold the button 10 seconds or more until it goes out.",
                         "Press and release the button, then immediately press and hold it.",
                         "Keep holding through the purple light. Release when it goes out.",
                         "A blue light means it is ready to pair."
                     ])
-                    note("A reset deletes recordings that have not synced. Sync first.", warning: true)
                     note("After a reset, also remove the pendant under System Settings > Bluetooth on this Mac. Otherwise connecting fails with \"Peer removed pairing information\".")
                 }
                 section("Light colors", symbol: "lightbulb") {

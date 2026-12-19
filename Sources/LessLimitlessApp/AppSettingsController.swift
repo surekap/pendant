@@ -45,6 +45,8 @@ final class AppSettingsController: ObservableObject {
     @Published var freePendantStorageAfterSync: Bool { didSet { defaults.set(freePendantStorageAfterSync, forKey: Keys.freePendantStorage) } }
     /// Sync by itself when the pendant connects, and now and then while it stays connected.
     @Published var autoSyncPendant: Bool { didSet { defaults.set(autoSyncPendant, forKey: Keys.autoSyncPendant) } }
+    /// Hours without a good sync after which the app sends one notification. 0 turns it off.
+    @Published var staleSyncLimitHours: Double { didSet { defaults.set(staleSyncLimitHours, forKey: Keys.staleSyncLimitHours) } }
     /// Mac audio capture has its own sidebar tab; on by default, can be hidden.
     @Published var showMacRecording: Bool { didSet { defaults.set(showMacRecording, forKey: Keys.showMacRecording) } }
     @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
@@ -88,6 +90,7 @@ final class AppSettingsController: ObservableObject {
         static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
         static let freePendantStorage = "LessLimitless.freePendantStorageAfterSync"
         static let autoSyncPendant = "LessLimitless.autoSyncPendant"
+        static let staleSyncLimitHours = "Pendant.staleSyncLimitHours"
         static let showMacRecording = "LessLimitless.showMacRecording"
         static let llmEndpoint = "LessLimitless.llmEndpoint"
         static let llmModel = "LessLimitless.llmModel"
@@ -122,6 +125,7 @@ final class AppSettingsController: ObservableObject {
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)
         autoSyncPendant = defaults.object(forKey: Keys.autoSyncPendant) as? Bool ?? true
+        staleSyncLimitHours = defaults.object(forKey: Keys.staleSyncLimitHours) as? Double ?? StaleSyncAlert.defaultLimitHours
         showMacRecording = defaults.object(forKey: Keys.showMacRecording) as? Bool ?? true
         llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
         llmModel = defaults.string(forKey: Keys.llmModel) ?? ""

@@ -3,6 +3,32 @@ import XCTest
 @testable import PendantKit
 
 final class ReconnectPolicyTests: XCTestCase {
+    private typealias Action = ReconnectPolicy.Action
+
+    func testALinkThatFailsRightAfterReadyAgainAndAgainBacksOff() {
+        var p = ReconnectPolicy()
+        var delays: [Action] = []
+        for _ in 0..<5 {
+            _ = p.handle(.ready)
+            delays.append(p.handle(.linkLost))
+        }
+        // The first loss may retry at once. A link that keeps failing straight after `ready` must then wait.
+        XCTAssertEqual(delays, [0, 5, 30, 120, 300].map { .connect(after: $0) })
+    }
+
+    func testTheDelayResetsOnlyAfterTheLinkStayedReady() {
+        var p = ReconnectPolicy()
+        _ = p.handle(.ready)
+        _ = p.handle(.linkLost)
+        _ = p.handle(.ready)
+        XCTAssertEqual(p.handle(.linkLost), .connect(after: 5))
+        _ = p.handle(.ready)
+        _ = p.handle(.readyStable)
+        XCTAssertEqual(p.handle(.linkLost), .connect(after: 0))
+        _ = p.handle(.ready)
+        XCTAssertEqual(p.handle(.linkLost), .connect(after: 5))
+    }
+
     func testALostLinkConnectsAgainImmediately() {
         var p = ReconnectPolicy()
         _ = p.handle(.ready)
@@ -14,6 +40,7 @@ final class ReconnectPolicyTests: XCTestCase {
         XCTAssertEqual((0..<6).map { _ in p.handle(.linkLost) },
                        [5, 30, 120, 300, 300, 300].map { .connect(after: $0) })
         _ = p.handle(.ready)
+        _ = p.handle(.readyStable)
         XCTAssertEqual(p.handle(.linkLost), .connect(after: 0))
     }
 
