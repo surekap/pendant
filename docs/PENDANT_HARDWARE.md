@@ -15,12 +15,12 @@ The pendant is not our hardware or firmware, so treat this as guidance that may 
 
 ## Reset from the pendant
 
+A reset erases every recording that is still on the Pendant. Sync first. Use it only if nothing else works.
+
 1. Make sure there is no red light. If there is, hold the button 10 seconds or more until it goes away.
 2. Press and release, then immediately press and hold.
 3. Keep holding through the purple light, and release when it goes out.
 4. A blue light means it is ready to pair.
-
-A reset erases every recording that is still on the Pendant. Sync first. Use it only if nothing else works.
 
 ## Pairing
 

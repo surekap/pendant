@@ -37,7 +37,7 @@ struct MenuBarView: View {
         let now = Date()
         Group {
             Text(MenuLines.pendant(status: model.status, isSetUp: client.hasRememberedPendant, batteryPercent: client.batteryPercent))
-            Text(MenuLines.lastSync(lastSuccess: background.lastSuccess, importedCount: background.lastImportedCount, now: now))
+            Text(MenuLines.lastSync(lastSuccess: background.lastSuccess, importedCount: background.lastSync.newRecordings, now: now))
             Text(SecondBrainLine.text(receipt: model.receipt, now: now))
             Divider()
             Button("Sync now") { background.syncNow() }
@@ -46,10 +46,6 @@ struct MenuBarView: View {
             loginItemRow
             Divider()
             Button("Quit") { NSApplication.shared.terminate(nil) }
-        }
-        .onAppear {
-            model.menuOpened()
-            loginItem.refresh()
         }
     }
 

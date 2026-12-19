@@ -35,4 +35,22 @@ mkdir "$work/nocopy"; make_app "$work/nocopy/Pendant.app" "1"
 install_app "$work/missing.app" "$work/nocopy" Pendant 2>/dev/null
 check "a failed copy keeps the old app" "$(version "$work/nocopy")" "1"
 
+# A leftover from an install that was cut short: the old app is under the temporary name and none is installed.
+mkdir "$work/leftover"; make_app "$work/leftover/.Pendant.app.previous" "1"
+install_app "$work/broken.app" "$work/leftover" Pendant 2>/dev/null
+check "a leftover old app is put back before anything else" "$(version "$work/leftover")" "1"
+
+mkdir "$work/leftover2"; make_app "$work/leftover2/.Pendant.app.previous" "1"
+install_app "$work/new.app" "$work/leftover2" Pendant 2>/dev/null
+check "and the install then goes on" "$(version "$work/leftover2")" "2"
+
+# The old app cannot be put back (a file is in the way): the message says where it is, never "restored".
+mkdir "$work/stuck"; make_app "$work/stuck/.Pendant.app.previous" "1"
+mv() { return 1; }
+message="$(install_app "$work/new.app" "$work/stuck" Pendant 2>&1)"
+unset -f mv
+case "$message" in *restored*) check "no false 'restored'" "said restored" "silent" ;; *) check "no false 'restored'" "ok" "ok" ;; esac
+case "$message" in *".Pendant.app.previous"*) check "says where the old app is" "ok" "ok" ;; *) check "says where the old app is" "$message" "a path" ;; esac
+check "the old app is still there" "$(cat "$work/stuck/.Pendant.app.previous/Contents/version")" "1"
+
 exit "$fail"

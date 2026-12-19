@@ -74,6 +74,16 @@ verify_app() {
 install_app() {
   local source="$1" directory="$2" name="$3"
   local final="$directory/$name.app" staged="$directory/.$name.app.installing" previous="$directory/.$name.app.previous"
+  # An earlier install was cut short after it moved the old app aside. Put that app back first. If this is not
+  # possible, stop and say where it is: the old app must not be deleted.
+  if [[ -e "$previous" && ! -e "$final" ]]; then
+    if mv "$previous" "$final"; then
+      echo "Restored the installed app that an earlier install had moved aside." >&2
+    else
+      echo "error: an earlier install left the old app at $previous and it could not be moved back to $final." >&2
+      return 1
+    fi
+  fi
   rm -rf "$staged" "$previous"
   if ! ditto "$source" "$staged"; then
     rm -rf "$staged"; echo "error: could not copy the app. The installed app was not changed." >&2; return 1
@@ -85,9 +95,15 @@ install_app() {
     rm -rf "$staged"; echo "error: could not move the installed app aside. It was not changed." >&2; return 1
   fi
   if ! mv "$staged" "$final"; then
-    # Put the old app back.
-    if [[ -e "$previous" ]]; then mv "$previous" "$final" || true; fi
-    rm -rf "$staged"; echo "error: could not put the new app in place. The old app was restored." >&2; return 1
+    rm -rf "$staged"
+    if [[ ! -e "$previous" ]]; then
+      echo "error: could not put the new app in place." >&2
+    elif mv "$previous" "$final"; then
+      echo "error: could not put the new app in place. The old app was restored." >&2
+    else
+      echo "error: could not put the new app in place, and the old app could not be moved back. It is at $previous." >&2
+    fi
+    return 1
   fi
   rm -rf "$previous"
 }

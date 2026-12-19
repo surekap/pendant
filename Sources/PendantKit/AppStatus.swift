@@ -104,10 +104,11 @@ public enum MenuLines {
     }
 
     /// "Last sync: 14:32, 3 new recordings".
-    public static func lastSync(lastSuccess: Date?, importedCount: Int, now: Date, calendar: Calendar = .current,
+    public static func lastSync(lastSuccess: Date?, importedCount: Int?, now: Date, calendar: Calendar = .current,
                                 locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         guard let lastSuccess else { return "Last sync: not yet" }
         let time = MenuTime.text(lastSuccess, now: now, calendar: calendar, locale: locale, timeZone: timeZone)
+        guard let importedCount else { return "Last sync: \(time)" }
         let count = importedCount == 0 ? "no new recordings"
             : importedCount == 1 ? "1 new recording" : "\(importedCount) new recordings"
         return "Last sync: \(time), \(count)"
@@ -180,8 +181,72 @@ public extension SyncAttempt {
     func problem(replacing older: String?) -> String? {
         guard case .completed(let outcome, _, let importFailed, let importError) = self else { return older }
         if isSuccess { return nil }
-        if let text = outcome.problem { return text }
-        if importFailed { return importError ?? "The import into the library failed." }
-        return older
+        let importProblem = importFailed ? (importError ?? "The import into the library failed.") : nil
+        // A lost link is normal when the Pendant goes out of range. What it cut short says nothing about a problem,
+        // except an error of the import itself.
+        if outcome.finish == .interrupted { return importProblem ?? older }
+        return outcome.problem ?? importProblem ?? older
     }
+}
+
+/// The last good sync and the problem of the last one that failed, kept together across launches.
+public struct LastSyncState: Codable, Equatable, Sendable {
+    public var lastSuccess: Date?
+    /// Recordings that sync created. Nil for a time saved by an older version, which did not keep a count.
+    public var newRecordings: Int?
+    public var problem: String?
+
+    public init(lastSuccess: Date? = nil, newRecordings: Int? = nil, problem: String? = nil) {
+        self.lastSuccess = lastSuccess
+        self.newRecordings = newRecordings
+        self.problem = problem
+    }
+
+    public static let defaultsKey = "Pendant.lastSyncState"
+    /// Where the first version kept the time alone.
+    public static let legacyTimeKey = "Pendant.lastSuccessfulSync"
+
+    public static func load(from defaults: UserDefaults) -> LastSyncState {
+        if let data = defaults.data(forKey: defaultsKey), let state = try? JSONDecoder().decode(LastSyncState.self, from: data) {
+            return state
+        }
+        return LastSyncState(lastSuccess: defaults.object(forKey: legacyTimeKey) as? Date)
+    }
+
+    public func save(to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
+    }
+
+    /// Time and count change together, and only on a success. A problem is kept until a success clears it.
+    public func after(_ attempt: SyncAttempt, now: Date) -> LastSyncState {
+        var next = self
+        if attempt.isSuccess, case .completed(_, let imported, _, _) = attempt {
+            next.lastSuccess = now
+            next.newRecordings = imported
+            next.problem = nil
+        } else {
+            next.problem = attempt.problem(replacing: problem)
+        }
+        return next
+    }
+}
+
+/// Lets one stale-sync check run at a time, and none in the first minutes after launch or wake, when the Pendant
+/// has not had time to reconnect and sync.
+public struct StaleCheckGate: Sendable {
+    public static let quietSeconds: TimeInterval = 10 * 60
+    private var quietUntil: Date
+    private var running = false
+
+    public init(launchedAt: Date) { quietUntil = launchedAt.addingTimeInterval(Self.quietSeconds) }
+
+    public mutating func noteWake(at date: Date) { quietUntil = date.addingTimeInterval(Self.quietSeconds) }
+
+    public mutating func begin(now: Date) -> Bool {
+        guard !running, now >= quietUntil else { return false }
+        running = true
+        return true
+    }
+
+    public mutating func end() { running = false }
 }

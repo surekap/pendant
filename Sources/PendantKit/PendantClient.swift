@@ -296,10 +296,17 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
+    /// Sent when the user forgets the pendant.
+    public let didForget = PassthroughSubject<Void, Never>()
+
     public func forgetPendant() {
         disconnect()
         defaults.removeObject(forKey: Self.rememberedPeripheralKey)
+        // The old pairing problem and vault error belong to the pendant that is gone.
+        needsPairingReset = false
+        pageVaultError = nil
         lastEvent = "Forgot remembered pendant"
+        didForget.send()
     }
 
     private func initializePageVaultIfNeeded() {
@@ -953,6 +960,8 @@ extension PendantClient: CBPeripheralDelegate {
                 if let ingestor = self.pageIngestor,
                    let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
                     guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
+                    // A page was saved, so the vault works. Pages that arrive between syncs count too.
+                    self.pageVaultError = nil
                     // Only a page counts as the pendant still sending; status messages arrive all the time.
                     self.restartIdleDetection()
                     if case .stored = ingestion.result { self.storedPageCount += 1 }
@@ -979,7 +988,6 @@ extension PendantClient: CBPeripheralDelegate {
                     }
                     if ingestion.summary?.hasEncryptedAudio == true { self.encryptedPagesInLastSync += 1 }
                     self.syncPagesReceived += 1
-                    self.pageVaultError = nil // a page was saved, so the vault works
                     if case .stored = ingestion.result { self.syncPagesNew += 1 }
                     self.publishProgress(payload.count, ingestion.summary == nil
                         ? "Stored raw page; metadata needs review"

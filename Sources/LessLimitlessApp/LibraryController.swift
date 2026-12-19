@@ -6,7 +6,10 @@ import PendantKit
 
 /// What one import of the vault's pages into the library did.
 struct PendantImportResult {
+    /// Recordings the import created or lengthened.
     var count: Int
+    /// Recordings the import created. A recording that only grew is not new.
+    var created = 0
     /// Set when this import failed, wholly or in part.
     var error: String?
 }
@@ -415,6 +418,7 @@ final class LibraryController: ObservableObject {
 
         var known = recordings
         var importedCount = 0
+        var createdCount = 0
         for session in report.exportedSessions {
             let relative = "PendantAudio/\(session.archiveID).wav.export/audio.wav"
             let plausibleStart = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
@@ -477,13 +481,14 @@ final class LibraryController: ObservableObject {
                 try await store.create(recording)
                 known.append(recording)
                 importedCount += 1
+                createdCount += 1
             } catch {
                 fail("Could not register a pendant recording in the library")
             }
         }
         if importedCount > 0 { await reload() }
         await prunePendantAudio()
-        return PendantImportResult(count: importedCount, error: importError)
+        return PendantImportResult(count: importedCount, created: createdCount, error: importError)
     }
 
     /// Deletes the audio export a recording just moved off, unless another recording

@@ -40,7 +40,8 @@ final class PendantSyncCoordinator: ObservableObject {
         let imported = await Task { @MainActor in
             await self.importToLibrary(client: client, library: library, settings: settings, automatic: automatic, note: " " + read.details)
         }.value
-        return .completed(outcome, imported: imported.count, importFailed: imported.error != nil, importError: imported.error)
+        // `imported` is the number of new recordings: one that only grew is not new.
+        return .completed(outcome, imported: imported.created, importFailed: imported.error != nil, importError: imported.error)
     }
 
     /// Returns when no sync or import is running. Ends early if the caller is cancelled.
@@ -63,8 +64,8 @@ final class PendantSyncCoordinator: ObservableObject {
             statusText = result + note
         }
         phase = nil
-        if automatic, imported.count > 0, !NSApplication.shared.isActive {
-            notify("Pendant synced", body: "\(imported.count) new recording(s) added to your library.")
+        if automatic, imported.created > 0, !NSApplication.shared.isActive {
+            notify("Pendant synced", body: "\(imported.created) new recording(s) added to your library.")
         }
         // In a task of its own: transcribing can take an hour, and the next sync must not wait for it. The queue
         // finds recordings by itself, so it needs nothing from this call, and a second one is refused while it runs.

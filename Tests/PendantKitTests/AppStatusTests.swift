@@ -180,6 +180,78 @@ final class AppStatusTests: XCTestCase {
         XCTAssertEqual(attempt.problem(replacing: "old problem"), "old problem")
     }
 
+    func testAnInterruptedSyncWithFailuresKeepsTheOlderProblem() {
+        let attempt = SyncAttempt.completed(outcome(.interrupted, failures: 3), imported: 0, importFailed: false)
+        XCTAssertEqual(attempt.problem(replacing: "old problem"), "old problem")
+        XCTAssertNil(attempt.problem(replacing: nil))
+    }
+
+    func testAnInterruptedSyncWhoseImportFailedUsesTheImportError() {
+        let attempt = SyncAttempt.completed(outcome(.interrupted, failures: 3), imported: 0, importFailed: true, importError: "Disk full")
+        XCTAssertEqual(attempt.problem(replacing: "old problem"), "Disk full")
+    }
+
+    // MARK: The saved last sync
+
+    private let t0 = Date(timeIntervalSince1970: 2_000_000)
+
+    func testASuccessSavesTheTimeAndTheCountTogetherAndClearsTheProblem() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "old")
+        let after = before.after(.completed(outcome(.caughtUp), imported: 3, importFailed: false), now: t0.addingTimeInterval(600))
+        XCTAssertEqual(after, LastSyncState(lastSuccess: t0.addingTimeInterval(600), newRecordings: 3, problem: nil))
+    }
+
+    func testAnInterruptedReadWhoseImportWorkedKeepsTheOldTimeAndCount() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: nil)
+        let after = before.after(.completed(outcome(.interrupted), imported: 4, importFailed: false), now: t0.addingTimeInterval(600))
+        XCTAssertEqual(after, before)
+    }
+
+    func testAFailureKeepsTheTimeAndCountAndSetsTheProblem() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: nil)
+        let after = before.after(.completed(outcome(.caughtUp, failures: 1), imported: 0, importFailed: false), now: t0.addingTimeInterval(600))
+        XCTAssertEqual(after, LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "1 page could not be saved."))
+    }
+
+    func testTheLastSyncIsKeptAcrossLaunches() throws {
+        let suite = "pendant-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(LastSyncState.load(from: defaults), LastSyncState())
+        let saved = LastSyncState(lastSuccess: t0, newRecordings: 2, problem: "Bluetooth is off.")
+        saved.save(to: defaults)
+        XCTAssertEqual(LastSyncState.load(from: defaults), saved)
+    }
+
+    func testAnOldSavedTimeWithoutACountShowsNoCount() {
+        let now = date(19, 18, 0)
+        let line = MenuLines.lastSync(lastSuccess: date(19, 14, 32), importedCount: nil, now: now, calendar: calendar, locale: locale, timeZone: zone)
+        XCTAssertEqual(line, "Last sync: 14:32")
+    }
+
+    // MARK: Stale check gate
+
+    func testNoStaleCheckInTheFirstTenMinutesAfterLaunch() {
+        var gate = StaleCheckGate(launchedAt: t0)
+        XCTAssertFalse(gate.begin(now: t0.addingTimeInterval(599)))
+        XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(600)))
+    }
+
+    func testOnlyOneStaleCheckRunsAtATime() {
+        var gate = StaleCheckGate(launchedAt: t0)
+        XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(700)))
+        XCTAssertFalse(gate.begin(now: t0.addingTimeInterval(701)))
+        gate.end()
+        XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(702)))
+    }
+
+    func testAWakeStartsANewQuietTime() {
+        var gate = StaleCheckGate(launchedAt: t0)
+        gate.noteWake(at: t0.addingTimeInterval(10_000))
+        XCTAssertFalse(gate.begin(now: t0.addingTimeInterval(10_599)))
+        XCTAssertTrue(gate.begin(now: t0.addingTimeInterval(10_600)))
+    }
+
     func testASyncThatDidNotRunLeavesTheProblemAlone() {
         XCTAssertEqual(SyncAttempt.held.problem(replacing: "old"), "old")
         XCTAssertEqual(SyncAttempt.skipped.problem(replacing: "old"), "old")

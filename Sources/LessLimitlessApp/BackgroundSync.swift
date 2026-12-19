@@ -7,16 +7,15 @@ import PendantKit
 /// `App.init` creates it and calls `start()`; no view starts or stops anything.
 @MainActor
 final class BackgroundSync: ObservableObject {
-    static let lastSuccessKey = "Pendant.lastSuccessfulSync"
     static let lastAlertKey = "Pendant.lastStaleSyncAlert"
     static let staleCheckInterval: TimeInterval = 15 * 60
 
-    /// When the last sync finished with a clean read and a clean import. Kept across launches.
-    @Published private(set) var lastSuccess: Date?
-    /// How many recordings the last import added, for an import that finished without an error.
-    @Published private(set) var lastImportedCount = 0
-    /// The problem of the last sync that really ran, until a sync succeeds. See `SyncAttempt.problem(replacing:)`.
-    @Published private(set) var lastProblem: String?
+    /// The last good sync (time and number of new recordings, always together) and the problem of the last one that
+    /// failed, until a sync succeeds. Kept across launches.
+    @Published private(set) var lastSync: LastSyncState
+
+    var lastSuccess: Date? { lastSync.lastSuccess }
+    var lastProblem: String? { lastSync.problem }
 
     private let client: PendantClient
     private let library: LibraryController
@@ -37,6 +36,9 @@ final class BackgroundSync: ObservableObject {
     private var phase: SyncNowPolicy.LoopPhase?
     private var staleCheckTask: Task<Void, Never>?
     private var lastAlert: Date?
+    private var staleGate = StaleCheckGate(launchedAt: Date())
+    /// Counts the loops made, so that an old, cancelled loop cannot change what belongs to the new one.
+    private var loopGeneration = 0
 
     init(client: PendantClient, library: LibraryController, settings: AppSettingsController,
          coordinator: PendantSyncCoordinator, defaults: UserDefaults = .standard) {
@@ -45,7 +47,7 @@ final class BackgroundSync: ObservableObject {
         self.settings = settings
         self.coordinator = coordinator
         self.defaults = defaults
-        lastSuccess = defaults.object(forKey: Self.lastSuccessKey) as? Date
+        lastSync = LastSyncState.load(from: defaults)
         lastAlert = defaults.object(forKey: Self.lastAlertKey) as? Date
         // Allows the Mac to sleep when idle. It only keeps this process's timers running while the pendant is
         // connected, and is released as soon as it is not.
@@ -72,20 +74,25 @@ final class BackgroundSync: ObservableObject {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                // The Pendant needs time to reconnect and sync before a missing sync means anything.
+                self?.staleGate.noteWake(at: Date())
                 self?.client.reconnectIfNeeded()
-                await self?.alertIfSyncIsStale()
             }
         }
+        client.didForget.sink { [weak self] in self?.pendantForgotten() }.store(in: &subscriptions)
         startStaleSyncCheck()
-        resumeTranscriptionAtLaunch()
+        resumeWorkAtLaunch()
     }
 
-    /// Recordings that still wait for transcription are taken up at launch, after the library has loaded, with or
-    /// without a window. Only this call does it at launch; a window does not repeat it.
-    private func resumeTranscriptionAtLaunch() {
+    /// What a window used to start is done once at launch, after the library has loaded, with or without a window,
+    /// in the old order: the speech encoder is prepared, clock anchors are filled in, then recordings that still wait
+    /// are transcribed. A window does not repeat any of it.
+    private func resumeWorkAtLaunch() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await library.waitForStartup()
+            await settings.warmUpEncoderIfNeeded()
+            await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
             await library.processPendingTranscriptions(
                 job: settings.transcriptionChoice,
                 summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
@@ -93,17 +100,21 @@ final class BackgroundSync: ObservableObject {
         }
     }
 
-    /// Every 15 minutes: one notification when no sync has worked for the limit in Settings.
+    /// Every 15 minutes: one notification when no sync has worked for the limit in Settings. The first check is one
+    /// interval after launch, and the wait does not count time asleep (the suspending clock), so a wake does not
+    /// make it fire at once.
     private func startStaleSyncCheck() {
         staleCheckTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.staleCheckInterval), clock: .suspending)
                 await self?.alertIfSyncIsStale()
-                try? await Task.sleep(for: .seconds(Self.staleCheckInterval))
             }
         }
     }
 
     private func alertIfSyncIsStale() async {
+        guard staleGate.begin(now: Date()) else { return }
+        defer { staleGate.end() }
         let hours = settings.staleSyncLimitHours
         guard hours > 0, StaleSyncAlert.isDue(now: Date(), lastSuccess: lastSuccess, lastAlert: lastAlert, limitHours: hours) else { return }
         // `lastAlert` is only written when the system took the notification. If the user has not allowed
@@ -141,10 +152,22 @@ final class BackgroundSync: ObservableObject {
         }.store(in: &subscriptions)
     }
 
+    /// The user forgot the Pendant: old problems about it are gone, so the menu says it is not set up. The time of
+    /// the last good sync stays.
+    private func pendantForgotten() {
+        guard lastSync.problem != nil else { return }
+        lastSync.problem = nil
+        lastSync.save(to: defaults)
+    }
+
     private func stateChanged(to state: PendantClientState) {
         activity.setHolding(state == .ready)
         if state == .ready {
-            if loop == nil { loop = Task { await runLoop() } }
+            if loop == nil {
+                loopGeneration += 1
+                let generation = loopGeneration
+                loop = Task { await runLoop(generation: generation) }
+            }
         } else {
             loop?.cancel() // also ends its wait; a sync or import already running finishes by itself
             loop = nil
@@ -157,7 +180,7 @@ final class BackgroundSync: ObservableObject {
         delayTask?.cancel()
     }
 
-    private func runLoop() async {
+    private func runLoop(generation: Int) async {
         var delay = SyncSchedule.firstDelay
         while !Task.isCancelled {
             phase = .waiting
@@ -172,7 +195,8 @@ final class BackgroundSync: ObservableObject {
             phase = .syncing
             let attempt = await attemptSync(manual: manual)
             // A request for a sync that could not start (a cut is running) is kept for the retry.
-            if attempt != .held { manualRequested = false }
+            // Not for an old loop: its link is gone, and the request now belongs to the new loop.
+            if attempt != .held, generation == loopGeneration { manualRequested = false }
             record(attempt)
             delay = attempt.nextDelay
         }
@@ -193,12 +217,9 @@ final class BackgroundSync: ObservableObject {
     }
 
     private func record(_ attempt: SyncAttempt) {
-        if let count = attempt.completedImportCount { lastImportedCount = count }
-        lastProblem = attempt.problem(replacing: lastProblem)
+        lastSync = lastSync.after(attempt, now: Date())
+        lastSync.save(to: defaults)
         if attempt.isSuccess {
-            let now = Date()
-            lastSuccess = now
-            defaults.set(now, forKey: Self.lastSuccessKey)
             // Asked now and not at launch, so that the "no sync for 24 hours" notification can be shown later.
             Task { await NotificationService.shared.requestAuthorizationIfNeeded() }
         }

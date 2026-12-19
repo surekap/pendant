@@ -12,12 +12,16 @@ final class LoginItemController: ObservableObject {
     init() { refresh() }
 
     func refresh() {
+        let real: LoginItemState
         switch SMAppService.mainApp.status {
-        case .enabled: state = .enabled
-        case .requiresApproval: state = .requiresApproval
-        case .notRegistered, .notFound: state = .disabled
-        @unknown default: state = .disabled
+        case .enabled: real = .enabled
+        case .requiresApproval: real = .requiresApproval
+        case .notRegistered, .notFound: real = .disabled
+        @unknown default: real = .disabled
         }
+        // An error text belongs to the state it was made in. If the user changed it in System Settings, it is old.
+        if real != state { errorText = nil }
+        state = real
     }
 
     /// The toggle's change, or a click on "Allow in System Settings".
@@ -28,7 +32,10 @@ final class LoginItemController: ObservableObject {
         case .openSystemSettings: SMAppService.openSystemSettingsLoginItems()
         case .nothing: break
         }
+        // The error just made stays: the state may be the same as before the call.
+        let error = errorText
         refresh()
+        if errorText == nil { errorText = error }
     }
 
     private func change(registering: Bool, _ work: () throws -> Void) {

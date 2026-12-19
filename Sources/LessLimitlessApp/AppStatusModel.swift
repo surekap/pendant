@@ -92,8 +92,8 @@ final class AppStatusModel: ObservableObject {
         lastDiskRead = now
         let folder = library.libraryFolder
         Task.detached(priority: .utility) { [weak self] in
-            let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            guard let bytes = values?.volumeAvailableCapacityForImportantUsage else { return }
+            // `FreeDisk` reads through a new URL each time: one URL value keeps the first number it read.
+            guard let bytes = FreeDisk.bytes(at: folder) else { return }
             await self?.setFreeDisk(bytes)
         }
     }

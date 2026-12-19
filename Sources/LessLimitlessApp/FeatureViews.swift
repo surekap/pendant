@@ -78,7 +78,6 @@ struct LibraryView: View {
             .onChange(of: hideEmpty) { _, _ in selectedIDs.removeAll() }
             .task {
                 await library.reload()
-                await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
                 await library.prunePendantAudio()
                 // The transcription queue is taken up at launch by `BackgroundSync`, not by this window.
             }

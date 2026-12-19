@@ -45,7 +45,6 @@ struct AppShellView: View {
         .onChange(of: settings.showMacRecording) { _, shown in
             if !shown, navigation.destination == .record { navigation.destination = .library }
         }
-        .task { await settings.warmUpEncoderIfNeeded() }
     }
 
     @ViewBuilder
