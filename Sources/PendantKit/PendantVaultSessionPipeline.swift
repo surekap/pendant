@@ -538,12 +538,51 @@ public struct PendantVaultSessionPipeline {
         let sessions = Dictionary(metadataSessions().sessions.compactMap { session in
             (try? Self.archiveID(for: session, ledger: ledger)).map { ($0, session) }
         }, uniquingKeysWith: { first, _ in first })
-        return recordings.map { VaultPageMap.archiveID(of: $0).flatMap { sessions[$0] }.map(ShownAudio.init) }
+        return recordings.map { VaultPageMap.archiveID(of: $0).flatMap { sessions[$0] }.map { ShownAudio($0) } }
+    }
+
+    /// What each recording showed, also when its encounter has grown at the end since. Every time in the audio that the
+    /// user saw then still names the same page. Nil after any other change, also when the new pages are the audio of
+    /// another recording in the library: then the two were joined, and a cut would divide the text of only one.
+    public func stillShown(of recordings: [LibraryRecording]) -> [ShownAudio?] {
+        let sessions = metadataSessions().sessions
+        return recordings.map { recording in
+            guard let wanted = VaultPageMap.archiveID(of: recording) else { return nil }
+            for session in sessions {
+                if let key = recording.pendantEncounterKey, key != Self.encounterKey(for: session) { continue }
+                guard let count = pageCount(of: session, startingWith: wanted) else { continue }
+                return joinsAnother(session.contributions.dropFirst(count), than: recording.id) ? nil : ShownAudio(session, count: count)
+            }
+            return nil
+        }
+    }
+
+    /// How many of the first pages of this encounter give this archive ID. Nil when no number of them does.
+    private func pageCount(of session: PendantSessionManifest, startingWith archiveID: String) -> Int? {
+        var digest = SHA256()
+        for (index, page) in session.contributions.enumerated() {
+            guard let record = ledger.record(for: page.identity) else { return nil }
+            digest.update(data: Self.archiveComponent(page.identity, rawPageHash: record.rawPageHash, first: index == 0))
+            if Self.archiveName(digest) == archiveID { return index + 1 }
+        }
+        return nil
+    }
+
+    /// Another recording in the library starts in these pages.
+    private func joinsAnother(_ pages: ArraySlice<PendantSessionPageContribution>, than id: UUID) -> Bool {
+        guard !pages.isEmpty else { return false }
+        let keys = Set(pages.map { Self.pageKey(for: $0.identity) })
+        let times = Set(pages.compactMap(\.timestamp).map { Date(timeIntervalSince1970: Double($0) / 1_000) })
+        return library.contains { other in
+            guard other.id != id, other.mediaRelativePath != nil, case .pendant = other.source else { return false }
+            // A recording from before keys existed starts at its first page with a time.
+            return other.pendantEncounterKey.map(keys.contains) ?? times.contains(other.startedAt)
+        }
     }
 
     /// The encounter that this page is in now.
     func encounter(containing key: String) -> ShownAudio? {
-        metadataSessions().sessions.first { Self.pageKeys(for: $0).contains(key) }.map(ShownAudio.init)
+        metadataSessions().sessions.first { Self.pageKeys(for: $0).contains(key) }.map { ShownAudio($0) }
     }
 
     /// Every encounter in the vault with its page keys and its pages' audio offsets, from one load of the vault.

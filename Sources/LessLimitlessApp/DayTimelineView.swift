@@ -60,6 +60,7 @@ struct DayTimelineView: View {
     @State private var stopAt: TimeInterval?
     @State private var pendingDelete: PendingDelete?
     @State private var deleteError: String?
+    @State private var cutError: String?
 
     private var dayInterval: DateInterval {
         DateInterval(start: day, end: Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400))
@@ -121,6 +122,11 @@ struct DayTimelineView: View {
             Button("OK") { deleteError = nil }
         } message: {
             Text(deleteError ?? "")
+        }
+        .alert("Could not cut", isPresented: Binding(get: { cutError != nil }, set: { if !$0 { cutError = nil } })) {
+            Button("OK") { cutError = nil }
+        } message: {
+            Text(cutError ?? "")
         }
         .task { pickInitialDay() }
         .task(id: loadKey) { await loadLevels() }
@@ -404,7 +410,7 @@ struct DayTimelineView: View {
                 job: settings.transcriptionChoice,
                 summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
             )
-            if done { self.selection = nil; title = "" }
+            if done { self.selection = nil; title = "" } else { cutError = library.errorMessage ?? "The recording could not be cut." }
         }
     }
 

@@ -451,19 +451,19 @@ final class RecordingDeletionTests: XCTestCase {
 
     // MARK: - Cut, delete and merge only what the user saw
 
-    /// The steps of the app: import, compare, cut at both ends, import, delete the middle piece. `meanwhile` is what
-    /// arrives between the cut and the import after it.
-    private func deleteStretch(of shown: LibraryRecording, from: Double, to: Double, importing: Bool = true, meanwhile: () throws -> Void = {}) async throws -> String? {
-        if importing {
-            let now = try await sync()
-            if let problem = ShownAudio.problem(shown: [shown], now: now) { return problem }
-        }
-        guard let audio = try await context().pipeline().shownAudio(of: [shown])[0], let chosen = audio.pages(from: from, to: to) else { return ShownAudio.pagesProblem }
-        let cuts = audio.cuts(at: [from, to])
+    /// The steps of the app: import, find what the user saw, cut, import, delete the chosen piece. Without a time, from
+    /// the start or to the end. `meanwhile` is what arrives between the cut and the import after it.
+    private func deleteStretch(of old: LibraryRecording, from: Double?, to: Double?, importing: Bool = true, meanwhile: () throws -> Void = {}) async throws -> String? {
+        if importing { try await sync() }
+        let found = try await context().pipeline().stillShown(of: [old])
+        guard let audio = found[0] else { return ShownAudio.changedProblem }
+        guard let chosen = audio.pages(from: from, to: to) else { return audio.stretchProblem(from: from, to: to) }
+        let cuts = audio.cuts(at: [from, to].compactMap { $0 }, atEnd: to == nil)
         var boundaries = ConversationBoundaries(fileURL: boundariesURL)
         try boundaries.split(at: cuts.map(\.pageKey))
         try meanwhile()
-        let middle = try await sync().first { $0.pendantEncounterKey == cuts[0].pageKey }
+        let now = try await sync()
+        let middle = from == nil ? now.first { $0.id == old.id } : now.first { $0.pendantEncounterKey == cuts[0].pageKey }
         return try await delete([try XCTUnwrap(middle)], expecting: chosen).message(for: .recording)
     }
 
@@ -511,9 +511,9 @@ final class RecordingDeletionTests: XCTestCase {
         }
     }
 
-    func testLatePagesStopACutWhereverTheyAre() async throws {
+    func testLatePagesBeforeTheEndStopACut() async throws {
         try usePagesOfEqualLength()
-        for (late, time) in [(20, 0.5), (21, 3.5), (22, 8)] {
+        for (late, time) in [(20, 0.5), (21, 3.5)] {
             try? FileManager.default.removeItem(at: boundariesURL)
             for n in 0..<6 { try send(n, at: 1 + Double(n)) }
             let shown = try await sync()[0]
@@ -525,6 +525,184 @@ final class RecordingDeletionTests: XCTestCase {
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: boundariesURL.path))
         }
+    }
+
+    // MARK: - A recording that still grows
+
+    /// Pages 0 to 5 are what the user saw. 6 and 7 came before the delete, 8 and 9 between the cut and the delete.
+    private func growAndDelete(from: Double?, to: Double?) async throws -> (problem: String?, held: [[Int]]) {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let old = try await sync()[0]
+        for n in 6..<8 { try send(n, at: Double(n)) }
+        let problem = try await deleteStretch(of: old, from: from, to: to) { for n in 8..<10 { try self.send(n, at: Double(n)) } }
+        try await sync()
+        return (problem, try await held())
+    }
+
+    func testAStretchInTheMiddleOfAGrowingRecording() async throws {
+        let (problem, held) = try await growAndDelete(from: 0.09, to: 0.17)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [2, 3])
+        XCTAssertEqual(held, [[0, 1], [4, 5, 6, 7, 8, 9]])
+    }
+
+    func testAStretchAtTheStartOfAGrowingRecording() async throws {
+        let (problem, held) = try await growAndDelete(from: nil, to: 0.09)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [0, 1])
+        XCTAssertEqual(held, [[2, 3, 4, 5, 6, 7, 8, 9]])
+    }
+
+    func testAStretchUpToTheOldEndLeavesTheNewPages() async throws {
+        let (problem, held) = try await growAndDelete(from: 0.17, to: nil)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [4, 5])
+        XCTAssertEqual(held, [[0, 1, 2, 3], [6, 7, 8, 9]])
+    }
+
+    func testTheWholeOldAudioLeavesTheNewPages() async throws {
+        let (problem, held) = try await growAndDelete(from: nil, to: nil)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(held, [[6, 7, 8, 9]])
+    }
+
+    func testNewPagesWithoutSoundAreNotDeletedWithTheEnd() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<3 { try send(n, at: Double(n)) }
+        let old = try await sync()[0]
+        try send(3, at: 3, silent: true)
+        let audio = try await context().pipeline().stillShown(of: [old])[0]
+        XCTAssertEqual(audio?.cuts(at: [], atEnd: true).map(\.hasSound), [false])
+        let problem = try await deleteStretch(of: old, from: nil, to: nil)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [0, 1, 2])
+        XCTAssertEqual(stored, [3])
+    }
+
+    func testNewPagesWithoutSoundLeaveTheTranscriptOfTheLastPiece() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<4 { try send(n, at: Double(n)) }
+        let old = try await sync()[0]
+        try send(4, at: 4, silent: true)
+        try await sync()
+        let found = try await context().pipeline().stillShown(of: [old])
+        let audio = try XCTUnwrap(found[0])
+        let cuts = audio.cuts(at: [0.09], atEnd: true)
+        XCTAssertEqual(cuts.map(\.hasSound), [true, false])
+        var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        try boundaries.split(at: cuts.map(\.pageKey))
+        var pieces = try await sync()
+        XCTAssertEqual(pieces.count, 2)
+        let shown = try await context().pipeline().stillShown(of: pieces)
+        XCTAssertEqual(audio.transcripts(after: cuts, through: audio.seconds, pieces: shown).map(\.isComplete), [true, true])
+        // Sound comes later: it goes to a recording of its own.
+        try send(5, at: 5)
+        pieces = try await sync()
+        let held = try await held()
+        XCTAssertEqual(held, [[0, 1], [2, 3], [4, 5]])
+        XCTAssertEqual(pieces.last?.pendantEncounterKey, cuts.last?.pageKey)
+    }
+
+    func testGrowthAndALatePageInTheMiddleIsRefused() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let old = try await sync()[0]
+        try send(6, at: 6); try send(20, at: 2.5)
+        let problem = try await deleteStretch(of: old, from: 0.09, to: 0.17)
+        XCTAssertEqual(problem, ShownAudio.changedProblem)
+        XCTAssertEqual(noted, [])
+    }
+
+    func testGrowthAndAGapThatJoinsTheNeighboursIsRefused() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<3 { try send(n, at: Double(n)) }
+        for n in 3..<6 { try send(n, at: 600 + Double(n)) }
+        let two = try await sync()
+        try send(6, at: 606)
+        gap = 900_000
+        // The second one starts in the first one now. The first one has only got longer, but with the audio of another
+        // recording: a cut would give the transcript of that one away.
+        for old in two {
+            let problem = try await deleteStretch(of: old, from: nil, to: 0.09)
+            XCTAssertEqual(problem, ShownAudio.changedProblem)
+        }
+        XCTAssertEqual(noted, [])
+        let leftover = await library()[1]
+        XCTAssertTrue(MergedRecordings.isMergedAway(leftover, entries: try merges.entries))
+    }
+
+    func testEachPieceOfAGrownRecordingKeepsWhatIsTranscribed() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let old = try await sync()[0]
+        for n in 6..<8 { try send(n, at: Double(n)) }
+        try await sync()
+        let found = try await context().pipeline().stillShown(of: [old])
+        let audio = try XCTUnwrap(found[0])
+        func cut(at times: [Double], atEnd: Bool = false, through: Double?) async throws -> [ShownAudio.PieceTranscript] {
+            let cuts = audio.cuts(at: times, atEnd: atEnd)
+            XCTAssertEqual(cuts.count, times.count + (atEnd ? 1 : 0))
+            var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+            try boundaries.split(at: cuts.map(\.pageKey))
+            let pieces = try await context().pipeline().shownAudio(of: try await sync())
+            try FileManager.default.removeItem(at: boundariesURL)
+            return audio.transcripts(after: cuts, through: through, pieces: pieces)
+        }
+        func check(_ found: [ShownAudio.PieceTranscript], _ wanted: [(Bool, Double?)], line: UInt = #line) {
+            XCTAssertEqual(found.map(\.isComplete), wanted.map(\.0), line: line)
+            XCTAssertEqual(found.map { $0.through.map { Int(($0 * 100).rounded()) } }, wanted.map { $0.1.map { Int(($0 * 100).rounded()) } }, line: line)
+        }
+        // Transcribed up to the end that the user saw: only the new part is still to do.
+        check(try await cut(at: [0.09], through: 0.24), [(true, 0.08), (false, 0.16)])
+        // The new part is a piece of its own.
+        for id in await library().dropFirst().map(\.id) { try await store.delete(id: id) }
+        check(try await cut(at: [], atEnd: true, through: 0.24), [(true, 0.24), (false, nil)])
+        // All of it is transcribed, or nothing is.
+        for id in await library().dropFirst().map(\.id) { try await store.delete(id: id) }
+        check(try await cut(at: [0.09], through: 0.32), [(true, 0.08), (true, 0.24)])
+        for id in await library().dropFirst().map(\.id) { try await store.delete(id: id) }
+        check(try await cut(at: [0.09], through: nil), [(false, nil), (false, nil)])
+        // A late page in a piece, which no line can name.
+        let cuts = audio.cuts(at: [0.09])
+        check(audio.transcripts(after: cuts, through: 0.24, pieces: [nil, nil]), [(false, nil), (false, nil)])
+    }
+
+    func testAMergeSaysWhenARecordingOnlyGrows() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<2 { try send(n, at: Double(n)) }
+        for n in 2..<4 { try send(n, at: 600 + Double(n)) }
+        let two = try await sync()
+        func problem() async throws -> String? {
+            let now = try await sync()
+            return ShownAudio.mergeProblem(shown: two, now: now, audio: try await context().pipeline().stillShown(of: two))
+        }
+        var found = try await problem()
+        XCTAssertNil(found)
+        try send(4, at: 604)
+        found = try await problem()
+        XCTAssertEqual(found, "A selected recording is still growing. Wait until it ends, or disconnect the Pendant, then merge again.")
+        try send(20, at: 0.5)
+        found = try await problem()
+        XCTAssertEqual(found, ShownAudio.changedProblem)
+    }
+
+    func testTheReasonWhyAStretchIsNoPiece() async throws {
+        try usePagesOfEqualLength()
+        try send(0, at: 0)
+        func audio() async throws -> ShownAudio {
+            let found = try await context().pipeline().shownAudio(of: try await sync())
+            return try XCTUnwrap(found[0])
+        }
+        let one = try await audio()
+        XCTAssertEqual(one.stretchProblem(from: nil, to: 0.02), "This recording has only one Pendant page with sound, and a page cannot be cut.")
+        for n in 1..<4 { try send(n, at: Double(n)) }
+        let four = try await audio()
+        let first = "A cut cannot fall inside the first Pendant page with sound. Move the edge of the stretch to the start of the recording, or to a later time."
+        XCTAssertEqual(four.stretchProblem(from: nil, to: 0.02), first)
+        XCTAssertEqual(four.stretchProblem(from: 0.01, to: 0.09), first)
+        XCTAssertEqual(four.stretchProblem(from: 0.05, to: 0.06), ShownAudio.shortProblem)
     }
 
     func testAPageThatComesIntoTheMiddlePieceDuringTheCutStopsTheDelete() async throws {
