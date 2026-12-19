@@ -32,15 +32,18 @@ public enum WhisperLanguageDetector {
     }
 
     /// Writes a short WAV made of the loudest `blocks` stretches of `wavURL` (16-bit mono PCM), in time order.
-    /// Speech is louder than silence and room noise, so this is mostly speech. Returns false when the audio is
-    /// too short to bother (whisper's own detection is fine then) or is silent.
+    /// Speech is louder than silence and room noise, so this is mostly speech. A recording with `blocks * 2` whole
+    /// blocks or more gives `blocks` of them. A shorter one gives half of its whole blocks, and at least one, because
+    /// whisper's own detection listens only to the first 30 seconds and a short clip can start with quiet.
+    /// Returns false when there is no whole block or the audio is silent.
     @discardableResult
     public static func writeSpeechSample(from wavURL: URL, to outputURL: URL, blockSeconds: Int = 5, blocks: Int = 6) throws -> Bool {
         let file = try Data(contentsOf: wavURL, options: .mappedIfSafe)
         guard let layout = pcm16Layout(of: file), layout.sampleRate > 0 else { return false }
         let samplesPerBlock = layout.sampleRate * blockSeconds
         let blockCount = layout.sampleCount / samplesPerBlock
-        guard blockCount >= blocks * 2 else { return false }
+        guard blockCount >= 1 else { return false }
+        let wanted = blockCount >= blocks * 2 ? blocks : max(1, blockCount / 2)
 
         var energies: [(energy: Double, index: Int)] = []
         file.withUnsafeBytes { raw in
@@ -55,7 +58,7 @@ public enum WhisperLanguageDetector {
                 energies.append((sum / Double(samplesPerBlock), block))
             }
         }
-        let loudest = energies.sorted { $0.energy > $1.energy }.prefix(blocks)
+        let loudest = energies.sorted { $0.energy > $1.energy }.prefix(wanted)
         guard let top = loudest.first, top.energy > 100 else { return false } // below ~10 on a 32768 scale: silence
         let picked = loudest.map(\.index).sorted()
 

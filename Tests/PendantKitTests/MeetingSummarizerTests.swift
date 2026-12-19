@@ -4,6 +4,30 @@ import XCTest
 import Domain
 
 final class MeetingSummarizerTests: XCTestCase {
+    private func segment(_ text: String) -> TranscriptSegment { TranscriptSegment(startTime: 0, endTime: 1, text: text) }
+    private func words(_ count: Int) -> String { (1...max(count, 1)).map { "word\($0)" }.prefix(count).joined(separator: " ") }
+
+    func testAClipIsWorthSummarizingFromTwentyWords() {
+        XCTAssertEqual(MeetingSummarizer.minimumWords, 20)
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([]))
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([segment("Hello there")]))
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([segment(words(19))]))
+        XCTAssertTrue(MeetingSummarizer.isWorthSummarizing([segment(words(20))]))
+    }
+
+    func testWordsAreCountedOverAllSegmentsTogether() {
+        XCTAssertTrue(MeetingSummarizer.isWorthSummarizing([segment(words(10)), segment("  " + words(10) + "\n")]))
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([segment(words(10)), segment(words(9))]))
+    }
+
+    func testWordsInAScriptWithoutSpacesAreStillCounted() {
+        let short = "こんにちは、元気ですか。"
+        let long = "今日は会議で来週の予定について話し合い、新しい計画を決めて、それぞれの担当者が必要な資料を準備することになりました。"
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([segment(short)]))
+        XCTAssertTrue(MeetingSummarizer.isWorthSummarizing([segment(long)]), "one sentence with no spaces is not one word")
+        XCTAssertFalse(MeetingSummarizer.isWorthSummarizing([segment("今日は会議です")]))
+    }
+
     func testSystemPromptNamesTheSpokenLanguage() async throws {
         let backend = CapturingSummaryBackend()
         _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", language: "sv")

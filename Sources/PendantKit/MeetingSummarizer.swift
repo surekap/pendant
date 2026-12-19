@@ -14,6 +14,24 @@ public struct MeetingSummarizer {
     /// small model's context.
     static let maximumSinglePassCharacters = 40_000
 
+    /// A clip shorter than this has nothing to title or summarize; the app would only invent something.
+    public static let minimumWords = 20
+
+    /// Whether the visible text of a recording has at least `minimumWords` words, over all segments together.
+    /// Words are found with Foundation's word rules, so a script written without spaces (Japanese, Chinese) is
+    /// not counted as one word per sentence.
+    public static func isWorthSummarizing(_ segments: [TranscriptSegment]) -> Bool {
+        var count = 0
+        for segment in segments {
+            segment.text.enumerateSubstrings(in: segment.text.startIndex..., options: [.byWords, .localized]) { _, _, _, stop in
+                count += 1
+                if count >= minimumWords { stop = true }
+            }
+            if count >= minimumWords { return true }
+        }
+        return false
+    }
+
     private static let basePrompt = """
     You summarize meeting and conversation transcripts. Each transcript line looks like "[14:32] Speaker 1: text", where [14:32] is the 24-hour time of day the line starts (the speaker part may be missing). Reply with only a JSON object, no prose, no markdown fence, matching exactly this shape:
     {"title": string, "summary": string, "decisions": [string], "actionItems": [{"text": string, "owner": string or null, "at": string or null}], "openQuestions": [string]}

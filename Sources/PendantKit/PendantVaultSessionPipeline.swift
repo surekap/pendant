@@ -64,6 +64,10 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
     public let pageKeys: Set<String>
     public let earliestTimestampMilliseconds: UInt64?
     public let latestTimestampMilliseconds: UInt64?
+    /// When the first page that holds sound was recorded, or nil when that page has no time. Pages before it can be
+    /// only log entries, so this, not `earliestTimestampMilliseconds`, is when the sound starts. Unlike the earliest
+    /// time it is not used to find an existing recording.
+    public let firstAudioTimestampMilliseconds: UInt64?
     /// Where each page starts in the audio and when it was recorded: what turns an audio offset into a time of day.
     public let pageOffsets: [PendantPageAudioOffset]
     /// Pages of this encounter's bursts that could not be used (failed, missing, altered or unreadable). They are
@@ -77,6 +81,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         pageKeys: Set<String>,
         earliestTimestampMilliseconds: UInt64?,
         latestTimestampMilliseconds: UInt64?,
+        firstAudioTimestampMilliseconds: UInt64? = nil,
         pageOffsets: [PendantPageAudioOffset] = [],
         lostPages: Int = 0
     ) {
@@ -86,6 +91,7 @@ public struct PendantLibraryExportedSession: Equatable, Sendable {
         self.pageKeys = pageKeys
         self.earliestTimestampMilliseconds = earliestTimestampMilliseconds
         self.latestTimestampMilliseconds = latestTimestampMilliseconds
+        self.firstAudioTimestampMilliseconds = firstAudioTimestampMilliseconds
         self.pageOffsets = pageOffsets
         self.lostPages = lostPages
     }
@@ -217,6 +223,7 @@ public struct PendantVaultSessionPipeline {
                 manifestIndex: session.index, archiveID: archiveID, encounterKey: Self.encounterKey(for: session),
                 pageKeys: Self.pageKeys(for: session),
                 earliestTimestampMilliseconds: timestamps.min(), latestTimestampMilliseconds: timestamps.max(),
+                firstAudioTimestampMilliseconds: session.contributions.first(where: { !$0.sampleCounts.isEmpty })?.timestamp,
                 pageOffsets: Self.audioOffsets(of: session), lostPages: lost
             ))
         }

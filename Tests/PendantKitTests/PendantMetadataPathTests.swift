@@ -91,6 +91,39 @@ final class PendantMetadataPathTests: XCTestCase {
         }
     }
 
+    func testFirstAudioTimestampIsTheFirstPageWithAudioNotTheEarliestPage() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let packets = try PageFixtures.encodedPackets(frameSizes: [320, 320])
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: n, pageIndex: n) }
+        let base: UInt64 = 1_700_000_000_000
+        _ = try ledger.ingest(PageFixtures.silentPage(timestamp: base), for: id(0))
+        _ = try ledger.ingest(PageFixtures.silentPage(timestamp: base + 1_000), for: id(1))
+        _ = try ledger.ingest(PageFixtures.flashPage(timestamp: base + 90_000, opus: packets[0]), for: id(2))
+        _ = try ledger.ingest(PageFixtures.flashPage(timestamp: base + 90_020, opus: packets[1]), for: id(3))
+        let report = try PendantVaultSessionPipeline(ledger: ledger).describeForLibrary()
+        let session = try XCTUnwrap(report.exportedSessions.first)
+        XCTAssertEqual(report.exportedSessions.count, 1)
+        XCTAssertEqual(session.firstAudioTimestampMilliseconds, base + 90_000)
+        XCTAssertEqual(session.earliestTimestampMilliseconds, base, "the app finds existing recordings by this, so it does not change")
+        XCTAssertEqual(session.pageOffsets.first?.timestampMilliseconds, base + 90_000)
+    }
+
+    func testFirstAudioTimestampIsNilWhenTheFirstAudioPageHasNoTime() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let packets = try PageFixtures.encodedPackets(frameSizes: [320, 320])
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: n, pageIndex: n) }
+        let base: UInt64 = 1_700_000_000_000
+        _ = try ledger.ingest(PageFixtures.flashPage(timestamp: nil, opus: packets[0]), for: id(0))
+        _ = try ledger.ingest(PageFixtures.flashPage(timestamp: base + 20, opus: packets[1]), for: id(1))
+        let session = try XCTUnwrap(PendantVaultSessionPipeline(ledger: ledger).describeForLibrary().exportedSessions.first)
+        XCTAssertNil(session.firstAudioTimestampMilliseconds, "a later page's time is not taken")
+        XCTAssertEqual(session.earliestTimestampMilliseconds, base + 20)
+    }
+
     func testAPageStampedInTheFutureKeepsItsPlaceButNotItsTime() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

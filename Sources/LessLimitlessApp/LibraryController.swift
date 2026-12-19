@@ -426,6 +426,9 @@ final class LibraryController: ObservableObject {
             let relative = "PendantAudio/\(session.archiveID).wav.export/audio.wav"
             let plausibleStart = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
             let ended = session.latestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
+            // A new recording starts at its first sound. The first page can hold only log entries, and its time
+            // is the one used to find an existing recording (`plausibleStart`), so the two are kept apart.
+            let firstSound = session.firstAudioTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
 
             // The same encounter, imported by an earlier sync, that has since grown: its
             // audio archive has a new ID, but it is still one recording. Update it in place
@@ -474,7 +477,7 @@ final class LibraryController: ObservableObject {
                 title: "Pendant recording",
                 source: .pendant(deviceName: deviceName),
                 mediaRelativePath: relative,
-                startedAt: plausibleStart ?? Date(),
+                startedAt: firstSound ?? plausibleStart ?? Date(),
                 endedAt: ended,
                 processingState: .captured,
                 clockAnchors: anchors,
@@ -1012,6 +1015,9 @@ final class LibraryController: ObservableObject {
     /// summary uses their names for owners and decisions.
     private func summarizeAutomatically(_ recording: LibraryRecording, backend: any SummaryBackend) async {
         if holdSummariesForSpeakerNames, recording.hasUnnamedSpeakers { return }
+        // A clip of a few words has nothing to summarize: the model would invent a title and tasks. The Summarize
+        // button still works for it.
+        guard MeetingSummarizer.isWorthSummarizing(recording.visibleSegments) else { return }
         await generateSummary(recording, backend: backend)
     }
 
