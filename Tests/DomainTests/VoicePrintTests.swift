@@ -18,6 +18,28 @@ final class VoicePrintTests: XCTestCase {
         XCTAssertEqual(guesses, ["Speaker 1": "Anna"])
     }
 
+    func testAGuessNeedsAClearLeadOverTheSecondBestPerson() {
+        // The similarity to each person is the number in that person's place.
+        func guess(_ anna: Float, _ bo: Float) -> [String: String] {
+            VoicePrints.guessNames(prints: ["Speaker 1": [anna, bo, (1 - anna * anna - bo * bo).squareRoot()]], people: ["Anna": [1, 0, 0], "Bo": [0, 1, 0]])
+        }
+        XCTAssertEqual(guess(0.78, 0.60), ["Speaker 1": "Anna"])
+        // Two voices with similarity 0.8 to each other, and a voice between them.
+        let close: [String: [Float]] = ["Anna": [1, 0], "Bo": [0.8, 0.6]]
+        func between(_ degrees: Float) -> [String: String] {
+            VoicePrints.guessNames(prints: ["Speaker 1": [cos(degrees * .pi / 180), sin(degrees * .pi / 180)]], people: close)
+        }
+        XCTAssertEqual(between(17), [:], "0.956 and 0.981: too close to tell")
+        XCTAssertEqual(between(3), ["Speaker 1": "Anna"], "0.999 and 0.863")
+        XCTAssertEqual(between(34), ["Speaker 1": "Bo"], "0.829 and 0.999")
+    }
+
+    func testAVoiceWhoseBestNameIsTakenGetsNoOtherName() {
+        let people = ["Anna": [1, 0] as [Float], "Bo": [0.8, 0.6]]
+        let guesses = VoicePrints.guessNames(prints: ["Speaker 1": [1, 0], "Speaker 2": [1, 0.05]], people: people)
+        XCTAssertEqual(guesses, ["Speaker 1": "Anna"])
+    }
+
     func testPeopleIgnoreGuessedAndUnnamedVoices() {
         let confirmed = recording(names: ["Speaker 1": "Anna"], prints: ["Speaker 1": [2, 0, 0]])
         let guessed = recording(names: ["Speaker 1": "Bo"], prints: ["Speaker 1": [0, 1, 0]], guessed: ["Speaker 1"])

@@ -668,7 +668,7 @@ struct SpeakersView: View {
                                     }
                                 }
                             }
-                            Text("Naming a speaker teaches Pendant the voice, on this Mac. Later recordings from the same person get the name guessed, and you confirm it. Older recordings are learned in the background.")
+                            Text("Naming a speaker teaches Pendant the voice, on this Mac. Later recordings from the same person get the name by a guess. A guessed name is used at once, also in summaries and in the export, where it is marked as a guess. It teaches nothing until you press Confirm in the recording. Older recordings are learned in the background.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

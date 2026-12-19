@@ -138,6 +138,7 @@ final class MergeFinishTests: XCTestCase {
                                  TranscriptSegment(startTime: 5, endTime: 6, text: "Bye.")],
             speakerNames: ["Speaker 1": "Anna"])
         r.audioChangedAt = now.addingTimeInterval(-7200)
+        r.guessedSpeakerLabels = ["Speaker 1"]
         let json = try LibraryExport.make(recordings: [r], owner: OwnerProfile(), merged: [.init(id: gone, into: id, at: now)], now: now).json()
         let expected = """
         {
@@ -157,6 +158,7 @@ final class MergeFinishTests: XCTestCase {
                   "end" : "2026-12-20T08:00:04Z",
                   "isOwner" : false,
                   "speaker" : "Anna",
+                  "speakerGuessed" : true,
                   "start" : "2026-12-20T08:00:01Z",
                   "text" : "Hello."
                 },
@@ -164,6 +166,7 @@ final class MergeFinishTests: XCTestCase {
                   "end" : "2026-12-20T08:00:06Z",
                   "isOwner" : false,
                   "speaker" : null,
+                  "speakerGuessed" : false,
                   "start" : "2026-12-20T08:00:05Z",
                   "text" : "Bye."
                 }

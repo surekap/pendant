@@ -478,7 +478,7 @@ struct LibraryDetailView: View {
                             Task { await library.confirmSpeaker(of: draft.id, label: label) }
                         }
                         .buttonStyle(.borderless)
-                        .help("Guessed from the voice. Confirm the name, or type another.")
+                        .help("Guessed from the voice, and already in use. Press Confirm if it is right, or type another name.")
                     }
                     speakerMenu(for: label, lines: lines)
                     Text("\(lines.count) lines · “\(lines.first?.text.trimmingCharacters(in: .whitespaces) ?? "")”")

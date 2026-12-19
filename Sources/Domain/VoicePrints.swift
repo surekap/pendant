@@ -7,6 +7,9 @@ public enum VoicePrints {
     // ponytail: calibration knob, a guess. Tune on real pendant audio; too low names the wrong person.
     public static let matchThreshold: Float = 0.75
 
+    /// How much better the best person must fit than the second-best one. With less, the voice gets no name.
+    public static let matchLead: Float = 0.05
+
     public static func similarity(_ a: [Float], _ b: [Float]) -> Float {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         var dot: Float = 0, na: Float = 0, nb: Float = 0
@@ -41,14 +44,16 @@ public enum VoicePrints {
         return sums.compactMapValues(unit)
     }
 
-    /// Which label is which known person: best matches first, each label and each name used once.
+    /// Which label is which known person: best matches first, each label and each name used once. A label gets only the
+    /// name of the person who fits best, and only with a clear lead over every other person.
     public static func guessNames(prints: [String: [Float]], people: [String: [Float]], threshold: Float = matchThreshold) -> [String: String] {
         var pairs: [(label: String, name: String, score: Float)] = []
         for (label, print) in prints {
-            for (name, known) in people {
-                let score = similarity(print, known)
-                if score >= threshold { pairs.append((label, name, score)) }
-            }
+            let scores = people.map { (name: $0.key, score: similarity(print, $0.value)) }
+                .sorted { $0.score != $1.score ? $0.score > $1.score : $0.name < $1.name }
+            guard let best = scores.first, best.score >= threshold else { continue }
+            if scores.count > 1, best.score - scores[1].score < matchLead { continue }
+            pairs.append((label, best.name, best.score))
         }
         pairs.sort { $0.score != $1.score ? $0.score > $1.score : ($0.label, $0.name) < ($1.label, $1.name) }
         var result: [String: String] = [:]

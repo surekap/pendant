@@ -15,9 +15,12 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
         public let text: String
         /// The name of the voice, trimmed. Nil, written as `null`, when the voice has no name.
         public let speaker: String?
+        /// The name was guessed from the voice, and nobody has confirmed it.
+        public let speakerGuessed: Bool
+        /// True also for a guessed name.
         public let isOwner: Bool
 
-        private enum CodingKeys: String, CodingKey { case start, end, text, speaker, isOwner }
+        private enum CodingKeys: String, CodingKey { case start, end, text, speaker, speakerGuessed, isOwner }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
@@ -25,6 +28,7 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
             try container.encode(end, forKey: .end)
             try container.encode(text, forKey: .text)
             if let speaker { try container.encode(speaker, forKey: .speaker) } else { try container.encodeNil(forKey: .speaker) }
+            try container.encode(speakerGuessed, forKey: .speakerGuessed)
             try container.encode(isOwner, forKey: .isOwner)
         }
     }
@@ -109,7 +113,8 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
             let name = segment.speaker.flatMap { recording.speakerNames[$0] }?.trimmingCharacters(in: .whitespacesAndNewlines)
             let speaker = (name?.isEmpty ?? true) ? nil : name
             return Line(start: start, end: start.addingTimeInterval(max(0, segment.endTime - segment.startTime)), text: text,
-                        speaker: speaker, isOwner: speaker.map(owner.isOwner) ?? false)
+                        speaker: speaker, speakerGuessed: segment.speaker.map(recording.guessedSpeakerLabels.contains) ?? false,
+                        isOwner: speaker.map(owner.isOwner) ?? false)
         }
     }
 

@@ -220,7 +220,7 @@ final class LibraryExportTests: XCTestCase {
         XCTAssertEqual(rec["startedAt"] as? String, "2026-12-20T08:00:00Z")
         XCTAssertEqual(rec["endedAt"] as? String, "2026-12-20T08:10:00Z")
         let lines = try XCTUnwrap(rec["lines"] as? [[String: Any]])
-        XCTAssertEqual(Set(lines[0].keys), ["start", "end", "text", "speaker", "isOwner"])
+        XCTAssertEqual(Set(lines[0].keys), ["start", "end", "text", "speaker", "speakerGuessed", "isOwner"])
         XCTAssertEqual(lines[0]["start"] as? String, "2026-12-20T08:00:01Z")
         XCTAssertEqual(lines[0]["end"] as? String, "2026-12-20T08:00:04Z")
         XCTAssertEqual(lines[0]["speaker"] as? String, "Anna")
@@ -230,6 +230,15 @@ final class LibraryExportTests: XCTestCase {
         let merged = try XCTUnwrap((object["merged"] as? [[String: Any]])?.first)
         XCTAssertEqual(Set(merged.keys), ["id", "into"])
         XCTAssertEqual(merged["id"] as? String, gone.uuidString)
+    }
+
+    func testAGuessIsMarkedAndTheOwnerRuleStaysTheSame() throws {
+        var r = recording(started: -3600, segments: [line(1, 2, "a", speaker: "Speaker 1"), line(3, 4, "b", speaker: "Speaker 2")], ended: -3000)
+        r.speakerNames = ["Speaker 1": "Anna", "Speaker 2": "Anna"]
+        r.guessedSpeakerLabels = ["Speaker 2"]
+        let lines = try XCTUnwrap(LibraryExport.make(recordings: [r], owner: OwnerProfile(name: "Anna"), merged: [], now: now).recordings.first).lines
+        XCTAssertEqual(lines.map(\.speakerGuessed), [false, true])
+        XCTAssertEqual(lines.map(\.isOwner), [true, true])
     }
 
     func testTheSameLibraryGivesTheSameBytes() throws {
