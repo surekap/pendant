@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 
 /// Decides when the app should connect to the remembered pendant again.
@@ -5,7 +6,20 @@ import Foundation
 public struct ReconnectPolicy: Sendable {
     public enum Event: Sendable {
         case linkLost, connectFailed, pairingFailed, ready, userStopped, userStarted
+        /// An attempt ended with an error that may mean a broken pairing.
+        case pairingSuspect
+        /// An encryption error happened inside an attempt that is still going (a bootstrap retry).
+        case encryptionErrorSeen
     }
+
+    public enum PairingError: Equatable, Sendable {
+        case broken, suspect, none
+    }
+
+    /// Suspect attempts in a row, without `ready`, that count as a broken pairing.
+    public static let suspectLimit = 3
+    /// The longest time from `didConnect` to `ready`. It is long enough to accept the pairing prompt.
+    public static let readyTimeLimit: Duration = .seconds(120)
 
     public enum Action: Equatable, Sendable {
         case connect(after: TimeInterval)
@@ -23,37 +37,88 @@ public struct ReconnectPolicy: Sendable {
     private var stopped = false
     private var failures = 0
     private var wasReady = false
+    private var suspects = 0
+    private var attemptHadEncryptionError = false
+    private var pairingStop = false
 
     public init() {}
 
     /// True after the user stopped, or after a pairing failure. Only `userStarted` clears it.
     public var isStopped: Bool { stopped }
 
+    /// True when the policy stopped because of the pairing, so the screen can show the repair callout.
+    public var stoppedBecauseOfPairing: Bool { stopped && pairingStop }
+
     public mutating func handle(_ event: Event) -> Action {
         switch event {
         case .userStarted:
             stopped = false
+            pairingStop = false
             failures = 0
+            suspects = 0
+            attemptHadEncryptionError = false
             wasReady = false
             return .connect(after: 0)
-        case .userStopped, .pairingFailed:
+        case .userStopped:
             stopped = true
+            pairingStop = false
+            return .doNothing
+        case .pairingFailed:
+            stopped = true
+            pairingStop = true
             return .doNothing
         case .ready:
             failures = 0
+            suspects = 0
+            attemptHadEncryptionError = false
             wasReady = true
             return .doNothing
+        case .encryptionErrorSeen:
+            attemptHadEncryptionError = true
+            return .doNothing
+        case .pairingSuspect:
+            return failedAttempt(suspect: true)
         case .linkLost, .connectFailed:
-            guard !stopped else { return .doNothing }
-            if wasReady {
-                // A link that worked is lost: try again at once, then back off.
-                wasReady = false
-                return .connect(after: 0)
-            }
-            let delay = Self.delays[min(failures, Self.delays.count - 1)]
-            failures += 1
-            return .connect(after: delay)
+            return failedAttempt(suspect: attemptHadEncryptionError)
         }
+    }
+
+    private mutating func failedAttempt(suspect: Bool) -> Action {
+        attemptHadEncryptionError = false
+        guard !stopped else { return .doNothing }
+        if suspect {
+            suspects += 1
+            if suspects >= Self.suspectLimit {
+                stopped = true
+                pairingStop = true
+                return .doNothing
+            }
+        }
+        if wasReady {
+            // A link that worked is lost: try again at once, then back off.
+            wasReady = false
+            return .connect(after: 0)
+        }
+        let delay = Self.delays[min(failures, Self.delays.count - 1)]
+        failures += 1
+        return .connect(after: delay)
+    }
+
+    /// Sorts an error from a Bluetooth callback. `broken` needs the user to repair the pairing.
+    /// `suspect` may be a pairing that is still being made, so it counts.
+    public static func classifyPairingError(_ error: Error?) -> PairingError {
+        if let code = (error as? CBError)?.code {
+            switch code {
+            case .peerRemovedPairingInformation, .tooManyLEPairedDevices: return .broken
+            case .encryptionTimedOut: return .suspect
+            default: break
+            }
+        }
+        if let code = (error as? CBATTError)?.code,
+           code == .insufficientEncryption || code == .insufficientAuthentication {
+            return .suspect
+        }
+        return .none
     }
 
     /// `cancelPeripheralConnection` can deliver a late disconnect callback for an old attempt after a new

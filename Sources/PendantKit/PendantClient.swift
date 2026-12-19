@@ -102,6 +102,7 @@ public final class PendantClient: NSObject, ObservableObject {
     private var enabled = false
     private var reconnectPolicy = ReconnectPolicy()
     private var retryTask: Task<Void, Never>?
+    private var readyTimeLimitTask: Task<Void, Never>?
     /// True from the moment a connection request is open until `didConnect` or until the attempt ends.
     /// macOS keeps the request open until the pendant is in range.
     @Published public private(set) var isWaitingForPendant = false
@@ -268,7 +269,8 @@ public final class PendantClient: NSObject, ObservableObject {
         // A cancelled pending request may send no callback, so clear it here.
         let hadConnection = connectedPeripheral != nil
         clearConnection()
-        if enabled, hadConnection || state == .connecting || state == .discoveringServices || state == .ready {
+        if state == .scanning { central?.stopScan() }
+        if enabled, hadConnection || state == .scanning || state == .connecting || state == .discoveringServices || state == .ready {
             state = .disconnected
             lastEvent = "Disconnected"
         }
@@ -531,6 +533,8 @@ public final class PendantClient: NSObject, ObservableObject {
               dataNotificationsReady,
               bootstrapWriteSucceeded else { return }
         state = .ready
+        readyTimeLimitTask?.cancel()
+        readyTimeLimitTask = nil
         lastEvent = "Pendant is ready"
         defaults.set(connectedPeripheral?.identifier.uuidString, forKey: Self.rememberedPeripheralKey)
         _ = reconnectPolicy.handle(.ready)
@@ -577,6 +581,8 @@ public final class PendantClient: NSObject, ObservableObject {
 
     private func clearConnection() {
         connectedPeripheral = nil
+        readyTimeLimitTask?.cancel()
+        readyTimeLimitTask = nil
         isWaitingForPendant = false
         deviceStatus = nil
         storageSample = nil
@@ -599,16 +605,45 @@ public final class PendantClient: NSObject, ObservableObject {
         fragments.withLock { $0 = (nil, FragmentBuffer()) }
     }
 
+    private static let pairingResetMessage = "The pendant and this Mac no longer agree about their pairing. Remove the pendant under System Settings > Bluetooth, then connect again."
+
     /// Ends the attempt. `pairing` is true for a failure of the pairing step itself: it never retries.
-    private func failConnection(_ message: String, pairing: Bool = false) {
+    /// `error` is sorted by `ReconnectPolicy.classifyPairingError`.
+    private func failConnection(_ message: String, error: Error? = nil, pairing: Bool = false) {
         if let connectedPeripheral { central?.cancelPeripheralConnection(connectedPeripheral) }
         clearConnection()
         state = enabled ? .disconnected : .disabled
         lastEvent = message
-        // Set before the event, so the policy and the screen agree.
-        if pairing { needsPairingReset = true }
         guard enabled else { return }
-        apply(reconnectPolicy.handle(pairing ? .pairingFailed : .connectFailed))
+        send(pairing ? .pairingFailed : Self.event(for: error, otherwise: .connectFailed))
+    }
+
+    private static func event(for error: Error?, otherwise: ReconnectPolicy.Event) -> ReconnectPolicy.Event {
+        switch ReconnectPolicy.classifyPairingError(error) {
+        case .broken: .pairingFailed
+        case .suspect: .pairingSuspect
+        case .none: otherwise
+        }
+    }
+
+    /// Gives the policy an event that ended an attempt. If the policy stopped because of the pairing,
+    /// the screen shows the repair callout.
+    private func send(_ event: ReconnectPolicy.Event) {
+        let action = reconnectPolicy.handle(event)
+        if reconnectPolicy.stoppedBecauseOfPairing {
+            needsPairingReset = true
+            lastEvent = Self.pairingResetMessage
+        }
+        apply(action)
+    }
+
+    private func startReadyTimeLimit(for peripheral: CBPeripheral) {
+        readyTimeLimitTask?.cancel()
+        readyTimeLimitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: ReconnectPolicy.readyTimeLimit)
+            guard !Task.isCancelled, let self, self.isCurrent(peripheral), self.state != .ready else { return }
+            self.failConnection("The pendant did not become ready in time")
+        }
     }
 
     /// CoreBluetooth invalidates every connection and request when it turns off or resets, and may send no
@@ -630,6 +665,8 @@ extension PendantClient: CBCentralManagerDelegate {
             guard self.central === central, self.enabled else { return }
             switch central.state {
             case .poweredOn:
+                // A fast off-and-on can be seen as poweredOn twice: drop any old connection first.
+                self.bluetoothBecameUnusable()
                 self.state = .disconnected
                 self.lastEvent = "Bluetooth is available"
                 self.resumeAfterBluetoothOn()
@@ -683,6 +720,7 @@ extension PendantClient: CBCentralManagerDelegate {
         Task { @MainActor in
             guard self.central === central, self.isCurrent(peripheral) else { return }
             self.isWaitingForPendant = false
+            self.startReadyTimeLimit(for: peripheral)
             self.connectedName = peripheral.name ?? "Pendant"
             self.state = .discoveringServices
             self.lastEvent = "Discovering pendant services"
@@ -700,12 +738,10 @@ extension PendantClient: CBCentralManagerDelegate {
     ) {
         Task { @MainActor in
             guard self.central === central, self.connectedPeripheral === peripheral else { return }
-            if (error as? CBError)?.code == .peerRemovedPairingInformation {
-                // The pendant forgot this Mac (it was reset) but the Mac still holds the old pairing.
-                self.failConnection("The pendant was reset and no longer knows this Mac.", pairing: true)
-                return
-            }
-            self.failConnection(error.map { "Connection failed: \($0.localizedDescription)" } ?? "Connection failed")
+            self.failConnection(
+                error.map { "Connection failed: \($0.localizedDescription)" } ?? "Connection failed",
+                error: error
+            )
         }
     }
 
@@ -728,7 +764,7 @@ extension PendantClient: CBCentralManagerDelegate {
                 ? (error.map { "Disconnected: \($0.localizedDescription)" } ?? "Disconnected")
                 : "Bluetooth is disabled"
             guard self.enabled else { return }
-            self.apply(self.reconnectPolicy.handle(kind == .linkLost ? .linkLost : .connectFailed))
+            self.send(Self.event(for: error, otherwise: kind == .linkLost ? .linkLost : .connectFailed))
         }
     }
 }
@@ -736,10 +772,15 @@ extension PendantClient: CBCentralManagerDelegate {
 extension PendantClient: CBPeripheralDelegate {
     nonisolated public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         let services = peripheral.services ?? []
+        let hasAudioService = services.contains { $0.uuid.uuidString.uppercased() == PendantUUIDs.audioService }
         Task { @MainActor in
             guard self.isCurrent(peripheral) else { return }
             if let error {
-                self.failConnection("Service discovery failed: \(error.localizedDescription)")
+                self.failConnection("Service discovery failed: \(error.localizedDescription)", error: error)
+                return
+            }
+            guard hasAudioService else {
+                self.failConnection("This device does not offer the pendant audio service")
                 return
             }
             for service in services {
@@ -758,7 +799,7 @@ extension PendantClient: CBPeripheralDelegate {
         Task { @MainActor in
             guard self.isCurrent(peripheral) else { return }
             if let error {
-                self.failConnection("Characteristic discovery failed: \(error.localizedDescription)")
+                self.failConnection("Characteristic discovery failed: \(error.localizedDescription)", error: error)
                 return
             }
             for characteristic in characteristics {
@@ -800,7 +841,7 @@ extension PendantClient: CBPeripheralDelegate {
             guard self.isCurrent(peripheral), uuid == PendantUUIDs.data else { return }
             if let error {
                 self.dataNotificationsReady = false
-                self.failConnection("Could not enable pendant notifications: \(error.localizedDescription)")
+                self.failConnection("Could not enable pendant notifications: \(error.localizedDescription)", error: error)
                 return
             }
             self.dataNotificationsReady = notifying
@@ -955,6 +996,7 @@ extension PendantClient: CBPeripheralDelegate {
                    self.bootstrapEncryptionRetryCount < Self.maximumBootstrapEncryptionRetries {
                     self.bootstrapEncryptionRetryCount += 1
                     self.bootstrapSent = false
+                    _ = self.reconnectPolicy.handle(.encryptionErrorSeen)
                     self.lastEvent = "Waiting for pendant pairing to complete"
                     Task { @MainActor in
                         try? await Task.sleep(for: Self.bootstrapRetryDelay)
@@ -968,7 +1010,7 @@ extension PendantClient: CBPeripheralDelegate {
                     self.failConnection("Pairing did not complete (\(error.localizedDescription)). Remove the pendant under System Settings > Bluetooth, then connect again and accept the pairing prompt.", pairing: true)
                     return
                 }
-                self.failConnection("Pendant write failed: \(error.localizedDescription)")
+                self.failConnection("Pendant write failed: \(error.localizedDescription)", error: error)
                 return
             }
             if self.bootstrapSent, !self.bootstrapWriteSucceeded {
