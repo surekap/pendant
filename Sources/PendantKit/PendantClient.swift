@@ -352,8 +352,9 @@ public final class PendantClient: NSObject, ObservableObject {
         var result = PendantSyncReport(device: device, started: started)
         let plan = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
-            return ("Sync interrupted.", finishOutcome(for: result, batchTarget: nil, freeing: freeAfterSync()))
+            return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: false, planTarget: nil, freeing: freeAfterSync()))
         }
+        let batchNeeded = plan == nil || plan?.outstanding != nil
         var batchRan = false
         if let plan {
             syncStarted = startTime
@@ -394,12 +395,14 @@ public final class PendantClient: NSObject, ObservableObject {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             guard let batch = report else {
-                return ("Sync interrupted.", finishOutcome(for: result, batchTarget: nil, freeing: freeAfterSync()))
+                return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: true, planTarget: nil, freeing: freeAfterSync()))
             }
             report = nil
             result = batch
             if plan == nil { result.target = syncGate.targetPages }
         }
+        // A plan with an outstanding page still had a read to do. If the link dropped first, say so, not "verifiedLive".
+        if batchNeeded && !batchRan { result.finish = "disconnected" }
         if Task.isCancelled { result.finish = "cancelled" }
         result.duration = ProcessInfo.processInfo.systemUptime - startTime
         result.received = syncPagesReceived
@@ -413,26 +416,30 @@ public final class PendantClient: NSObject, ObservableObject {
             if dataCharacteristic === source { lastCleanup = result.storage.message }
         }
         // Taken before the history is written, so pages that arrive meanwhile are not counted in this outcome.
-        let outcome = finishOutcome(for: result, batchTarget: batchRan ? syncGate.targetPages : nil, freeing: freeAfterSync())
+        let outcome = finishOutcome(for: result, batchNeeded: batchNeeded, batchRan: batchRan, planTarget: plan?.verified.count, freeing: freeAfterSync())
         guard let history else { return (result.summary + " Sync history unavailable.", outcome) }
         do { return (try await history.append(result).summary, outcome) }
         catch { return (result.summary + " Could not save sync history.", outcome) }
     }
 
     /// Turns the report of the sync that just ended into its outcome, and keeps it as `lastOutcome`.
-    /// `batchTarget` is what the pendant said it held when the batch began; nil when no batch was read.
-    private func finishOutcome(for result: PendantSyncReport, batchTarget: Int?, freeing: Bool) -> SyncOutcome {
-        let received = syncPagesReceived + syncPagesFlagged
-        let statusArrived = storageSample.map { $0.time >= syncStarted } ?? false
-        let outcome = SyncOutcome(
-            finish: SyncOutcome.Finish(reportFinish: result.finish, pagesArrived: received > 0, statusArrived: statusArrived),
-            received: received,
-            target: batchTarget ?? result.target,
+    /// The decisions are in `SyncOutcome.init(_: SyncReadEnd)`; this only gathers the facts.
+    private func finishOutcome(for result: PendantSyncReport, batchNeeded: Bool, batchRan: Bool,
+                               planTarget: Int?, freeing: Bool) -> SyncOutcome {
+        let outcome = SyncOutcome(SyncReadEnd(
+            reportFinish: result.finish,
+            batchNeeded: batchNeeded,
+            batchRan: batchRan,
+            batchTarget: batchRan ? syncGate.targetPages : nil,
+            planTarget: planTarget,
+            pagesReceived: syncPagesReceived + syncPagesFlagged,
+            // A status from this sync only: older samples say nothing about what the pendant holds now.
+            statusArrived: batchRan && (storageSample.map { $0.time >= syncStarted } ?? false),
             failures: result.failures,
             encrypted: encryptedPagesInLastSync,
             freedPages: result.storage.reduction ?? 0,
             freeingEnabled: freeing
-        )
+        ))
         lastOutcome = outcome
         return outcome
     }

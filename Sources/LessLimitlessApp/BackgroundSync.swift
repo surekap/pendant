@@ -91,6 +91,7 @@ final class BackgroundSync: ObservableObject {
         } else {
             loop?.cancel() // also ends its wait; a sync or import already running finishes by itself
             loop = nil
+            manualRequested = false
         }
     }
 
@@ -103,9 +104,13 @@ final class BackgroundSync: ObservableObject {
         while !Task.isCancelled {
             await wait(delay)
             guard !Task.isCancelled, client.state == .ready else { return }
+            // A sync from an old connection may still be importing. Wait for it to end, then sync at once.
+            await coordinator.waitUntilIdle()
+            guard !Task.isCancelled, client.state == .ready else { return }
             let manual = manualRequested
-            manualRequested = false
             let attempt = await attemptSync(manual: manual)
+            // A request for a sync that could not start (a cut is running) is kept for the retry.
+            if attempt != .held { manualRequested = false }
             record(attempt)
             delay = attempt.nextDelay
         }

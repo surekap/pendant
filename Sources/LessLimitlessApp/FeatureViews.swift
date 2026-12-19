@@ -77,13 +77,11 @@ struct LibraryView: View {
             }
             .onChange(of: hideEmpty) { _, _ in selectedIDs.removeAll() }
             .task {
-                library.encounterGapMilliseconds = settings.encounterGapMilliseconds
                 await library.reload()
                 await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
                 await library.prunePendantAudio()
                 await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
             }
-            .onChange(of: settings.encounterGapMilliseconds) { _, gap in library.encounterGapMilliseconds = gap }
             .onChange(of: settings.whisperModelPath) { _, _ in retryAfterSetupChange() }
             .onChange(of: settings.whisperExecutablePath) { _, _ in retryAfterSetupChange() }
             .safeAreaInset(edge: .top) {

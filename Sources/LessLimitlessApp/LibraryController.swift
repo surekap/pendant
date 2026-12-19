@@ -4,6 +4,13 @@ import Foundation
 import os
 import PendantKit
 
+/// What one import of the vault's pages into the library did.
+struct PendantImportResult {
+    var count: Int
+    /// Set when this import failed, wholly or in part.
+    var error: String?
+}
+
 @MainActor
 final class LibraryController: ObservableObject {
     @Published private(set) var recordings: [LibraryRecording] = []
@@ -18,6 +25,10 @@ final class LibraryController: ObservableObject {
     @Published private(set) var transcriptionQueueTotal: Int?
     @Published private(set) var transcriptionQueueCompleted = 0
     private var isProcessingQueue = false
+    /// Audio files (library-relative paths) that a transcription is reading right now. They are never deleted
+    /// meanwhile; one that was replaced is deleted when the transcription ends.
+    private var pathsInTranscription: [String: Int] = [:]
+    private var supersededWhileInUse: Set<String> = []
     /// False until the first read of the library has finished.
     @Published private(set) var hasLoaded = false
     private var isSyncingPendant = false
@@ -328,6 +339,7 @@ final class LibraryController: ObservableObject {
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
         let gap = encounterGapMilliseconds
         let limit = Self.pendantAudioCacheBytes
+        let inUse = Set(pathsInTranscription.keys.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent })
         await Task.detached(priority: .utility) {
             let fm = FileManager.default
             guard let folders = try? fm.contentsOfDirectory(at: wavRootURL, includingPropertiesForKeys: nil) else { return }
@@ -346,7 +358,7 @@ final class LibraryController: ObservableObject {
             let recent = Date().addingTimeInterval(-600)
             for entry in entries.sorted(by: { $0.used < $1.used }) where total > limit {
                 let id = String(entry.url.lastPathComponent.dropLast(".wav.export".count))
-                guard entry.used < recent, rebuildable.contains(id) else { continue }
+                guard entry.used < recent, rebuildable.contains(id), !inUse.contains(entry.url.lastPathComponent) else { continue }
                 if (try? fm.removeItem(at: entry.url)) != nil { total -= entry.bytes }
             }
         }.value
@@ -356,12 +368,16 @@ final class LibraryController: ObservableObject {
     /// and registers ones not already in the library. Safe to call repeatedly:
     /// sessions already present (matched by their derived archive path) are skipped.
     @discardableResult
-    func syncPendant(deviceName: String, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
-        guard let store else { return 0 }
+    func syncPendant(deviceName: String, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> PendantImportResult {
+        // The error of this import alone. `errorMessage` is shared with everything else that runs, so it cannot say
+        // whether this import went well; it is still set, for the screen.
+        var importError: String?
+        func fail(_ message: String) { importError = message; errorMessage = message }
+        guard let store else { return PendantImportResult(count: 0, error: errorMessage ?? "Could not open the local library") }
         // The recordings known so far decide which sessions are new. Before the first read of library.json that
         // list is empty, so an import would register every session again as a new recording.
         if !hasLoaded { _ = await $hasLoaded.values.first(where: { $0 }) }
-        guard hasLoaded else { return 0 }
+        guard hasLoaded else { return PendantImportResult(count: 0, error: "The library did not load") }
         // One import at a time: two at once could each create the same new recording.
         while isSyncingPendant { try? await Task.sleep(for: .milliseconds(100)) }
         isSyncingPendant = true
@@ -387,8 +403,8 @@ final class LibraryController: ObservableObject {
             }.value
             report = result.0
         } catch {
-            errorMessage = "Could not sync pendant pages to the library"
-            return 0
+            fail("Could not sync pendant pages to the library")
+            return PendantImportResult(count: 0, error: importError)
         }
 
         var known = recordings
@@ -410,7 +426,7 @@ final class LibraryController: ObservableObject {
                 // Pages that can no longer be read (a changed or missing file) make the new export shorter than the
                 // one the recording has. The old audio still holds them, so keep it rather than lose them.
                 if grew, session.lostPages > 0, !existing.clockAnchors.isEmpty, anchors.count < existing.clockAnchors.count {
-                    errorMessage = "\(session.lostPages) page(s) of a recording could not be read, so its audio was left as it was."
+                    fail("\(session.lostPages) page(s) of a recording could not be read, so its audio was left as it was.")
                     removeSupersededExport(relative, keeping: known)
                     continue
                 }
@@ -435,7 +451,7 @@ final class LibraryController: ObservableObject {
                         removeSupersededExport(existing.mediaRelativePath, keeping: known)
                     }
                 } catch {
-                    errorMessage = "Could not update a pendant recording in the library"
+                    fail("Could not update a pendant recording in the library")
                 }
                 continue
             }
@@ -456,18 +472,22 @@ final class LibraryController: ObservableObject {
                 known.append(recording)
                 importedCount += 1
             } catch {
-                errorMessage = "Could not register a pendant recording in the library"
+                fail("Could not register a pendant recording in the library")
             }
         }
         if importedCount > 0 { await reload() }
         await prunePendantAudio()
-        return importedCount
+        return PendantImportResult(count: importedCount, error: importError)
     }
 
     /// Deletes the audio export a recording just moved off, unless another recording
     /// still points at it. The newer export holds the same audio plus more.
     private func removeSupersededExport(_ relativePath: String?, keeping recordings: [LibraryRecording]) {
         guard let relativePath, !recordings.contains(where: { $0.mediaRelativePath == relativePath }) else { return }
+        guard pathsInTranscription[relativePath] == nil else {
+            supersededWhileInUse.insert(relativePath)
+            return
+        }
         let directory = rootURL.appendingPathComponent(relativePath).deletingLastPathComponent()
         guard directory.lastPathComponent.hasSuffix(".wav.export"), directory.deletingLastPathComponent().lastPathComponent == "PendantAudio" else { return }
         try? FileManager.default.removeItem(at: directory)
@@ -516,9 +536,15 @@ final class LibraryController: ObservableObject {
     /// `incremental`: when the audio only grew at its end since the transcript was made, transcribe just the new
     /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
     func transcribe(_ recording: LibraryRecording, job choice: TranscriptionChoice, incremental: Bool = false) async {
+        // From here until it ends, nothing may delete the audio this transcription reads.
+        let startedPath = recording.mediaRelativePath
+        if let startedPath { pathsInTranscription[startedPath, default: 0] += 1 }
+        defer { if let startedPath { releaseTranscriptionPath(startedPath) } }
         guard let store, let storedURL = await mediaURL(for: recording), !storedURL.hasDirectoryPath else {
             if let store, recording.processingState == .captured {
-                _ = try? await store.update(id: recording.id) { if $0.processingState == .captured { $0.processingState = .failed } }
+                _ = try? await store.update(id: recording.id) {
+                    if $0.processingState == .captured { $0.processingState = TranscriptionPolicy.stateAfterFailure(startedPath: startedPath, latestPath: $0.mediaRelativePath) }
+                }
                 await reload()
             }
             errorMessage = "Transcription could not open the recording’s audio. Try syncing again."
@@ -535,10 +561,20 @@ final class LibraryController: ObservableObject {
                 await runTranscription(of: recording, with: choice, incremental: incremental, mediaURL: wav, activity: activity)
             }
         } catch {
-            _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
+            _ = try? await store.update(id: recording.id) {
+                $0.processingState = TranscriptionPolicy.stateAfterFailure(startedPath: startedPath, latestPath: $0.mediaRelativePath)
+            }
             errorMessage = "Transcription failed: the audio could not be read"
             await reload()
         }
+    }
+
+    private func releaseTranscriptionPath(_ path: String) {
+        let left = (pathsInTranscription[path] ?? 1) - 1
+        if left > 0 { pathsInTranscription[path] = left; return }
+        pathsInTranscription[path] = nil
+        // The import moved this recording to new audio while it was being read. Now the old file can go.
+        if supersededWhileInUse.remove(path) != nil { removeSupersededExport(path, keeping: recordings) }
     }
 
     private func runTranscription(of recording: LibraryRecording, with choice: TranscriptionChoice, incremental: Bool, mediaURL: URL, activity: UUID) async {
@@ -597,6 +633,15 @@ final class LibraryController: ObservableObject {
             }
             let known = prints.isEmpty ? [:] : VoicePrints.people(in: await allRecordings().filter { $0.id != recording.id })
             try await store.update(id: recording.id) { latest in
+                // The import may have given the recording longer audio while this ran.
+                let decision = TranscriptionPolicy.decide(
+                    startedPath: recording.mediaRelativePath, startedAnchors: recording.clockAnchors,
+                    latestPath: latest.mediaRelativePath, latestAnchors: latest.clockAnchors)
+                if decision == .discard {
+                    latest.transcribedThrough = nil
+                    latest.processingState = .captured
+                    return
+                }
                 latest.transcriptSegments = segments
                 if incrementalRun {
                     latest.hiddenSegmentIDs.formIntersection(Set(segments.map(\.id))) // hidden lines that are kept stay hidden
@@ -617,12 +662,15 @@ final class LibraryController: ObservableObject {
                 latest.englishSegments = [] // a translation of the old transcript no longer fits
                 latest.language = transcribed.language ?? latest.language
                 latest.transcribedThrough = audioSeconds
-                latest.processingState = .ready
+                // Only the part that was transcribed is done; the grown recording goes through the queue again.
+                latest.processingState = decision == .save ? .ready : .captured
             }
             await reload()
         } catch {
             if (error as? LocalLibraryStoreError) != .recordingNotFound(recording.id) {
-                _ = try? await store.update(id: recording.id) { $0.processingState = .failed }
+                _ = try? await store.update(id: recording.id) {
+                    $0.processingState = TranscriptionPolicy.stateAfterFailure(startedPath: recording.mediaRelativePath, latestPath: $0.mediaRelativePath)
+                }
                 errorMessage = "Transcription failed"
             }
             await reload()
@@ -987,8 +1035,12 @@ final class LibraryController: ObservableObject {
         // A sync can import a recording while the last steps below run. It would start this queue, be refused
         // because it is still running, and the recording would wait for the next sync. So look again after those
         // steps, with no await between that check and the flag being cleared.
+        // Each recording is tried once for each audio file in one run, so a result that cannot be saved cannot make
+        // the queue pick it again for ever. What is still waiting then is taken by the next run.
+        var tried: Set<TranscriptionPolicy.Attempt> = []
         repeat {
-            while !isCuttingConversations, let next = nextPendingTranscription {
+            while !isCuttingConversations, let next = TranscriptionPolicy.next(in: recordings, tried: tried) {
+                tried.insert(.init(next))
                 await transcribe(next, job: job, incremental: true)
                 if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
                     await summarizeAutomatically(updated, backend: summaryBackend)
@@ -997,11 +1049,7 @@ final class LibraryController: ObservableObject {
             }
             await learnVoices()
             await prunePendantAudio()
-        } while !isCuttingConversations && nextPendingTranscription != nil
-    }
-
-    private var nextPendingTranscription: LibraryRecording? {
-        recordings.first(where: { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription })
+        } while !isCuttingConversations && TranscriptionPolicy.next(in: recordings, tried: tried) != nil
     }
 
     /// Re-transcribes every recording with local media, regardless of its

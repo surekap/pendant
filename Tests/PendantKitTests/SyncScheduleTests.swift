@@ -112,10 +112,61 @@ final class SyncScheduleTests: XCTestCase {
         XCTAssertEqual(SyncOutcome.Finish(reportFinish: "anything else"), .interrupted)
     }
 
-    func testIdleWithNoStatusAndNoPageIsInterrupted() {
-        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: false, statusArrived: false), .interrupted)
-        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: false, statusArrived: true), .idle)
-        XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle", pagesArrived: true, statusArrived: false), .idle)
+    // MARK: From the end of a read to an outcome
+
+    private func end(
+        _ finish: String, needed: Bool = true, ran: Bool = true, batchTarget: Int? = nil, planTarget: Int? = nil,
+        pages: Int = 0, status: Bool = true, failures: Int = 0, encrypted: Int = 0, freed: Int = 0, freeing: Bool = false
+    ) -> SyncOutcome {
+        SyncOutcome(SyncReadEnd(
+            reportFinish: finish, batchNeeded: needed, batchRan: ran, batchTarget: batchTarget, planTarget: planTarget,
+            pagesReceived: pages, statusArrived: status, failures: failures, encrypted: encrypted,
+            freedPages: freed, freeingEnabled: freeing))
+    }
+
+    func testAnIdleReadWithAStatusAndNoPagesIsAnEmptyPendant() {
+        let o = end("idle", pages: 0, status: true)
+        XCTAssertEqual(o.finish, .idle)
+        XCTAssertTrue(o.succeeded)
+    }
+
+    func testAnIdleReadWithNoStatusIsNeverASuccess() {
+        // No status means nobody knows how many pages the pendant holds, whether or not some pages arrived.
+        XCTAssertEqual(end("idle", pages: 0, status: false).finish, .interrupted)
+        let some = end("idle", pages: 7, status: false)
+        XCTAssertEqual(some.finish, .interrupted)
+        XCTAssertFalse(some.succeeded)
+    }
+
+    func testABatchThatRanUsesOnlyItsOwnTargetEvenWhenThereIsNone() {
+        // After the verified pages were freed the pendant can report no pages in use: that is not "no batch".
+        let o = end("idle", batchTarget: nil, planTarget: 12, pages: 0, status: true, freed: 12, freeing: true)
+        XCTAssertNil(o.target)
+        XCTAssertTrue(o.succeeded)
+        XCTAssertEqual(end("caughtUp", batchTarget: 5, planTarget: 12, pages: 5).target, 5)
+    }
+
+    func testWithNoBatchThePlansCountIsTheTarget() {
+        let o = end("verifiedLive", needed: false, ran: false, planTarget: 12, freed: 12, freeing: true)
+        XCTAssertEqual(o.finish, .verifiedLive)
+        XCTAssertEqual(o.target, 12)
+        XCTAssertTrue(o.succeeded)
+    }
+
+    func testAPlanWhoseOutstandingPageWasNotReadBecauseTheLinkDroppedIsInterrupted() {
+        let o = end("verifiedLive", needed: true, ran: false, planTarget: 12)
+        XCTAssertEqual(o.finish, .interrupted)
+        XCTAssertFalse(o.succeeded)
+    }
+
+    func testACancelledOrDisconnectedReadIsInterrupted() {
+        XCTAssertEqual(end("cancelled", needed: false, ran: false, planTarget: 3).finish, .interrupted)
+        XCTAssertEqual(end("disconnected", pages: 4).finish, .interrupted)
+    }
+
+    func testTheCountsAndTheFreeingSettingCarryOver() {
+        let o = end("timedOut", batchTarget: 900, pages: 400, failures: 1, encrypted: 2, freed: 300, freeing: true)
+        XCTAssertEqual(o, SyncOutcome(finish: .timedOut, received: 400, target: 900, failures: 1, encrypted: 2, freedPages: 300, freeingEnabled: true))
     }
 
     // MARK: What the loop does next

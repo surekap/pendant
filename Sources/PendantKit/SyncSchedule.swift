@@ -15,14 +15,13 @@ public struct SyncOutcome: Equatable, Sendable {
         /// The link was lost, the task was cancelled, or the pendant never answered.
         case interrupted
 
-        /// `finish` is the word in the sync report. A read that ended quiet with no status and no page means
-        /// the pendant did not answer at all, which is not the same as an empty pendant.
-        public init(reportFinish: String, pagesArrived: Bool = true, statusArrived: Bool = true) {
+        /// `reportFinish` is the word in the sync report. Anything but a normal end is an interruption.
+        public init(reportFinish: String) {
             switch reportFinish {
             case "caughtUp": self = .caughtUp
             case "verifiedLive": self = .verifiedLive
             case "timedOut": self = .timedOut
-            case "idle": self = (pagesArrived || statusArrived) ? .idle : .interrupted
+            case "idle": self = .idle
             default: self = .interrupted
             }
         }
@@ -50,6 +49,30 @@ public struct SyncOutcome: Equatable, Sendable {
         self.encrypted = encrypted
         self.freedPages = freedPages
         self.freeingEnabled = freeingEnabled
+    }
+
+    /// Everything the client knows when a read ends. `SyncOutcome.init(_:)` is the only place that turns it into an outcome.
+    public init(_ end: SyncReadEnd) {
+        var finish = Finish(reportFinish: end.reportFinish)
+        if end.batchNeeded && !end.batchRan {
+            // The pendant still had pages to read, and the link dropped (or the task ended) before the read began.
+            finish = .interrupted
+        } else if finish == .idle && !end.statusArrived {
+            // Quiet is only "done" when the pendant has said how many pages it holds. Without a status of this sync
+            // nobody knows, also when some pages arrived.
+            finish = .interrupted
+        }
+        self.init(
+            finish: finish,
+            received: end.pagesReceived,
+            // A batch has its own target, which is nil when the pendant held no pages. The plan's count is only for
+            // a sync that read no batch.
+            target: end.batchRan ? end.batchTarget : end.planTarget,
+            failures: end.failures,
+            encrypted: end.encrypted,
+            freedPages: end.freedPages,
+            freeingEnabled: end.freeingEnabled
+        )
     }
 
     /// The whole backlog was copied and nothing went wrong.
@@ -88,6 +111,44 @@ public struct SyncOutcome: Equatable, Sendable {
     /// so the next one makes progress.
     public var nextDelay: TimeInterval {
         finish == .timedOut && freeingEnabled && freedPages > 0 ? 0 : SyncSchedule.regularDelay
+    }
+}
+
+/// The facts at the end of one read from the pendant.
+public struct SyncReadEnd: Equatable, Sendable {
+    /// The word in the sync report: caughtUp, idle, timedOut, verifiedLive, disconnected or cancelled.
+    public var reportFinish: String
+    /// True when the pendant still had pages to read: no verified plan, or a plan with an outstanding page.
+    public var batchNeeded: Bool
+    /// True when that read began.
+    public var batchRan: Bool
+    /// What the pendant said it held when the batch began; nil when it held none or never said.
+    public var batchTarget: Int?
+    /// The number of verified pages in the plan, if there was one.
+    public var planTarget: Int?
+    /// Pages that arrived, including ones the pendant flagged as unreadable.
+    public var pagesReceived: Int
+    /// A status with the pages in use arrived after this sync began.
+    public var statusArrived: Bool
+    public var failures: Int
+    public var encrypted: Int
+    public var freedPages: Int
+    public var freeingEnabled: Bool
+
+    public init(reportFinish: String, batchNeeded: Bool, batchRan: Bool, batchTarget: Int?, planTarget: Int?,
+                pagesReceived: Int, statusArrived: Bool, failures: Int, encrypted: Int,
+                freedPages: Int, freeingEnabled: Bool) {
+        self.reportFinish = reportFinish
+        self.batchNeeded = batchNeeded
+        self.batchRan = batchRan
+        self.batchTarget = batchTarget
+        self.planTarget = planTarget
+        self.pagesReceived = pagesReceived
+        self.statusArrived = statusArrived
+        self.failures = failures
+        self.encrypted = encrypted
+        self.freedPages = freedPages
+        self.freeingEnabled = freeingEnabled
     }
 }
 
