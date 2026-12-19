@@ -11,11 +11,17 @@ struct DiskFlush: Sendable {
 
     static let disk = DiskFlush(
         handOver: { url in try open(url) { fsync($0) } },
-        writeOut: { url in try open(url) { fcntl($0, F_FULLFSYNC) } }
+        writeOut: { url in
+            #if canImport(Darwin)
+            try open(url) { fcntl($0, F_FULLFSYNC) }
+            #else
+            try open(url) { fsync($0) } // Linux: `fsync` also makes the drive write out
+            #endif
+        }
     )
 
     private static func open(_ url: URL, _ work: (Int32) -> Int32) throws {
-        let file = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
+        let file = url.path.withCString { openForReading($0) }
         guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(file) }
         while work(file) == -1 {
@@ -23,3 +29,5 @@ struct DiskFlush: Sendable {
         }
     }
 }
+
+private func openForReading(_ path: UnsafePointer<CChar>) -> Int32 { open(path, O_RDONLY | O_CLOEXEC) }
