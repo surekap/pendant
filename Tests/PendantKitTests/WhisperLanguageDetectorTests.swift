@@ -112,4 +112,11 @@ final class WhisperLanguageDetectorTests: XCTestCase {
         XCTAssertEqual(result.samples.count, 6 * 5 * 16_000)
         XCTAssertEqual(result.samples.filter { abs($0) > 1_000 }.count, result.samples.count)
     }
+
+    func testA75SecondClipGivesSixBlocks() throws {
+        // 15 whole blocks: half of them would be 7.
+        let result = try sample(of: tone(seconds: 75, rate: 16_000, loud: 10..<40))
+        XCTAssertEqual(result.samples.count, 6 * 5 * 16_000)
+        XCTAssertEqual(result.samples.filter { abs($0) > 1_000 }.count, result.samples.count)
+    }
 }

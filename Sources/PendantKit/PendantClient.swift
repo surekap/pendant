@@ -363,13 +363,14 @@ public final class PendantClient: NSObject, ObservableObject {
         objectWillChange.send()
         defer { objectWillChange.send() }
         var result = PendantSyncReport(device: device, started: started)
-        let plan = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
+        let live = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
+        let plan = live?.plan
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
             return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: false, planTarget: nil, freeing: freeAfterSync()))
         }
         let batchNeeded = plan == nil || plan?.outstanding != nil
         var batchRan = false
-        if let plan {
+        if let live, let plan {
             syncStarted = startTime
             result.verifiedLivePages = plan.verified.count
             result.outstandingPage = plan.outstanding
@@ -380,7 +381,7 @@ public final class PendantClient: NSObject, ObservableObject {
             ackTracker = plan.acknowledgement
             if freeAfterSync() {
                 livePages.reset()
-                result.storage = await checkCleanup(source: source)
+                result.storage = await checkCleanup(source: source, coverage: live.coverage)
                 if dataCharacteristic === source { lastCleanup = result.storage.message }
             }
         }
@@ -390,15 +391,17 @@ public final class PendantClient: NSObject, ObservableObject {
            dataCharacteristic === source, !Task.isCancelled {
             if plan == nil { livePages.reset() }
             batchRan = true
+            // A fresh coverage: what the plan verified says nothing about which pages this read brings.
+            syncGate = PendantSyncGate()
             result.finish = "disconnected"
             syncStarted = ProcessInfo.processInfo.systemUptime
             report = result
             requestDeviceStatus()
             requestStoredPages()
             restartIdleDetection()
-            // A listening pendant keeps sending, so quiet alone may never come: also stop once everything it
-            // held at the start has arrived, or after a hard time limit. Pages written meanwhile stay in the
-            // vault and are imported by the next sync.
+            // A listening pendant keeps sending, so quiet alone may never come: also stop once every page it
+            // held at the start has arrived, soon after the last one if some are lost, or after a hard time limit.
+            // Pages written meanwhile stay in the vault and are imported by the next sync.
             while state == .ready, dataCharacteristic === source, !Task.isCancelled {
                 if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: ProcessInfo.processInfo.systemUptime - syncStarted, isIdle: isSyncIdle) {
                     report?.finish = String(describing: done)
@@ -413,6 +416,7 @@ public final class PendantClient: NSObject, ObservableObject {
             report = nil
             result = batch
             if plan == nil { result.target = syncGate.targetPages }
+            if syncGate.coverage.range != nil { result.missing = syncGate.coverage.missing.count }
         }
         // A plan with an outstanding page still had a read to do. If the link dropped first, say so, not "verifiedLive".
         if batchNeeded && !batchRan { result.finish = "disconnected" }
@@ -425,7 +429,7 @@ public final class PendantClient: NSObject, ObservableObject {
         result.averageIngestMilliseconds = transfer.averageIngestMilliseconds
         if plan == nil, freeAfterSync() {
             livePages.reset()
-            result.storage = await checkCleanup(source: source)
+            result.storage = await checkCleanup(source: source, coverage: syncGate.coverage)
             if dataCharacteristic === source { lastCleanup = result.storage.message }
         }
         // Taken before the history is written, so pages that arrive meanwhile are not counted in this outcome.
@@ -449,6 +453,7 @@ public final class PendantClient: NSObject, ObservableObject {
             // A status from this sync only: older samples say nothing about what the pendant holds now.
             statusArrived: batchRan && (storageSample.map { $0.time >= syncStarted } ?? false),
             failures: result.failures,
+            missing: result.missing ?? 0,
             encrypted: encryptedPagesInLastSync,
             freedPages: result.storage.reduction ?? 0,
             freeingEnabled: freeing
@@ -460,8 +465,9 @@ public final class PendantClient: NSObject, ObservableObject {
 
     /// A status from before this sync, even if its count matches, cannot establish
     /// which flash pages the pendant still holds. On any uncertainty use batch mode.
+    /// The coverage holds the pages whose bytes were verified here, for the limit of the cleanup.
     private func verifiedLivePlan(device: UUID, source: CBCharacteristic, since start: Double,
-                                  cleanupEnabled: @MainActor () -> Bool) async -> LivePagePlan? {
+                                  cleanupEnabled: @MainActor () -> Bool) async -> (plan: LivePagePlan, coverage: PageCoverage)? {
         guard !livePages.records.isEmpty, let pageIngestor else { return nil }
         checkingLivePages = true
         defer { checkingLivePages = false }
@@ -481,7 +487,7 @@ public final class PendantClient: NSObject, ObservableObject {
               fresh.totalPages == status.totalPages,
               livePages.plan(status: fresh, device: device.uuidString, cleanupEnabled: cleanupEnabled()) == plan,
               pageIngestor.stillStored(records) else { return nil }
-        return plan
+        return (plan, plan.coverage(of: records))
     }
 
     /// Re-reads how many pages the vault holds, e.g. after a recording and its pages were deleted.
@@ -493,14 +499,19 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
-    private func checkCleanup(source: CBCharacteristic) async -> PendantStorageCheck {
+    /// The only place that sends the delete command. The limit comes from `StoredPageAckTracker.freeing(within:)`.
+    private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage) async -> PendantStorageCheck {
         var check = PendantStorageCheck()
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
             check.skippedReason = "sync interrupted"
             return check
         }
-        guard let index = ackTracker.ackIndex, let upper = UInt32(exactly: index), ackTracker.storedCount > 0 else {
-            check.skippedReason = ackTracker.blockReason ?? "no eligible pages"
+        let upper: UInt32, pageCount: Int
+        switch ackTracker.freeing(within: coverage) {
+        case .free(let through, let pages):
+            (upper, pageCount) = (through, pages)
+        case .skip(let reason):
+            check.skippedReason = reason
             return check
         }
         do {
@@ -513,7 +524,7 @@ public final class PendantClient: NSObject, ObservableObject {
         let before = storageSample.flatMap { $0.time >= syncStarted ? $0 : nil }
         check.usedBefore = before?.used
         check.requestedThrough = upper
-        check.requestedCount = ackTracker.storedCount
+        check.requestedCount = pageCount
         ackTracker = StoredPageAckTracker()
         guard send(.deleteFlashPages(olderThanOrEqualToIndex: upper)) else { return check }
 
@@ -937,7 +948,14 @@ extension PendantClient: CBPeripheralDelegate {
             payload = complete
         } catch {
             Task { @MainActor in
-                if self.isCurrent(peripheral) { self.lastEvent = "Ignored malformed pendant data" }
+                guard self.isCurrent(peripheral) else { return }
+                self.lastEvent = "Ignored malformed pendant data"
+                // It may have been part of any page, so nothing may be freed after this sync. It is not a failure for
+                // the person to see: if a page was lost, it shows as missing.
+                guard self.syncing else { return }
+                self.ackTracker.recordFailure(index: nil, reason: "received data could not be read")
+                // A live plan replaces the tracker, so a plan that is being verified now must not be used.
+                self.livePages.reset()
             }
             return
         }
@@ -952,7 +970,8 @@ extension PendantClient: CBPeripheralDelegate {
                             self.report?.oldestFlashPage = status.oldestFlashPage
                             self.report?.newestFlashPage = status.newestFlashPage
                         }
-                        self.syncGate.noteStatus(usedPages: used)
+                        self.syncGate.noteStatus(usedPages: used, range: status.heldPages,
+                                                 at: ProcessInfo.processInfo.systemUptime - self.syncStarted)
                     }
                 }
             }
@@ -982,6 +1001,7 @@ extension PendantClient: CBPeripheralDelegate {
                     let stored = ProcessInfo.processInfo.systemUptime
                     self.transfer.record(received: received, stored: stored)
                     self.report?.note(index: ingestion.storageBuffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: stored - received)
+                    self.notePage(.stored, index: ingestion.storageBuffer.pageIndex)
                     // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
                     if self.report?.outstandingPage == nil {
                         self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0, summary: ingestion.summary)
@@ -1006,6 +1026,7 @@ extension PendantClient: CBPeripheralDelegate {
                     self.syncPagesFlagged += 1
                     if let buffer = try? PendantStorageBufferParser.decode(from: payload) {
                         self.report?.note(index: buffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: nil)
+                        self.notePage(.flagged, index: buffer.pageIndex)
                     }
                 }
                 self.publishProgress(payload.count, "Skipped a page the pendant could not read")
@@ -1016,17 +1037,28 @@ extension PendantClient: CBPeripheralDelegate {
                 // a missing field, a disk error); say which, and how many, instead of
                 // blaming local storage for all of them.
                 self.restartIdleDetection()
-                if received >= self.syncStarted { self.report?.failures += 1 }
                 self.pageStoreFailureCount += 1
                 // The failed page's index decides whether earlier pages may still be freed. An absent index means 0
                 // (protobuf3), and a payload that cannot be decoded has an unknown index.
-                let failedIndex = (try? PendantStorageBufferParser.decode(from: payload)).map { $0.pageIndex ?? 0 }
+                let failedPage = try? PendantStorageBufferParser.decode(from: payload)
+                let failedIndex = failedPage.map { $0.pageIndex ?? 0 }
+                if self.report != nil, received >= self.syncStarted {
+                    self.report?.failures += 1
+                    if let failedPage { self.notePage(.failed, index: failedPage.pageIndex) }
+                }
                 self.ackTracker.recordFailure(index: failedIndex)
                 self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
                 self.lastEvent = self.pageVaultError ?? "Local page vault error"
             }
             self.onPayload?(payload)
         }
+    }
+
+    /// Tells the gate about a page of the running batch, after the ingestor has finished with it. An absent index means 0.
+    /// The time is the time it was handled, so pages that wait for the disk do not look late.
+    private func notePage(_ page: PendantSyncGate.Page, index: UInt64?) {
+        guard let index = Int(exactly: index ?? 0) else { return }
+        syncGate.notePage(page, index: index, at: ProcessInfo.processInfo.systemUptime - syncStarted)
     }
 
     private func publishProgress(_ bytes: Int, _ message: String) {

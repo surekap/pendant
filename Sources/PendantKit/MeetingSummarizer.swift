@@ -19,11 +19,11 @@ public struct MeetingSummarizer {
 
     /// Whether the visible text of a recording has at least `minimumWords` words, over all segments together.
     /// Words are found with Foundation's word rules, so a script written without spaces (Japanese, Chinese) is
-    /// not counted as one word per sentence.
+    /// not counted as one word per sentence. The count does not depend on the language of the Mac.
     public static func isWorthSummarizing(_ segments: [TranscriptSegment]) -> Bool {
         var count = 0
         for segment in segments {
-            segment.text.enumerateSubstrings(in: segment.text.startIndex..., options: [.byWords, .localized]) { _, _, _, stop in
+            segment.text.enumerateSubstrings(in: segment.text.startIndex..., options: .byWords) { _, _, _, stop in
                 count += 1
                 if count >= minimumWords { stop = true }
             }

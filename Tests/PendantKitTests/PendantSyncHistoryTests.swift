@@ -42,6 +42,24 @@ final class PendantSyncHistoryTests: XCTestCase {
         XCTAssertEqual(saved.flaggedAfterRead.count, 1451)
     }
 
+    func testTheMissingPagesAreSavedAndAnOldReportStillDecodes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = PendantSyncHistory(root: root)
+        let file = root.appendingPathComponent("sync-history.json")
+        _ = try await history.append(PendantSyncReport(device: UUID(), started: Date()))
+        let old = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(old.contains("missing"), "a report without the number looks like one from before the field existed")
+        var report = PendantSyncReport(device: UUID(), started: Date())
+        report.missing = 2
+        _ = try await history.append(report)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let saved = try decoder.decode([PendantSyncReport].self, from: Data(contentsOf: file))
+        XCTAssertEqual(saved.map(\.missing), [nil, 2])
+    }
+
     func testTenSecondWindowsSeparateFlaggedPagesFromReadTiming() {
         var report = PendantSyncReport(device: UUID(), started: Date())
         report.note(index: 1, elapsed: 0, ingestDelay: nil)

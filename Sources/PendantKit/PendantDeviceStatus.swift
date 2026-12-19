@@ -25,6 +25,17 @@ public struct PendantDeviceStatus: Equatable, Sendable {
         return oldestFlashPage...newestFlashPage
     }
 
+    /// The pages the pendant holds: from the oldest one, as many as are in use. The newest index is the last of them
+    /// (USB) or one higher (Bluetooth, see `LivePageWindow.plan`). Any other number means that nobody knows.
+    var heldPages: ClosedRange<Int>? {
+        let limit = Int(Int32.max)
+        guard let oldestFlashPage, let newestFlashPage, let usedPages, (1...limit).contains(usedPages),
+              (0...limit).contains(oldestFlashPage), oldestFlashPage + usedPages - 1 <= limit else { return nil }
+        let last = oldestFlashPage + usedPages - 1
+        guard newestFlashPage == last || newestFlashPage == last + 1 else { return nil }
+        return oldestFlashPage...last
+    }
+
     public init(totalPages: Int? = nil, freePages: Int? = nil, recording: Recording? = nil,
                 oldestFlashPage: Int? = nil, newestFlashPage: Int? = nil) {
         self.totalPages = totalPages

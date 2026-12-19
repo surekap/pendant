@@ -34,6 +34,7 @@ final class LivePageWindowTests: XCTestCase {
         XCTAssertEqual(plan.outstanding, 26943)
         XCTAssertEqual(plan.acknowledgement.ackIndex, 26942)
         XCTAssertEqual(plan.acknowledgement.storedCount, 402)
+        XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: window.records)), .free(through: 26942, pages: 402))
         XCTAssertNil(window.plan(status: status, device: "mac", cleanupEnabled: false))
         XCTAssertNil(window.plan(status: status, device: "other", cleanupEnabled: true))
 
@@ -45,6 +46,13 @@ final class LivePageWindowTests: XCTestCase {
         let complete = try XCTUnwrap(window.plan(status: updated, device: "mac", cleanupEnabled: false))
         XCTAssertNil(complete.outstanding)
         XCTAssertEqual(complete.verified.count, 403)
+    }
+
+    func testThePlanFreesOnlyWhatTheVerifiedRecordsCover() {
+        let plan = LivePagePlan(verified: 10...14, outstanding: 15)
+        XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: (10...14).map { record($0) })), .free(through: 14, pages: 5))
+        XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: [10, 11, 13, 14].map { record($0) })), .free(through: 11, pages: 2))
+        XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: [])), .skip(reason: "the oldest page did not arrive"))
     }
 
     func testPartialPlanRejectsGapsAndOtherCountDiscrepancies() {

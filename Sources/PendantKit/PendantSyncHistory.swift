@@ -24,14 +24,14 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
         if let skippedReason { return "Cleanup skipped: \(skippedReason)." }
         guard requestedThrough != nil else { return "" }
         if let reduction {
-            return "Pendant reports \(reduction) fewer pages in use (\(requestedCount) stored pages submitted for cleanup)."
+            return "Pendant reports \(reduction) fewer pages in use (\(requestedCount) pages submitted for cleanup)."
         }
         return "Cleanup unconfirmed: \(writeCompleted ? "no measured drop in pages used" : "write not confirmed")."
     }
 }
 
 /// Index overlap is diagnostic only. Flash indices may be reused, so the ledger
-/// still decides whether bytes are duplicates and the ACK tracker alone gates cleanup.
+/// still decides whether bytes are duplicates, and `StoredPageAckTracker.freeing(within:)` alone gates cleanup.
 struct PendantSyncReport: Codable, Sendable {
     let device: UUID
     let started: Date
@@ -46,6 +46,9 @@ struct PendantSyncReport: Codable, Sendable {
     var newlyStored = 0
     var flagged = 0
     var failures = 0
+    /// Pages the pendant held when the read began that did not arrive or could not be saved. Nil when it did not say
+    /// which pages it held, when no batch was read, and in reports from before this field existed.
+    var missing: Int?
     var pagesPerSecond: Double?
     var averageIngestMilliseconds: Double?
     var readableIndices = IndexSet()

@@ -57,4 +57,13 @@ struct LivePagePlan: Equatable {
         for index in verified { tracker.recordStored(index: UInt64(index)) }
         return tracker
     }
+
+    /// The same check by index as after a batch. It is filled from the records whose bytes were verified, not from
+    /// `verified`, so a gap between the two would lower the limit.
+    func coverage(of records: [PendantPageRecord]) -> PageCoverage {
+        var coverage = PageCoverage()
+        coverage.setRange(oldest: verified.lowerBound, newest: verified.upperBound)
+        for record in records { coverage.stored(record.identity.pageIndex) }
+        return coverage
+    }
 }

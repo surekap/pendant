@@ -4,7 +4,7 @@ import Foundation
 /// Pure, so the decisions about success, problem text and delay can be tested without Bluetooth.
 public struct SyncOutcome: Equatable, Sendable {
     public enum Finish: Equatable, Sendable {
-        /// As many pages arrived as the pendant said it held.
+        /// Every page the pendant held arrived (as many as it held, when it did not say which).
         case caughtUp
         /// No page arrived for a while.
         case idle
@@ -34,18 +34,22 @@ public struct SyncOutcome: Equatable, Sendable {
     public var target: Int?
     /// Pages that arrived but could not be saved.
     public var failures: Int
+    /// Pages the pendant held when the sync began that this Mac did not get. 0 when the pendant did not say which
+    /// pages it held.
+    public var missing: Int
     /// Encrypted pages. They stay on the pendant.
     public var encrypted: Int
     /// How many pages the pendant reported fewer in use after the cleanup.
     public var freedPages: Int
     public var freeingEnabled: Bool
 
-    public init(finish: Finish, received: Int, target: Int?, failures: Int, encrypted: Int,
+    public init(finish: Finish, received: Int, target: Int?, failures: Int, missing: Int = 0, encrypted: Int,
                 freedPages: Int, freeingEnabled: Bool) {
         self.finish = finish
         self.received = received
         self.target = target
         self.failures = failures
+        self.missing = missing
         self.encrypted = encrypted
         self.freedPages = freedPages
         self.freeingEnabled = freeingEnabled
@@ -69,6 +73,8 @@ public struct SyncOutcome: Equatable, Sendable {
             // a sync that read no batch.
             target: end.batchRan ? end.batchTarget : end.planTarget,
             failures: end.failures,
+            // Every page of a verified plan is on this Mac.
+            missing: finish == .verifiedLive ? 0 : end.missing,
             encrypted: end.encrypted,
             freedPages: end.freedPages,
             freeingEnabled: end.freeingEnabled
@@ -77,7 +83,7 @@ public struct SyncOutcome: Equatable, Sendable {
 
     /// The whole backlog was copied and nothing went wrong.
     public var succeeded: Bool {
-        guard failures == 0, encrypted == 0 else { return false }
+        guard failures == 0, missing == 0, encrypted == 0 else { return false }
         switch finish {
         case .caughtUp, .verifiedLive: return true
         case .idle: return target.map { received >= $0 } ?? true
@@ -85,10 +91,17 @@ public struct SyncOutcome: Equatable, Sendable {
         }
     }
 
-    /// One line for the person, or nil when nothing needs saying. Failures first, then encrypted, then backlog.
+    /// One line for the person, or nil when nothing needs saying. Failures first, then missing, then
+    /// encrypted, then backlog.
     public var problem: String? {
         if failures > 0 {
             return failures == 1 ? "1 page could not be saved." : "\(failures) pages could not be saved."
+        }
+        // A read that was cut short has not asked for the rest yet, so its missing pages say nothing.
+        if missing > 0, finish != .timedOut, finish != .interrupted {
+            return missing == 1
+                ? "1 page did not arrive. It stays on the Pendant."
+                : "\(missing) pages did not arrive. They stay on the Pendant."
         }
         if encrypted > 0 {
             return encrypted == 1
@@ -131,12 +144,14 @@ public struct SyncReadEnd: Equatable, Sendable {
     /// A status with the pages in use arrived after this sync began.
     public var statusArrived: Bool
     public var failures: Int
+    /// Pages of the known range that the coverage does not hold; 0 when no range is known or no batch was read.
+    public var missing: Int
     public var encrypted: Int
     public var freedPages: Int
     public var freeingEnabled: Bool
 
     public init(reportFinish: String, batchNeeded: Bool, batchRan: Bool, batchTarget: Int?, planTarget: Int?,
-                pagesReceived: Int, statusArrived: Bool, failures: Int, encrypted: Int,
+                pagesReceived: Int, statusArrived: Bool, failures: Int, missing: Int, encrypted: Int,
                 freedPages: Int, freeingEnabled: Bool) {
         self.reportFinish = reportFinish
         self.batchNeeded = batchNeeded
@@ -146,6 +161,7 @@ public struct SyncReadEnd: Equatable, Sendable {
         self.pagesReceived = pagesReceived
         self.statusArrived = statusArrived
         self.failures = failures
+        self.missing = missing
         self.encrypted = encrypted
         self.freedPages = freedPages
         self.freeingEnabled = freeingEnabled

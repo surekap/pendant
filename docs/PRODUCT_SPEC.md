@@ -281,7 +281,7 @@ The implementation must:
 11. Only then make pages eligible for acknowledgement/deletion.
 12. Keep an audit trail of every acknowledgement and cleanup action.
 
-The pendant's delete command means "everything up to and including this page index". After a sync, the app may send it only when the opt-in "free pendant storage after a sync" setting is on. It sends it only up to the last page of an unbroken, ascending run of durably stored pages (`StoredPageAckTracker`). A failed or out-of-order page stops or cancels the ACK. With the setting off, pages stay on the device. Never infer destructive semantics from any other undocumented message.
+The pendant's delete command means "everything up to and including this page index". After a sync, the app may send it only when the opt-in "free pendant storage after a sync" setting is on. It sends it only up to the last page of an unbroken, ascending run of durably stored pages (`StoredPageAckTracker`). A failed or out-of-order page stops or cancels the ACK. The app also checks the pages by index (`PageCoverage`). It never frees a page that did not arrive, or any page after it. If the Pendant does not say which pages it holds, the app frees nothing. With the setting off, pages stay on the device. Never infer destructive semantics from any other undocumented message.
 
 ### 7.5 Audio details
 

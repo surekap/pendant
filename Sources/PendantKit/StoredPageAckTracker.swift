@@ -7,6 +7,7 @@ import Foundation
 /// A page that arrives out of order, or whose index is unknown, cancels the acknowledgement
 /// entirely, whatever kind of page it is and even when the run is already stopped: the
 /// delete command would free it, or a lower page may still be on its way.
+/// The tracker cannot see a page that never arrived. `freeing(within:)` adds that, and is the only limit to send.
 struct StoredPageAckTracker {
     private(set) var ackIndex: UInt64?
     private(set) var storedCount = 0
@@ -46,6 +47,21 @@ struct StoredPageAckTracker {
         stop(at: index, reason: reason)
     }
 
+    /// The final limit: never above `ackIndex`, and never above what the coverage says the Mac holds.
+    func freeing(within coverage: PageCoverage) -> PageFreeing {
+        // The index must fit the delete command before it is lowered: one that does not has never freed anything.
+        guard let ackIndex, let upper = UInt32(exactly: ackIndex), storedCount > 0 else {
+            return .skip(reason: blockReason ?? "no eligible pages")
+        }
+        guard let range = coverage.range else { return .skip(reason: "the Pendant did not say which pages it holds") }
+        guard let limit = coverage.safeLimit(Int(upper)), let through = UInt32(exactly: limit) else {
+            return .skip(reason: Int(upper) < range.lowerBound
+                ? "the stored pages are older than the pages on the Pendant"
+                : "the oldest page did not arrive")
+        }
+        return .free(through: through, pages: limit - range.lowerBound + 1)
+    }
+
     private mutating func stop(at index: UInt64?, reason: String) {
         if let ackIndex, index.map({ $0 <= ackIndex }) ?? true { cancel(reason) } else { block(reason) }
     }
@@ -60,4 +76,12 @@ struct StoredPageAckTracker {
         ackIndex = nil
         storedCount = 0
     }
+}
+
+/// What may be freed after a read.
+enum PageFreeing: Equatable {
+    /// Free every page up to and including `through`. `pages` is how many of the pages on the pendant that is,
+    /// so it is also the expected drop in pages in use.
+    case free(through: UInt32, pages: Int)
+    case skip(reason: String)
 }

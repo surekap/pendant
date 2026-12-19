@@ -38,7 +38,7 @@ public enum PendantWire {
     public static let maximumPayloadBytes = 4 * 1_024 * 1_024
 
     /// Encodes pendant commands. `deleteFlashPages` is the one destructive command; callers
-    /// must only send it for pages already stored (see `StoredPageAckTracker`).
+    /// must only send it for pages already stored (see `StoredPageAckTracker.freeing(within:)`).
     public static func encodeApplicationCommand(
         _ command: PendantCommand,
         requestID: UInt32? = nil

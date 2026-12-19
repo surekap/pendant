@@ -144,4 +144,73 @@ final class StoredPageAckTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.ackIndex, 5)
         XCTAssertEqual(tracker.storedCount, 1)
     }
+
+    // MARK: The final limit
+
+    private func tracker(_ pages: [Int]) -> StoredPageAckTracker {
+        var tracker = StoredPageAckTracker()
+        pages.forEach { tracker.recordStored(index: UInt64($0)) }
+        return tracker
+    }
+
+    private func coverage(_ range: ClosedRange<Int>?, stored: [Int], flagged: [Int] = []) -> PageCoverage {
+        var coverage = PageCoverage()
+        if let range { coverage.setRange(oldest: range.lowerBound, newest: range.upperBound) }
+        stored.forEach { coverage.stored($0) }
+        flagged.forEach { coverage.flagged($0) }
+        return coverage
+    }
+
+    func testACompleteReadFreesUpToTheLastStoredPage() {
+        let pages = Array(5...9)
+        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...9, stored: pages)), .free(through: 9, pages: 5))
+        // A page written during the sync arrived too.
+        XCTAssertEqual(tracker(Array(5...10)).freeing(within: coverage(5...9, stored: Array(5...10))), .free(through: 10, pages: 6))
+    }
+
+    func testALostPageLowersTheLimitAndTheNumberOfPages() {
+        let pages = [5, 6, 8, 9]
+        XCTAssertEqual(tracker(pages).ackIndex, 9, "the tracker alone would free page 7, which never arrived")
+        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...9, stored: pages)), .free(through: 6, pages: 2))
+    }
+
+    func testAFlaggedPageInTheRunIsFreedAndCounted() {
+        let pages = [5, 7]
+        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...7, stored: pages, flagged: [6])), .free(through: 7, pages: 3))
+        // A flagged page at the end is not above the last stored page, so it stays, as before.
+        XCTAssertEqual(tracker([5]).freeing(within: coverage(5...6, stored: [5], flagged: [6])), .free(through: 5, pages: 1))
+    }
+
+    func testPagesOlderThanTheRangeAreNotCounted() {
+        let pages = [3, 4, 5, 6]
+        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...9, stored: pages)), .free(through: 6, pages: 2))
+    }
+
+    func testTheTrackerStillStopsAtAnEncryptedPage() {
+        var encrypted = tracker([5, 6])
+        encrypted.recordEncrypted(index: 7)
+        encrypted.recordStored(index: 8)
+        XCTAssertEqual(encrypted.freeing(within: coverage(5...8, stored: [5, 6, 7, 8])), .free(through: 6, pages: 2))
+        var first = StoredPageAckTracker()
+        first.recordEncrypted(index: 5)
+        XCTAssertEqual(first.freeing(within: coverage(5...5, stored: [5])), .skip(reason: "a page is encrypted"))
+    }
+
+    func testASkipSaysWhatStoppedIt() {
+        XCTAssertEqual(tracker([]).freeing(within: coverage(5...9, stored: [])), .skip(reason: "no eligible pages"))
+        XCTAssertEqual(tracker([5]).freeing(within: coverage(nil, stored: [5])),
+                       .skip(reason: "the Pendant did not say which pages it holds"))
+        XCTAssertEqual(tracker([6, 7]).freeing(within: coverage(5...7, stored: [6, 7])),
+                       .skip(reason: "the oldest page did not arrive"))
+        var unreadable = tracker([5, 6])
+        unreadable.recordFailure(index: nil, reason: "received data could not be read")
+        XCTAssertEqual(unreadable.freeing(within: coverage(5...6, stored: [5, 6])), .skip(reason: "received data could not be read"))
+    }
+
+    func testAnIndexThatTheDeleteCommandCannotCarryStillFreesNothing() {
+        // Before the coverage existed, such an index freed nothing. The lower limit of the coverage must not change that.
+        var tracker = tracker([5, 6])
+        tracker.recordStored(index: UInt64(UInt32.max) + 1)
+        guard case .skip = tracker.freeing(within: coverage(5...6, stored: [5, 6])) else { return XCTFail() }
+    }
 }
