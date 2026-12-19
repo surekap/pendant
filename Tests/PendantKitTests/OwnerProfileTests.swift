@@ -14,8 +14,8 @@ final class OwnerProfileTests: XCTestCase {
     private var file: URL { root.appendingPathComponent("owner.json") }
 
     func testASavedProfileLoadsAgain() throws {
-        try OwnerProfile(name: "Robin").save(root: root)
-        XCTAssertEqual(OwnerProfile.load(root: root).name, "Robin")
+        try OwnerProfile(name: "Nora").save(root: root)
+        XCTAssertEqual(OwnerProfile.load(root: root).name, "Nora")
         XCTAssertEqual(file.lastPathComponent, OwnerProfile.fileName)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
@@ -31,8 +31,8 @@ final class OwnerProfileTests: XCTestCase {
         XCTAssertNil(OwnerProfile.load(root: root).name)
         try Data("{\"name\": 5}".utf8).write(to: file)
         XCTAssertNil(OwnerProfile.load(root: root).name)
-        try OwnerProfile(name: "Robin").save(root: root)
-        XCTAssertEqual(OwnerProfile.load(root: root).name, "Robin")
+        try OwnerProfile(name: "Nora").save(root: root)
+        XCTAssertEqual(OwnerProfile.load(root: root).name, "Nora")
     }
 
     func testAFileThatIsADirectoryGivesNoName() throws {
@@ -46,11 +46,11 @@ final class OwnerProfileTests: XCTestCase {
     }
 
     func testTheNameIsTrimmedAndAnEmptyNameIsNil() throws {
-        XCTAssertEqual(OwnerProfile(name: "  Robin \n").name, "Robin")
+        XCTAssertEqual(OwnerProfile(name: "  Nora \n").name, "Nora")
         XCTAssertNil(OwnerProfile(name: "   ").name)
         XCTAssertNil(OwnerProfile(name: "").name)
-        try Data("{\"name\": \"  Robin  \"}".utf8).write(to: file)
-        XCTAssertEqual(OwnerProfile.load(root: root).name, "Robin")
+        try Data("{\"name\": \"  Nora  \"}".utf8).write(to: file)
+        XCTAssertEqual(OwnerProfile.load(root: root).name, "Nora")
         try Data("{\"name\": \"   \"}".utf8).write(to: file)
         XCTAssertNil(OwnerProfile.load(root: root).name)
     }
@@ -61,7 +61,7 @@ final class OwnerProfileTests: XCTestCase {
         XCTAssertTrue(owner.isOwner(" Sam \n"))
         XCTAssertFalse(owner.isOwner("sam"))
         XCTAssertFalse(owner.isOwner("SAM"))
-        XCTAssertFalse(owner.isOwner("Casey"))
+        XCTAssertFalse(owner.isOwner("Tom"))
         XCTAssertFalse(owner.isOwner(""))
         XCTAssertFalse(OwnerProfile().isOwner(""))
         XCTAssertFalse(OwnerProfile().isOwner("Sam"))
@@ -72,10 +72,10 @@ final class OwnerProfileTests: XCTestCase {
     }
 
     func testRenamingTheOwnerMovesTheMark() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.personRenamed(from: "Robin", to: "R Smith")
-        XCTAssertTrue(owner.isOwner("R Smith"))
-        XCTAssertFalse(owner.isOwner("Robin"))
+        var owner = OwnerProfile(name: "Nora")
+        owner.personRenamed(from: "Nora", to: "N Berg")
+        XCTAssertTrue(owner.isOwner("N Berg"))
+        XCTAssertFalse(owner.isOwner("Nora"))
     }
 
     func testARenameOfOnlyUpperAndLowerCaseOfTheOwnerFollows() {
@@ -94,31 +94,31 @@ final class OwnerProfileTests: XCTestCase {
     }
 
     func testARenameOfAnotherPersonChangesNothing() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.personRenamed(from: "Casey", to: "Alex")
-        XCTAssertEqual(owner.name, "Robin")
+        var owner = OwnerProfile(name: "Nora")
+        owner.personRenamed(from: "Tom", to: "Erik")
+        XCTAssertEqual(owner.name, "Nora")
     }
 
     func testRenamingTheOwnerToAnEmptyNameClearsTheMark() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.personRenamed(from: "Robin", to: "  ")
+        var owner = OwnerProfile(name: "Nora")
+        owner.personRenamed(from: "Nora", to: "  ")
         XCTAssertNil(owner.name)
     }
 
     func testRenamingAnotherPersonToTheOwnersNameKeepsTheMark() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.personRenamed(from: "Casey", to: "Robin")
-        XCTAssertEqual(owner.name, "Robin")
+        var owner = OwnerProfile(name: "Nora")
+        owner.personRenamed(from: "Tom", to: "Nora")
+        XCTAssertEqual(owner.name, "Nora")
     }
 
     func testMarkingMovesTheMarkAndClearingRemovesIt() {
-        var owner = OwnerProfile(name: "Robin")
-        owner.mark(" Casey ")
-        XCTAssertEqual(owner.name, "Casey")
-        XCTAssertFalse(owner.isOwner("Robin"))
+        var owner = OwnerProfile(name: "Nora")
+        owner.mark(" Tom ")
+        XCTAssertEqual(owner.name, "Tom")
+        XCTAssertFalse(owner.isOwner("Nora"))
         owner.mark("   ")
         XCTAssertNil(owner.name)
-        owner.mark("Alex")
+        owner.mark("Erik")
         owner.clear()
         XCTAssertNil(owner.name)
     }
@@ -129,9 +129,9 @@ final class OwnerProfileTests: XCTestCase {
     }
 
     func testTheFileHoldsOnlyTheName() throws {
-        try OwnerProfile(name: "Robin").save(root: root)
+        try OwnerProfile(name: "Nora").save(root: root)
         let object = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        XCTAssertEqual(object?["name"] as? String, "Robin")
+        XCTAssertEqual(object?["name"] as? String, "Nora")
         XCTAssertEqual(object?.count, 1)
     }
 }

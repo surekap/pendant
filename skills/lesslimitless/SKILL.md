@@ -1,11 +1,11 @@
 ---
 name: lesslimitless
-description: Search and read the user's recorded conversations and meetings (Less Limitless library: pendant and Mac recordings with transcripts, summaries, notes, tags, tasks), and edit titles, notes, tags and tasks. Use when the user asks what was said or decided, who promised what, what happened on a day, or to manage action items from recordings.
+description: Search and read the user's recorded conversations and meetings (library of the Pendant app: pendant and Mac recordings with transcripts, summaries, notes, tags, tasks), and edit titles, notes, tags and tasks. Use when the user asks what was said or decided, who promised what, what happened on a day, or to manage action items from recordings.
 ---
 
-# Less Limitless
+# Pendant library
 
-`lesslimitless` is a CLI over the local recording library. Output is JSON. Run `lesslimitless help` if a command is unclear.
+`lesslimitless` is the command-line tool of the Pendant app, a fork of Less Limitless. It reads the recordings in `~/Library/Application Support/Pendant`. The tool is in the app: `/Applications/Pendant.app/Contents/MacOS/lesslimitless`. Output is JSON. Run `lesslimitless help` if a command is unclear.
 
 ## Finding things
 
@@ -28,7 +28,7 @@ Ask the user before any edit. The app refreshes by itself. Re-summarizing a reco
 ## Answering
 
 - Cite the recording title, date and timestamp for each claim.
-- Speakers in a transcript are the names the user gave ("Anna") or labels such as "Speaker 1" when no name is set. Labels come from voice detection and can be wrong: one person may be split into two, and background music can show up as a speaker.
+- Speakers in a transcript are names ("Anna") or labels such as "Speaker 1" when no name is set. The user gave most names, but the app also fills in names that it guessed from the voice, and this output does not mark them. Labels come from voice detection and can be wrong: one person may be split into two, and background music can show up as a speaker.
 - `time` comes from the pendant's page clock. If the pendant's clock was never set, or a page was stamped in the future, the app drops that time and shows "times approximate", and the CLI has no flag for it. Treat a time that looks wrong (middle of the night, date mismatch) as unreliable and say so.
 - Lines the user hid are left out of `transcript` and `search`, and the summary and clean text do not use them.
 - Transcripts come from speech recognition and have mistakes. Names and numbers are the usual ones. Say so when a name or number matters.

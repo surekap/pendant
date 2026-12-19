@@ -42,12 +42,27 @@ final class AppStatusTests: XCTestCase {
         XCTAssertEqual(AppStatus.current(input(.ready)), .connected)
         XCTAssertEqual(AppStatus.current(input(.connecting, waiting: true)), .outOfRange)
         XCTAssertEqual(AppStatus.current(input(.disconnected)), .outOfRange)
-        XCTAssertEqual(AppStatus.current(input(.disabled)), .outOfRange)
+        XCTAssertEqual(AppStatus.current(input(.disabled)), .bluetoothNotUsed)
+    }
+
+    func testAfterDisconnectThePendantIsNotCalledOutOfRange() {
+        var i = input(.disconnected)
+        i.isStopped = true
+        XCTAssertEqual(AppStatus.current(i), .disconnected)
+        i.connection = .scanning // the user looks for it again
+        XCTAssertEqual(AppStatus.current(i), .outOfRange)
+        i.connection = .bluetoothUnavailable
+        XCTAssertEqual(AppStatus.current(i), .problem("Bluetooth is off."))
+        for (status, words, line) in [(AppStatus.disconnected, "Pendant disconnected", "Pendant: disconnected"),
+                                      (.bluetoothNotUsed, "Pendant app does not use Bluetooth now", "Pendant: Bluetooth is not in use")] {
+            XCTAssertEqual(status.accessibilityLabel, words)
+            XCTAssertEqual(MenuLines.pendant(status: status, isSetUp: true, batteryPercent: 50), line)
+        }
     }
 
     func testNoPendantEverSetUpIsNotAProblem() {
         let status = AppStatus.current(input(.disabled, setUp: false))
-        XCTAssertEqual(status, .outOfRange)
+        XCTAssertEqual(status, .bluetoothNotUsed)
         XCTAssertEqual(MenuLines.pendant(status: status, isSetUp: false, batteryPercent: nil), "Pendant: not set up")
     }
 

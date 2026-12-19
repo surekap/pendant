@@ -122,6 +122,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// macOS keeps the request open until the pendant is in range.
     @Published public private(set) var isWaitingForPendant = false
 
+    /// The user pressed Disconnect (or the pairing failed), so nothing connects until the user starts again.
+    public var isStopped: Bool { reconnectPolicy.isStopped }
+
     public var hasRememberedPendant: Bool { rememberedIdentifier != nil }
 
     private var rememberedIdentifier: UUID? {

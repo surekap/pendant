@@ -2,7 +2,7 @@ import AppKit
 import PendantKit
 import SwiftUI
 
-/// The icon in the menu bar. One system symbol for each of the four states, with the state in words for VoiceOver.
+/// The icon in the menu bar. One system symbol for each kind of state, with the state in words for VoiceOver.
 struct MenuBarIcon: View {
     @ObservedObject var model: AppStatusModel
     @Environment(\.openWindow) private var openWindow
@@ -11,7 +11,7 @@ struct MenuBarIcon: View {
         switch model.status {
         case .connected: "waveform.circle.fill"
         case .syncing: "arrow.triangle.2.circlepath.circle.fill"
-        case .outOfRange: "antenna.radiowaves.left.and.right.slash"
+        case .outOfRange, .disconnected, .bluetoothNotUsed: "antenna.radiowaves.left.and.right.slash"
         case .problem: "exclamationmark.triangle.fill"
         }
     }

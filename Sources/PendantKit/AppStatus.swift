@@ -17,10 +17,12 @@ public struct AppStatusInput: Equatable, Sendable {
     public var lastProblem: String?
     /// False when no Pendant was ever paired with this Mac.
     public var isSetUp: Bool
+    /// The user pressed Disconnect, so the app does not look for the Pendant.
+    public var isStopped: Bool
 
     public init(connection: PendantClientState, isSyncing: Bool = false, isWaiting: Bool = false,
                 needsPairingReset: Bool = false, vaultError: String? = nil, freeDiskBytes: Int64 = .max,
-                lastProblem: String? = nil, isSetUp: Bool = true) {
+                lastProblem: String? = nil, isSetUp: Bool = true, isStopped: Bool = false) {
         self.connection = connection
         self.isSyncing = isSyncing
         self.isWaiting = isWaiting
@@ -29,12 +31,17 @@ public struct AppStatusInput: Equatable, Sendable {
         self.freeDiskBytes = freeDiskBytes
         self.lastProblem = lastProblem
         self.isSetUp = isSetUp
+        self.isStopped = isStopped
     }
 }
 
 /// What the menu bar icon shows.
 public enum AppStatus: Equatable, Sendable {
     case connected, syncing, outOfRange
+    /// After Disconnect. The Pendant may be near.
+    case disconnected
+    /// The user stopped Bluetooth in the app, or never started it.
+    case bluetoothNotUsed
     case problem(String)
 
     public static let permissionProblem = "Allow Bluetooth for Pendant in System Settings."
@@ -44,7 +51,7 @@ public enum AppStatus: Equatable, Sendable {
     public static let lowDiskBytes: Int64 = 1_000_000_000
 
     /// The first problem wins, in this order: permission, Bluetooth, pairing, disk, vault, last sync.
-    /// With no problem: syncing, connected, or out of range (also when Bluetooth is stopped or nothing is set up).
+    /// With no problem: syncing, connected, not in use, disconnected by the user, or out of range.
     public static func current(_ input: AppStatusInput) -> AppStatus {
         if input.connection == .unauthorized { return .problem(permissionProblem) }
         if input.connection == .bluetoothUnavailable { return .problem(bluetoothOffProblem) }
@@ -54,6 +61,8 @@ public enum AppStatus: Equatable, Sendable {
         if let last = input.lastProblem, !last.isEmpty { return .problem(last) }
         if input.isSyncing { return .syncing }
         if input.connection == .ready { return .connected }
+        if input.connection == .disabled { return .bluetoothNotUsed }
+        if input.connection == .disconnected, input.isStopped { return .disconnected }
         return .outOfRange
     }
 
@@ -63,6 +72,8 @@ public enum AppStatus: Equatable, Sendable {
         case .connected: "Pendant connected"
         case .syncing: "Pendant syncing"
         case .outOfRange: "Pendant out of range"
+        case .disconnected: "Pendant disconnected"
+        case .bluetoothNotUsed: "Pendant app does not use Bluetooth now"
         case .problem(let text): "Pendant problem: \(text)"
         }
     }
@@ -100,6 +111,10 @@ public enum MenuLines {
             return batteryPercent.map { "Pendant: \(word), battery \($0)%" } ?? "Pendant: \(word)"
         case .outOfRange, .problem:
             return "Pendant: out of range"
+        case .disconnected:
+            return "Pendant: disconnected"
+        case .bluetoothNotUsed:
+            return "Pendant: Bluetooth is not in use"
         }
     }
 

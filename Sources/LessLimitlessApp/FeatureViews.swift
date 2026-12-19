@@ -1083,14 +1083,14 @@ struct WhisperModelPicker: View {
     }
 }
 
-/// Shown when the Mac and the pendant disagree about their pairing (the pendant was reset, so it has
+/// Shown when the Mac and the pendant disagree about their pairing (the pendant was reset or unpaired, so it has
 /// forgotten this Mac, which still remembers it). Only System Settings can remove the old pairing.
 private struct PairingResetCallout: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("This Mac still has the pendant's old pairing", systemImage: "exclamationmark.triangle.fill")
                 .font(.headline).foregroundStyle(.orange)
-            Text("A blue light means the pendant is ready to pair, but it was reset and no longer knows this Mac. Remove the old pairing, then connect again:")
+            Text("A blue light means the pendant is ready to pair, but it was reset or unpaired, and it no longer knows this Mac. Remove the old pairing, then connect again:")
                 .font(.callout)
             VStack(alignment: .leading, spacing: 4) {
                 step(1, "Open Bluetooth settings.")
@@ -1130,8 +1130,8 @@ private struct PendantHelp: View {
                     steps([
                         "Unplug it from the charger.",
                         "The light should be blue.",
-                        "Turn on Bluetooth above, press Scan, then Connect on your pendant. macOS may ask to pair.",
-                        "If it does not appear, remove the Pendant in System Settings > Bluetooth, then scan again."
+                        "Turn on Bluetooth above, press Scan Again, then Connect on your pendant. macOS may ask to pair.",
+                        "If it does not appear, remove the Pendant in System Settings > Bluetooth, then press Scan Again."
                     ])
                 }
                 section("Pair with a different device", symbol: "arrow.left.arrow.right") {

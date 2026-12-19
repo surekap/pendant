@@ -26,7 +26,13 @@ swift test                         # what CI runs
 
 ## Installing
 
-There is no release process. `./scripts/build-macos.sh --install` builds `dist/Pendant.app` and copies it to `/Applications/Pendant.app` after the signature check. It stops with an error if `LessLimitlessApp` is running. Never push without asking the user first.
+There is no release process. Sign with the Apple Development certificate, so that macOS keeps the Bluetooth permission and the Keychain access from one build to the next. Without `SIGN_IDENTITY` the script makes an ad-hoc signature, and macOS then treats each build as a new app.
+
+```sh
+SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')" ./scripts/build-macos.sh --install
+```
+
+The command builds `dist/Pendant.app` and copies it to `/Applications/Pendant.app` after the signature check. It stops with an error if `LessLimitlessApp` is running. Never push without asking the user first.
 
 ## Things that are not obvious
 

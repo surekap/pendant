@@ -74,7 +74,8 @@ final class AppStatusModel: ObservableObject {
             vaultError: client.pageVaultError,
             freeDiskBytes: freeDiskBytes,
             lastProblem: background.lastProblem,
-            isSetUp: client.hasRememberedPendant
+            isSetUp: client.hasRememberedPendant,
+            isStopped: client.isStopped
         )
     }
 

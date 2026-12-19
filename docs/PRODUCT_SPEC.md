@@ -1,6 +1,8 @@
-# Less Limitless for macOS — Product & Architecture Specification
+# Pendant for macOS — Product & Architecture Specification
 
-**Status:** Active implementation — core features working on macOS; export, filters, onboarding and release hardening pending
+Pendant is a private fork of Less Limitless by Erik Lindberg. This document comes from the original project. The statements about names, folders, releases and features are corrected for the fork. The product plan (sections 3 to 17) is the plan of the original project, and the fork does not promise all of it.
+
+**Status:** In use as a private app. Filters and onboarding are not built
 **Target:** macOS 26+  
 **Principle:** The app never calls Limitless APIs or web endpoints. Pendant access is direct over Bluetooth Low Energy.
 
@@ -20,14 +22,14 @@ The app must remain useful with no account, no subscription, and no network conn
 6. **Progressive capability:** BLE sync and playback work without transcription; transcription works without an LLM.
 7. **Explicit consent:** Recording controls and indicators must make capture obvious. The app should remind users to follow local consent laws.
 
-## Current implementation checkpoint (2026-12-05)
+## Current implementation checkpoint (2026-12-20)
 
 ### Implemented
 
 - **Pendant:** bounded BLE protobuf framing, fragment reassembly, raw page vault, hash verification, durable page ledger, session assembly, libopus decode, WAV export. Synced pendant recordings register in the library automatically, and a growing encounter updates in place. Encounters match by any page.
-- **Pendant UX:** one Sync button with raw steps under Advanced, live sync progress, the pendant's own storage and listening state, collapsible help, and a setting for how much silence starts a new recording.
-- **Pendant erase:** optional "free pendant storage after a sync" setting, using a stored-page ACK tracker. This replaces the earlier "never erase automatically" rule. Deleting a pendant recording is permanent, and the deletion registry stops pages the pendant re-sends from being decoded again.
-- **Mac capture:** ScreenCaptureKit app/system audio, optional AVAudioEngine microphone, segmented CAF, M4A finalization with microphone and system audio mixed, playback. The Record tab is hidden unless Mac recording is enabled in Settings.
+- **Pendant UX:** automatic sync while the pendant is connected, one Sync button, live sync progress, the pendant's own storage and listening state, collapsible help, and a setting for how much silence starts a new recording.
+- **Pendant erase:** optional "free pendant storage after a sync" setting, using a stored-page ACK tracker. This replaces the earlier "never erase automatically" rule. Deleting a pendant recording is permanent, and the deletion registry names each deleted page, so a page that the pendant sends again does not come back.
+- **Mac capture:** ScreenCaptureKit app/system audio, optional AVAudioEngine microphone, segmented CAF, M4A finalization with microphone and system audio mixed, playback. The Record page is shown by default and can be hidden in Settings.
 - **Transcription:** whisper.cpp runner with timeout/cancellation. Models download on demand with checksums (no bundled model; `large-v3-turbo` replaced `medium`). Hallucination loops are collapsed, and optional VAD is available but unbundled. Apple Speech was tried and reverted. Pendant syncs transcribe and summarize automatically.
 - **Summaries:** OpenAI-compatible HTTP provider, plus Claude and Codex CLI backends. The sidebar privacy label follows the provider. Action items are extracted into a Tasks tab (open/completed, edit, delete, clear completed, link to recording).
 - **Library:** JSON store, notes, tags, token search, sort, hide-empty-transcripts, multi-select.
@@ -35,30 +37,32 @@ The app must remain useful with no account, no subscription, and no network conn
 - **Vault hardening:** one shared `PendantPageLedger` per folder, with an append-only journal plus snapshot, `flush()` before the pendant frees pages, and recovery of orphaned raw pages. A bad page costs only itself; a lost page splits the audio there; a recording is never replaced by a shorter export (`lostPages` guard in `syncPendant`). `PendantPageIndex` caches per-page facts (hash, size, mtime, timestamp, sample counts, flags) so sync, cut and merge read only pages they have not seen. Ordering is a total order. A page stamped more than 5 min after it was received loses its time, and the recording is marked "times approximate".
 - **Streaming exporter:** one WAV per encounter, decoded per burst with a fresh decoder, written as a stream (bounded memory), reusing byte ranges from sibling exports. The WAV is made when a recording's audio is first needed, not at sync, and old ones are pruned from a 200 MB cache; the raw page vault stays the source.
 - **Time of day:** `ClockAnchor` maps audio offset to wall-clock time per page. Transcript lines, the summary and clean text show 24-hour times.
-- **Day timeline:** one zoomable lane from the first to the last recording of the day (⌘5), with range cutting.
+- **Day timeline:** one zoomable lane from the first to the last recording of the day (⌘2), with range cutting.
 - **Incremental transcription:** a growing recording transcribes only the new audio (`transcribedThrough`, whisper `-ot`). Hallucination filters drop stock credits, repeated phrases, wrong-script gibberish and long unvoiced runs.
 - **Online transcription (opt-in):** Settings > Transcription > Online uses ElevenLabs Scribe (`scribe_v3`, the default; Scribe v3 makes about 27% fewer word errors than v2 by ElevenLabs' own figures, word timestamps, `diarize=true`). Off until a key is saved in the Keychain and the user ticks the agreement to upload audio to `api.elevenlabs.io`; the sidebar privacy label says so while it is on. Incremental runs upload only the new tail. The same hallucination filters apply; provider speaker labels are used when returned, else local FluidAudio. HTTPS only, no redirects, never a Limitless host (`EndpointPolicy`).
-- **Speakers:** FluidAudio diarization (speaker detection only; whisper writes the words). Speakers are renamed from a card at the top of the recording; names feed summaries and the CLI.
+- **Speakers:** FluidAudio diarization (speaker detection only; whisper writes the words). Speakers are renamed from a card at the top of the recording; names feed summaries and the CLI. Voice prints guess the names of people who were named before.
 - **Transcript editing:** hide or truly delete lines; Select mode (click, shift-click, right-click menu); single-click opens a recording; recording page has tabs (Transcript, Summary, Clean text, Notes).
 - **Day recap and Ask:** a recap of one day from its summaries; Ask lists matching moments on-device, and only writes an answer with cited sources when turned on in Settings. Retrieval is word matching, not semantic.
 - **Summaries v2 and Write Cleanly:** decisions, action items with owner and due date, open questions; long input summarized in parts and merged. Write Cleanly produces an editable readable text in the recording's language, sent to the provider only after confirmation.
-- **LLM access:** a bundled `lesslimitless` CLI (search, list, show, transcript, tasks, day, edit, task) with an agent skill in `skills/lesslimitless`. The library store takes a file lock and re-reads before each write, so the CLI and the app can run together.
-- **Release:** Developer ID signing, DMG, CI, app icon, version shown in Settings. The minimum OS is **macOS 26** (spec originally said 14).
+- **LLM access:** a bundled `lesslimitless` CLI (search, list, show, transcript, tasks, day, edit, task, export, export-done) with an agent skill in `skills/lesslimitless`. The library store takes a file lock and re-reads before each write, so the CLI and the app can run together.
+- **Menu bar:** the app keeps running without a window. The menu shows the pendant state and the last sync, and has Sync now, Open library and Start at login.
+- **Export:** copy or save a recording as Markdown or plain text. `lesslimitless export` writes settled pendant text as JSON.
+- **Build:** there are no releases and no updater. `scripts/build-macos.sh` builds, signs and installs the app on this Mac (see `CLAUDE.md`). The minimum OS is **macOS 26** (spec originally said 14).
 
 ### Not implemented
 
-- Menu-bar companion, first-run flow.
-- Export (Markdown, JSON, SRT, VTT, audio). Not found in the UI or code.
+- First-run flow.
+- Export as SRT, VTT or audio.
 - Library filters by date, source, transcription state, tag, or people. Only sort and hide-empty exist.
 - SQLite/FTS5. Persistence is still atomic JSON.
 - Persistent job queue, long-audio chunking with overlap.
 - App Sandbox entitlements, privacy report, external-processing audit history.
-- Retention policies, updater, license decision, accessibility pass.
+- Retention policies, updater, accessibility pass.
 
 ### Still requires validation
 
 - Hardware: BLE pairing and transfer, TCC permissions, long recordings, device changes.
-- Notarization with real credentials, and the hardware compatibility matrix.
+- The hardware compatibility matrix.
 
 ## 3. MVP scope
 
@@ -161,7 +165,7 @@ The menu-bar item should show recording/connection state and provide fast record
 - Security/Keychain for provider credentials.
 - Unified Logging with private/redacted fields.
 
-Use an Xcode project for shipping, signing, sandbox settings, tests, and resources. Internal modules may be Swift packages.
+The app is a Swift package without an Xcode project. `scripts/build-macos.sh` makes and signs the app bundle.
 
 ### 6.2 Module boundaries
 
@@ -313,7 +317,7 @@ The pendant's delete command means "everything up to and including this page ind
 
 ## 9. Persistence model
 
-Use atomic JSON ledgers under `~/Library/Application Support/LessLimitless/` for the current implementation, with media under stable relative paths. Store provider secrets only in Keychain. SQLite/FTS5 remains the planned migration for multi-process scale and advanced queries.
+Use atomic JSON ledgers under `~/Library/Application Support/Pendant/` for the current implementation, with media under stable relative paths. Store provider secrets only in Keychain. SQLite/FTS5 remains the planned migration for multi-process scale and advanced queries.
 
 ### 9.1 Main entities
 
@@ -388,7 +392,7 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 
 - App Sandbox enabled unless a documented capability makes it impossible.
 - Hardened runtime and library validation enabled for release builds.
-- Sign and notarize distributions.
+- Sign every build that is installed. The fork is not distributed, so it is not notarized.
 - Bluetooth, microphone, and screen-capture purpose strings must be specific.
 - No analytics, telemetry, crash upload, or remote logging by default.
 - No plaintext provider keys.
@@ -427,7 +431,7 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 
 ## 15. Delivery phases
 
-**Current focus (2026-12-05):** Phases 0–5 are built. Work now is closing gaps: export, library filters, menu-bar companion, first-run flow, sandbox and privacy report. Hardware validation and notarization follow.
+**Current focus (2026-12-20):** phases 0 to 4 are built. The fork adds reliable automatic sync, the menu bar and the export for another program on the same Mac.
 
 ### Phase 0 — Protocol fixture harness — **implemented; hardware validation pending**
 
@@ -455,10 +459,10 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 - Explicit OpenAI-compatible text provider, endpoint policy, redirect blocking, Keychain key storage, Settings UI, and persisted summary artifacts are implemented.
 - Claude/Codex CLI backends, action-item schema and Tasks UI are done. Remaining: live provider validation, provenance display, and consent/audit report.
 
-### Phase 5 — Release hardening — **tooling implemented; credentials/hardware pending**
+### Phase 5 — Release hardening — **not needed for a private fork**
 
-- macOS signing/notarization/DMG scripts and GitHub Actions CI/release definitions are implemented.
-- Remaining: real Developer ID/API-key secrets, notarization execution, macOS hardware matrix, accessibility pass, sandbox/privacy report, updater, and license decision.
+- The build script can sign, notarize and make a DMG. There is a CI definition for tests and no release definition.
+- Not done: notarization, macOS hardware matrix, accessibility pass, sandbox and privacy report.
 
 ## 16. MVP acceptance criteria
 
@@ -512,10 +516,10 @@ Reverse-engineered protocol compatibility and product distribution should receiv
 
 ## 19. Open decisions before implementation
 
-- Product name and bundle identifier.
+The name (Pendant) and the bundle identifier (`capital.sureka.pendant`) are decided. The fork is installed on one Mac and is not released.
+
 - Minimum hardware/firmware versions available for testing.
 - Whether app audio capture means selected-app only or also whole-system mode in MVP.
 - Default whisper.cpp model and distribution/download approach.
 - Audio archival format: original/raw + M4A, or original/raw + FLAC.
-- Whether initial release is direct-download/notarized only or Mac App Store targeted.
 - Whether remote LLM support ships in MVP or immediately after the offline core.

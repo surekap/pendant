@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎙️ Less Limitless
+# 🎙️ Pendant
 
 **A private, local-first Mac app for the Limitless Pendant. No account, no cloud.**
 
@@ -15,15 +15,17 @@
 
 </div>
 
-Less Limitless talks to the pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp, FluidAudio and Sparkle. It needs no Limitless account or API.
+Pendant is a private fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app. The screenshots above are from the original app.
+
+Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
 
 ## Features
 
-- 📡 **Pendant sync**: pairing, battery and download over Bluetooth. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
-- 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘4) is on by default and can be hidden in Settings.
+- 📡 **Pendant sync**: pairing, battery and download over Bluetooth. The app syncs by itself while the pendant is connected, and shows its state in the menu bar. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
+- 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘5) is on by default and can be hidden in Settings.
 - 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
-- 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get the name guessed, and you confirm it. The automatic summary waits until every speaker has a name.
-- 🕒 **Time of day and the Day timeline** (⌘5): every line shows the time it was said, and the day is one zoomable lane. Cut it into conversations (split, merge, or let your provider suggest), exactly and undoably. **Recap** sums up the day.
+- 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get a guessed name. The app uses the guess at once and marks it. Press **Confirm** if it is right. The automatic summary waits until every speaker has a name.
+- 🕒 **Time of day and the Day timeline** (⌘2): every line shows the time it was said, and the day is one zoomable lane. Cut it into conversations (split, merge, or let your provider suggest), exactly and undoably. **Recap** sums up the day.
 - 📝 **Summaries**: title, decisions, action items (owner and a link to the line), open questions. Tasks you add or edit survive summarizing again, and a right-click adds one to Reminders.
 - ✍️ **Write Cleanly and Translate**: Write Cleanly rewrites a transcript as readable text in its own language. **Translate to English** adds an English version. The transcript stays as it is. Small models do both badly, so they can use another provider than the summary (Settings).
 - 🗂️ **Library and search**: notes, tags, tabs per recording (Overview, Transcript, Clean text, Notes), hide or delete lines, and diacritic-insensitive full-text search.
@@ -88,44 +90,46 @@ sudo dnf install swift-lang opus-devel   # Debian/Ubuntu: libopus-dev + a Swift 
 
 ## Build
 
+Run these commands in the folder of this repository:
+
 ```sh
-git clone https://github.com/Shadester/lesslimitless.git
-cd lesslimitless
 swift package resolve
 swift test
 ./scripts/build-macos.sh --debug
-open "dist/Less Limitless.app"
+open dist/Pendant.app
 ```
 
-Signing, notarizing, releases and the project layout are in [CLAUDE.md](CLAUDE.md).
+Only one copy of the app can use a library folder at a time. Quit the installed app before you open the copy in `dist`.
+
+The install step is in [CLAUDE.md](CLAUDE.md), with the signing certificate and the project layout.
 
 ## First run
 
 1. Open the app and grant Bluetooth access.
 2. Press **Sync** next to the pendant. Pages are stored and grouped into recordings.
-3. Open **Day** (⌘5) or the Library. Cut the day into conversations, and hide or delete lines you do not want.
+3. Open **Day** (⌘2) or the Library. Cut the day into conversations, and hide or delete lines you do not want.
 4. Transcription starts by itself once a model is downloaded. Speakers and times are added.
-5. Name the speakers on the **Speakers** page (⌘3) or in the Transcript tab. Voices you named before are named for you, and you confirm them. The automatic summary waits until every speaker has a name, and you can also press **Summarize** yourself. Turn **Wait until speakers have names** off in Settings to summarize at once. **Write Cleanly** and **Translate** are on request.
+5. Name the speakers on the **Speakers** page (⌘3) or in the Transcript tab. Voices you named before get a guessed name, which the app uses at once. Press **Confirm** if it is right. The automatic summary waits until every speaker has a name, and you can also press **Summarize** yourself. Turn **Wait until speakers have names** off in Settings to summarize at once. **Write Cleanly** and **Translate** are on request.
 6. In **Settings**, choose a summary provider (and another one for Write Cleanly and Translate if you like), turn automatic summaries on or off, show or hide the Record page, and choose whether to free pendant storage after a sync.
 
 ## Sync history
 
 When the pendant has streamed its entire backlog to this Mac during the current connection, Sync can skip the download. The app checks the pendant’s reported first and last page and page count, then reads and hashes each local file again. If the reported range includes one extra page at the end, the app can free the verified pages first and download what remains. The last page stays on the pendant until a later sync. A gap, reconnect, missing file or ambiguous status triggers a normal download. The same optional cleanup setting applies either way.
 
-After a sync, the Pendant view shows transfer speed, local storage delay and repeated page indices. A repeated index can contain different data. Only a matching page identity and hash count as a duplicate. With cleanup enabled, the app checks how many pages the pendant reports in use after the write. This is a net change because recording can continue during cleanup.
+After a sync, the Pendant page shows only what went wrong. Transfer speed, local storage delay and repeated page indices are in the sync reports. A repeated index can contain different data. Only a matching page identity and hash count as a duplicate. With cleanup enabled, the app checks how many pages the pendant reports in use after the write. This is a net change because recording can continue during cleanup.
 
-The last 100 sync reports are stored locally in `~/Library/Application Support/LessLimitless/RawPageVault/sync-history.json`. They include page ranges, ten-second transfer windows and cleanup results, without audio or transcript text.
+The last 100 sync reports are stored locally in `~/Library/Application Support/Pendant/RawPageVault/sync-history.json`. They include page ranges, ten-second transfer windows and cleanup results, without audio or transcript text.
 
 ## Updates
 
-The app updates itself with [Sparkle](https://sparkle-project.org). It reads `appcast.xml` from the latest GitHub Release. The app asks once whether to check automatically, then checks about once a day. Use **Check for Updates…** in the app menu to check now. Version 0.1.0 cannot update itself, so install the next version by hand.
+The app does not update itself. To update, get the new source, then build and install again (see [Build](#build)).
 
 ## Use the library from an LLM
 
 The app bundle includes `lesslimitless`. Link it into your path:
 
 ```sh
-ln -s "/Applications/Less Limitless.app/Contents/MacOS/lesslimitless" ~/.local/bin/lesslimitless
+ln -s "/Applications/Pendant.app/Contents/MacOS/lesslimitless" ~/.local/bin/lesslimitless
 ```
 
 Let Claude Code use it:
@@ -134,7 +138,7 @@ Let Claude Code use it:
 ln -s "$PWD/skills/lesslimitless" ~/.claude/skills/lesslimitless
 ```
 
-Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. `--library DIR` uses another library folder. Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
+Commands: `search`, `list`, `show`, `transcript`, `tasks`, `day`, `edit`, `task`, `export`, `export-done`. JSON output includes `time`, `decisions`, `openQuestions` and `speakerNames`. `--library DIR` uses another library folder. Run `lesslimitless help` for details. The app and the CLI can run together; the app refreshes when the CLI changes something.
 
 ## Pendant hardware
 
@@ -147,7 +151,7 @@ Light colors, reset and pairing: [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWAR
 - Very quiet background music can still produce junk lines. Hide or delete them.
 - Merging across recordings from the Day view is not built yet.
 - Apple Intelligence is a small model: its summaries are rougher than Claude's, and Write Cleanly (and so probably Translate) does not work well with it.
-- Voice prints are a guess: names they fill in are marked, and you confirm them. They need a speaker named once first.
+- Voice prints are a guess. The app uses a guessed name at once, also in summaries and in the export, and marks it. A guess teaches nothing until you confirm it. Voice prints need a speaker named once first.
 
 ## Contributing
 
@@ -155,4 +159,4 @@ Keep features local-first and non-destructive. Do not add Limitless endpoint cal
 
 ## License
 
-[MIT](LICENSE). Bundled libraries (libopus, whisper.cpp, FluidAudio, Sparkle) keep their own licenses. The pendant protocol notes in [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) say where they came from; review them before commercial use.
+[MIT](LICENSE), copyright Erik Lindberg, the author of the original Less Limitless app. Bundled libraries (libopus, whisper.cpp, FluidAudio) keep their own licenses. The pendant protocol notes in [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) say where they came from; review them before commercial use.

@@ -124,10 +124,10 @@ final class LibraryExportTests: XCTestCase {
             line(1, 2, "a", speaker: "Speaker 1"), line(3, 4, "b", speaker: "Speaker 2"),
             line(5, 6, "c", speaker: "Speaker 3"), line(7, 8, "d", speaker: nil), line(9, 10, "e", speaker: "Speaker 4")
         ])
-        r.speakerNames = ["Speaker 2": "  Anna ", "Speaker 3": "   ", "Speaker 4": "Robin"]
+        r.speakerNames = ["Speaker 2": "  Anna ", "Speaker 3": "   ", "Speaker 4": "Nora"]
         r.guessedSpeakerLabels = ["Speaker 4"] // a guessed name still counts
-        let lines = make([r], owner: OwnerProfile(name: "Robin")).recordings[0].lines
-        XCTAssertEqual(lines.map(\.speaker), [nil, "Anna", nil, nil, "Robin"])
+        let lines = make([r], owner: OwnerProfile(name: "Nora")).recordings[0].lines
+        XCTAssertEqual(lines.map(\.speaker), [nil, "Anna", nil, nil, "Nora"])
         XCTAssertEqual(lines.map(\.isOwner), [false, false, false, false, true])
     }
 
@@ -146,7 +146,7 @@ final class LibraryExportTests: XCTestCase {
 
     func testNobodyIsTheOwnerWhenNoOneIsMarked() {
         var r = recording(segments: [line(1, 2, "a", speaker: "Speaker 1")])
-        r.speakerNames = ["Speaker 1": "Robin"]
+        r.speakerNames = ["Speaker 1": "Nora"]
         XCTAssertEqual(make([r]).recordings[0].lines.map(\.isOwner), [false])
     }
 
@@ -303,7 +303,7 @@ final class LibraryExportTests: XCTestCase {
         let ready = recording()
         try await store.create(ready)
         try await store.create(recording(state: .captured))
-        try OwnerProfile(name: "Robin").save(root: root)
+        try OwnerProfile(name: "Nora").save(root: root)
         let gone = UUID()
         try MergedRecordings(root: root).add(gone, into: ready.id)
         let before = try listing(root)

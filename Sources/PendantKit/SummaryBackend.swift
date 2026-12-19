@@ -108,7 +108,7 @@ public struct CLISummaryBackend: SummaryBackend {
         case .claude:
             let output = try await run(
                 arguments: [
-                    "-p", "--restricted", "--strict-mcp-config", "--allowed-tools", "",
+                    "-p", "--no-session-persistence", "--restricted", "--strict-mcp-config", "--allowed-tools", "",
                     "--output-format", "json", "--system-prompt", system,
                     "Summarize the transcript provided on stdin."
                 ],

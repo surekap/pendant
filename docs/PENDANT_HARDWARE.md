@@ -25,12 +25,12 @@ A reset erases every recording that is still on the Pendant. Sync first. Use it 
 ## Pairing
 
 - A pendant keeps one pairing only, so the old one must be forgotten first.
-- If it does not appear, remove the Pendant in System Settings > Bluetooth, then scan again.
+- If it does not appear, remove the Pendant in System Settings > Bluetooth, then press Scan Again.
 - Unplug it from the charger first, because the orange charging light makes the reset colors confusing.
 
 ## On the Mac after a reset
 
-This is from using the app, not from Limitless. A reset pendant forgets every device it was paired with,
+This is from using the app, not from Limitless. A pendant that was reset or unpaired forgets the devices it was paired with,
 but macOS keeps its own copy of the pairing. Connecting then fails with "Peer removed pairing information"
 even though the light is blue. Remove the pendant under System Settings > Bluetooth (the (i) button, then
 Forget This Device), press Scan Again in the app, and connect. An app cannot remove a pairing itself. The

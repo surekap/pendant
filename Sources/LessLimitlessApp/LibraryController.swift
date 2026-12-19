@@ -1601,9 +1601,12 @@ extension LibraryController {
         do {
             let failed = try await MergedRecordings(root: rootURL).finishMerge(chosen.dropFirst().map(\.id), into: first.id, store: store)
             if !failed.isEmpty {
-                errorMessage = "Could not remove \(failed.count) merged recording(s). Their text is in the merged recording, so you can delete them by hand."
+                errorMessage = "The recordings were joined, but \(failed.count) old recording(s) could not be removed. You can delete them by hand. The merged recording keeps the audio and the text."
             }
-        } catch { errorMessage = "The recordings were joined, but the merge could not be noted, so the old recordings were kept. Their text is now in the library twice. Delete the old recordings by hand, and remove them in SecondBrain too if they are there." }
+        } catch {
+            lastImport = nil // the next sync imports again, and notes the old recordings as merged
+            errorMessage = "The recordings were joined, but the merge could not be noted, so the old recordings were kept. Their text is now in the library twice. Sync once, then delete the old recordings by hand. The merged recording keeps the audio and the text. If you delete them before that sync, remove their text in SecondBrain too."
+        }
         await reload()
         await finishCutting(ids: [first.id], job: job, summaryBackend: summaryBackend)
         return true
