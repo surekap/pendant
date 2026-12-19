@@ -102,7 +102,11 @@ public final class PendantClient: NSObject, ObservableObject {
     private var outboundQueue: [Data] = []
     private var writeInFlight = false
     private var messageIndex: UInt32 = 0
-    private var pageIngestor: PendantPageIngestor?
+    private var pageIngestor: PendantPageIngestor? { vaultOpener.vault }
+    private let vaultOpener = VaultOpener {
+        try PendantPageIngestor(rootURL: AppIdentity.libraryRoot().appendingPathComponent("RawPageVault", isDirectory: true))
+    }
+    static let vaultOpenProblem = "The stored pages on this Mac could not be opened, so nothing is copied from the Pendant. The next sync tries again."
     private var idleDetectionTask: Task<Void, Never>?
     private static let idleThreshold: TimeInterval = 3
     private var enabled = false
@@ -134,7 +138,7 @@ public final class PendantClient: NSObject, ObservableObject {
         }
         _ = reconnectPolicy.handle(.userStarted)
         enabled = true
-        initializePageVaultIfNeeded()
+        Task { await openVault() }
         state = .disconnected
         lastEvent = "Starting Bluetooth"
         central = CBCentralManager(delegate: self, queue: bluetoothQueue)
@@ -236,6 +240,7 @@ public final class PendantClient: NSObject, ObservableObject {
         guard let central, let peripheral = discovered[identifier]
                 ?? central.retrievePeripherals(withIdentifiers: [identifier]).first else { return }
         cancelRetry()
+        Task { await openVault() } // again, if it failed before
         bootstrapEncryptionRetryCount = 0
         pageStoreFailureCount = 0
         // `pageVaultError` stays: a new attempt does not fix a full disk. A saved page or a good sync clears it.
@@ -312,23 +317,21 @@ public final class PendantClient: NSObject, ObservableObject {
         didForget.send()
     }
 
-    private func initializePageVaultIfNeeded() {
-        guard pageIngestor == nil else { return }
-        do {
-            let root = AppIdentity.libraryRoot()
-                .appendingPathComponent("RawPageVault", isDirectory: true)
-            let ingestor = try PendantPageIngestor(rootURL: root)
-            pageIngestor = ingestor
-            history = PendantSyncHistory(root: root)
-            Task { [weak self] in
-                let count = await ingestor.recordCount()
-                guard let self, self.pageIngestor === ingestor else { return }
-                self.objectWillChange.send()
-                self.storedPageCount = count
-            }
-        } catch {
-            pageVaultError = "Could not initialize local page vault"
+    /// Opens the local vault if it is not open. Called at launch, at every connection and before every sync, so a start
+    /// that failed is tried again.
+    @discardableResult
+    private func openVault() async -> PendantPageIngestor? {
+        if let pageIngestor { return pageIngestor }
+        guard let ingestor = await vaultOpener.open() else {
+            pageVaultError = Self.vaultOpenProblem
+            return nil
         }
+        if pageVaultError == Self.vaultOpenProblem { pageVaultError = nil }
+        if history == nil {
+            history = PendantSyncHistory(root: AppIdentity.libraryRoot().appendingPathComponent("RawPageVault", isDirectory: true))
+            await refreshStoredPageCount()
+        }
+        return ingestor
     }
 
     public func requestDeviceInfo() { send(.getDeviceInfo) }
@@ -352,6 +355,8 @@ public final class PendantClient: NSObject, ObservableObject {
               !syncing else { return ("Pendant unavailable or already syncing.", nil) }
         syncing = true
         defer { syncing = false }
+        guard await openVault() != nil else { return (Self.vaultOpenProblem, nil) }
+        guard state == .ready, dataCharacteristic === source else { return ("Sync interrupted.", nil) }
         let started = Date()
         let startTime = ProcessInfo.processInfo.systemUptime
         lastCleanup = nil
@@ -408,7 +413,7 @@ public final class PendantClient: NSObject, ObservableObject {
             while state == .ready, dataCharacteristic === source, !Task.isCancelled {
                 if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: ProcessInfo.processInfo.systemUptime - syncStarted, isIdle: isSyncIdle, unhandled: unhandledMessages.withLock { $0 }) {
                     report?.finish = String(describing: done)
-                    if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
+                    if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest stays on the Pendant" }
                     break
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -985,7 +990,7 @@ extension PendantClient: CBPeripheralDelegate {
                 }
             }
             do {
-                if let ingestor = self.pageIngestor,
+                if let ingestor = await self.vaultOpener.current(),
                    let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
                     guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                     // A page was saved, so the vault works. Pages that arrive between syncs count too.

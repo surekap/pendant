@@ -7,7 +7,7 @@ import Foundation
 ///   say which pages those are, as many pages arrived as it said it held;
 /// - idle: no page arrived for the idle time;
 /// - idle: the end of the range has passed, and no missing page arrived for `missingPageWait`;
-/// - timed out: a hard limit, so a sync can never hang.
+/// - timed out: a hard limit that grows with the backlog, so a sync can never hang.
 /// Neither kind of idle ends a read while received pages are still being handled, for example during a slow write.
 struct PendantSyncGate {
     enum Finish: Equatable { case caughtUp, idle, timedOut }
@@ -22,10 +22,17 @@ struct PendantSyncGate {
     private(set) var coverage = PageCoverage()
     /// When the wait for missing pages began, and how many were missing then.
     private var wait: (since: TimeInterval, missing: Int)?
-    let maximumDuration: TimeInterval
+    private let shortestLimit: TimeInterval
+    /// A read slower than this is ended by the hard limit. A normal read brings more than 15 pages per second.
+    static let slowestPagesPerSecond = 10.0
+    /// The hard limit: 15 minutes, or longer for a long backlog. Every read starts at the oldest page on the pendant,
+    /// so while nothing is freed a fixed limit would end every read at the same page and never reach the newest ones.
+    var maximumDuration: TimeInterval {
+        max(shortestLimit, Double(coverage.range?.count ?? targetPages ?? 0) / Self.slowestPagesPerSecond)
+    }
 
     init(maximumDuration: TimeInterval = 15 * 60) {
-        self.maximumDuration = maximumDuration
+        shortestLimit = maximumDuration
     }
 
     /// The first status decides which pages the read is about (`PendantDeviceStatus.heldPages`), also when it names

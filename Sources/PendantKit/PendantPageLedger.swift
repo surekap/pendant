@@ -87,6 +87,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     private let lock = NSLock()
     private var recordsByIdentity: [PendantPageIdentity: PendantPageRecord]
     private var journalLines = 0
+    private var changes = 0
 
     public convenience init(rootURL: URL) throws {
         try self.init(rootURL: rootURL, journalCompactionThreshold: 5_000)
@@ -167,6 +168,13 @@ public final class PendantPageLedger: @unchecked Sendable {
         return recordsByIdentity.count
     }
 
+    /// Grows when a page is stored, or turns out to be unreadable, while this ledger is open. A removed page does not
+    /// count: only pages that the import already leaves out are ever removed.
+    public var changeCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return changes
+    }
+
     /// Makes every page stored so far durable. The pendant must not be told to free pages before this has returned.
     public func flush() throws {
         lock.lock(); defer { lock.unlock() }
@@ -217,6 +225,7 @@ public final class PendantPageLedger: @unchecked Sendable {
             recordsByIdentity.removeValue(forKey: identity)
             throw error
         }
+        changes += 1
         return .stored(record)
     }
 
@@ -255,8 +264,12 @@ public final class PendantPageLedger: @unchecked Sendable {
     public func markFailed(_ identity: PendantPageIdentity, reason: String) throws {
         lock.lock(); defer { lock.unlock() }
         guard var record = recordsByIdentity[identity] else { throw PendantPageLedgerError.missingPage(identity) }
+        let failed = SyncVerification.failed(reason: reason)
+        // The pendant sends an unreadable page again at every sync. It is noted once.
+        guard record.state != .failed || record.verification != failed else { return }
         record.state = .failed
-        record.verification = .failed(reason: reason)
+        record.verification = failed
+        changes += 1
         try replaceAndPersist(record)
     }
 

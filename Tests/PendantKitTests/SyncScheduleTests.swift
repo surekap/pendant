@@ -51,7 +51,7 @@ final class SyncScheduleTests: XCTestCase {
     func testTimedOutWithFreeingOffIsAProblem() {
         let o = outcome(.timedOut, received: 9_000, target: 20_000, freed: 0, freeing: false)
         XCTAssertFalse(o.succeeded)
-        XCTAssertEqual(o.problem, "The backlog is too long to copy while freeing storage is off.")
+        XCTAssertEqual(o.problem, "The Pendant sent its pages too slowly, so the end was not reached. They stay on the Pendant. The next sync reads them again.")
         XCTAssertEqual(o.nextDelay, 600)
     }
 
@@ -119,7 +119,7 @@ final class SyncScheduleTests: XCTestCase {
     }
 
     func testMissingPagesAreNotReportedWhenTheReadDidNotReachTheEnd() {
-        XCTAssertEqual(outcome(.timedOut, missing: 900).problem, "The backlog is too long to copy while freeing storage is off.")
+        XCTAssertEqual(outcome(.timedOut, missing: 900).problem, "The Pendant sent its pages too slowly, so the end was not reached. They stay on the Pendant. The next sync reads them again.")
         XCTAssertNil(outcome(.interrupted, missing: 900).problem)
         XCTAssertEqual(outcome(.timedOut, encrypted: 1, missing: 900).problem, "1 page is encrypted and stays on the Pendant.")
     }

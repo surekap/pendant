@@ -32,10 +32,23 @@ final class PendantSyncGateTests: XCTestCase {
     }
 
     func testAHardLimitStopsASyncThatNeverGoesQuiet() {
-        var gate = PendantSyncGate(maximumDuration: 60)
-        gate.noteStatus(usedPages: 10_000)
-        XCTAssertNil(gate.finish(pagesReceived: 50, elapsed: 59, isIdle: false, unhandled: 0))
-        XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 60, isIdle: false, unhandled: 0), .timedOut)
+        var gate = PendantSyncGate()
+        gate.noteStatus(usedPages: 100)
+        XCTAssertNil(gate.finish(pagesReceived: 50, elapsed: 899, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 900, isIdle: false, unhandled: 0), .timedOut)
+    }
+
+    func testTheHardLimitGrowsWithTheBacklog() {
+        // Every read starts at the oldest page, so a fixed limit would never get past the same page.
+        var gate = PendantSyncGate()
+        gate.noteStatus(usedPages: 95_232, range: 1_000...96_231)
+        XCTAssertEqual(gate.maximumDuration, 9_523.2, accuracy: 0.01)
+        XCTAssertNil(gate.finish(pagesReceived: 50_000, elapsed: 9_523, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 50_000, elapsed: 9_524, isIdle: false, unhandled: 0), .timedOut)
+        XCTAssertEqual(gate.finish(pagesReceived: 0, elapsed: 5, isIdle: true, unhandled: 0), .idle, "a read in which nothing arrives still ends")
+        var count = PendantSyncGate() // the Pendant did not say which pages it holds
+        count.noteStatus(usedPages: 20_000)
+        XCTAssertEqual(count.maximumDuration, 2_000)
     }
 
     // MARK: With a known range

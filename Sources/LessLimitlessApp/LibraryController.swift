@@ -39,6 +39,9 @@ final class LibraryController: ObservableObject {
     /// True while an import or a delete works out which pages belong to which recording. One at a time: each must see the
     /// result of the other.
     private var isChangingPages = false
+    /// What the last good import was made from. Nil after launch and after a failed import, so the next sync imports.
+    private var lastImport: (inputs: ImportInputs, at: Date)?
+    private var hasCheckedOldFiles = false
     /// A message about a damaged file or a delete, shown as an alert until the user closes it.
     @Published var notice: String?
     /// The gap that splits the pendant's pages into recordings, as last used. It decides the names of the audio files,
@@ -378,6 +381,20 @@ final class LibraryController: ObservableObject {
         self.encounterGapMilliseconds = encounterGapMilliseconds
         errorMessage = nil // an old failure must not be reported as this sync's result
         var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
+        let vaultChanges: Int
+        do {
+            let current = pages
+            vaultChanges = try await Task.detached(priority: .utility) { try current.vaultChangeCount() }.value
+        } catch {
+            fail("The stored Pendant pages could not be opened, so nothing was imported. The next sync tries again.")
+            return PendantImportResult(count: 0, error: importError)
+        }
+        if let lastImport, Date().timeIntervalSince(lastImport.at) < ImportInputs.validSeconds,
+           lastImport.inputs == ImportInputs(pages, vaultChanges: vaultChanges) {
+            return PendantImportResult(count: 0, error: nil)
+        }
+        lastImport = nil
+        pages.checksOldFiles = !hasCheckedOldFiles
         let report: PendantLibrarySyncReport
         do {
             // Audio deleted by an older version: its pages were not noted then, and would come back now.
@@ -494,6 +511,10 @@ final class LibraryController: ObservableObject {
             } catch {
                 fail("Could not register a pendant recording in the library")
             }
+        }
+        hasCheckedOldFiles = true
+        if importError == nil {
+            lastImport = (ImportInputs(await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds), vaultChanges: vaultChanges), Date())
         }
         if importedCount > 0 { await reload() }
         await prunePendantAudio()

@@ -153,14 +153,17 @@ public struct PendantVaultSessionPipeline {
     private let assembler: PendantSessionAssembler
     private let deleted: DeletedEncounterRegistry?
     private let library: [LibraryRecording]
+    private let checksOldFiles: Bool
 
     /// `assembler` carries the encounter gap: the silence after which the next page
     /// starts a new recording. `deleted` has the pages the user deleted; they are left out of every encounter, unless
-    /// a recording in `library` (all recordings there are) holds them.
+    /// a recording in `library` (all recordings there are) holds them. With `checksOldFiles` false, the raw files of
+    /// pages that are known already are not looked at again.
     public init(
         ledger: PendantPageLedger, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler(),
-        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = []
+        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = [], checksOldFiles: Bool = true
     ) {
+        self.checksOldFiles = checksOldFiles
         self.ledger = ledger
         self.parser = parser
         self.assembler = assembler
@@ -174,10 +177,10 @@ public struct PendantVaultSessionPipeline {
 
     public init(
         vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler(),
-        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = []
+        deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = [], checksOldFiles: Bool = true
     ) throws {
         self.init(ledger: try PendantPageLedger.shared(rootURL: vaultRootURL), parser: try FlashPageParser(),
-                  assembler: assembler, deleted: deleted, library: library)
+                  assembler: assembler, deleted: deleted, library: library, checksOldFiles: checksOldFiles)
     }
 
     /// Builds archives below the caller-owned root. Failed ledger records are reported and excluded;
@@ -370,7 +373,7 @@ public struct PendantVaultSessionPipeline {
                 candidates.append(record)
             }
         }
-        let facts = PendantPageIndex.facts(for: candidates, ledger: ledger, parser: parser)
+        let facts = PendantPageIndex.facts(for: candidates, ledger: ledger, parser: parser, checkingFiles: checksOldFiles)
         // A page that says it was recorded more than five minutes after the Mac received it has a clock that was set
         // ahead. Its time is left out, so it stays with the pages of its own burst and does not give the recording a
         // time of day; the page itself is kept.

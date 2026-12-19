@@ -40,12 +40,18 @@ enum PendantPageIndex {
 
     /// Facts for the given records. Pages the index does not know, or whose file changed, are read once (in parallel),
     /// hash-checked against the ledger and parsed. A page whose file is gone is left out of the result.
-    static func facts(for records: [PendantPageRecord], ledger: PendantPageLedger, parser: FlashPageParser) -> [PendantPageIdentity: PendantPageFacts] {
+    /// With `checkingFiles` false, the files of pages the index knows are not looked at.
+    static func facts(for records: [PendantPageRecord], ledger: PendantPageLedger, parser: FlashPageParser, checkingFiles: Bool = true) -> [PendantPageIdentity: PendantPageFacts] {
         var document = load(ledger)
         var stats: [PendantPageIdentity: (size: Int, modified: Int)] = [:]
         var keys: [PendantPageIdentity: String] = [:]
         for record in records {
             let identity = record.identity
+            if !checkingFiles, let key = Optional(identity.stableKey), let entry = document.entries[key], entry.hash == record.rawPageHash {
+                stats[identity] = (entry.size, entry.modifiedMilliseconds)
+                keys[identity] = key
+                continue
+            }
             guard let url = try? ledger.rawPageURL(for: identity),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   let size = (attributes[.size] as? NSNumber)?.intValue, let modified = attributes[.modificationDate] as? Date else { continue }

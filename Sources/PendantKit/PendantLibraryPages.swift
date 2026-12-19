@@ -11,6 +11,8 @@ public struct PendantLibraryPages: Sendable {
     public var deleted: DeletedEncounterRegistry
     /// All recordings in the library.
     public var library: [LibraryRecording]
+    /// The raw files of known pages are checked for changes at the first import after launch, not at every one.
+    public var checksOldFiles = true
 
     public init(vaultRootURL: URL, encounterGapMilliseconds: UInt64, boundaries: ConversationBoundaries,
                 deleted: DeletedEncounterRegistry, library: [LibraryRecording]) {
@@ -21,12 +23,15 @@ public struct PendantLibraryPages: Sendable {
         self.library = library
     }
 
+    /// See `PendantPageLedger.changeCount`. Opens the vault.
+    public func vaultChangeCount() throws -> Int { try PendantPageLedger.shared(rootURL: vaultRootURL).changeCount }
+
     /// Opens the vault. `joining` looks at how things would be after joining at these pages.
     public func pipeline(joining keys: [String] = []) throws -> PendantVaultSessionPipeline {
         try PendantVaultSessionPipeline(
             vaultRootURL: vaultRootURL,
             assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterJoining: keys),
-            deleted: deleted, library: library)
+            deleted: deleted, library: library, checksOldFiles: checksOldFiles)
     }
 }
 

@@ -10,7 +10,7 @@ public struct SyncOutcome: Equatable, Sendable {
         case idle
         /// Every page was already stored and checked on this Mac, so none were read again.
         case verifiedLive
-        /// The time limit ended the read before the backlog was done.
+        /// The time limit (`PendantSyncGate.maximumDuration`) ended the read before the backlog was done.
         case timedOut
         /// The link was lost, the task was cancelled, or the pendant never answered.
         case interrupted
@@ -135,7 +135,7 @@ public struct SyncOutcome: Equatable, Sendable {
         case .idle where received == 0 && target != nil:
             return "The Pendant did not send its recordings."
         case .timedOut where !freeingEnabled:
-            return "The backlog is too long to copy while freeing storage is off."
+            return "The Pendant sent its pages too slowly, so the end was not reached. They stay on the Pendant. The next sync reads them again."
         case .timedOut where freedPages == 0:
             return "The backlog cannot finish, because no Pendant storage was freed."
         default:
@@ -143,8 +143,9 @@ public struct SyncOutcome: Equatable, Sendable {
         }
     }
 
-    /// Seconds until the next automatic sync. Zero only when this sync ran out of time but freed room,
-    /// so the next one makes progress.
+    /// Seconds until the next automatic sync. Zero only when this sync ran out of time but freed room: the next one
+    /// then starts at a later page. Without freed room it starts at the same page again, so it waits as usual; the time
+    /// limit is long enough for the whole backlog at a normal speed.
     public var nextDelay: TimeInterval {
         finish == .timedOut && freeingEnabled && freedPages > 0 ? 0 : SyncSchedule.regularDelay
     }

@@ -17,7 +17,7 @@ public struct DeletedPage: Hashable, Sendable {
 ///
 /// The old file is a plain list with one page key for each deleted encounter. Such a key counts as one single page.
 /// A file that cannot be read is never overwritten: it is kept under another name (`damagedFile`), and the list starts empty.
-public struct DeletedEncounterRegistry: Sendable {
+public struct DeletedEncounterRegistry: Equatable, Sendable {
     private struct Stored: Codable {
         /// The pages of one burst, each as [sequence, page index, time in milliseconds or -1].
         struct Burst: Codable {
@@ -59,6 +59,8 @@ public struct DeletedEncounterRegistry: Sendable {
         oldKeys = old
         times = known
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.times == rhs.times && lhs.oldKeys == rhs.oldKeys }
 
     public var isEmpty: Bool { times.isEmpty && oldKeys.isEmpty }
     public var pages: [DeletedPage] { times.map { DeletedPage(identity: $0.key, time: $0.value) } }
