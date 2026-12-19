@@ -42,9 +42,13 @@ public struct SyncOutcome: Equatable, Sendable {
     /// How many pages the pendant reported fewer in use after the cleanup.
     public var freedPages: Int
     public var freeingEnabled: Bool
+    /// A page at or after the end of what the pendant held arrived. Nil when the pendant did not say which pages it held.
+    public var reachedEnd: Bool?
+    /// Nothing could be freed, and the oldest page on the pendant is missing here.
+    public var oldestPageMissing: Bool
 
-    public init(finish: Finish, received: Int, target: Int?, failures: Int, missing: Int = 0, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool) {
+    public init(finish: Finish, received: Int, target: Int?, failures: Int, missing: Int, encrypted: Int,
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool) {
         self.finish = finish
         self.received = received
         self.target = target
@@ -53,6 +57,8 @@ public struct SyncOutcome: Equatable, Sendable {
         self.encrypted = encrypted
         self.freedPages = freedPages
         self.freeingEnabled = freeingEnabled
+        self.reachedEnd = reachedEnd
+        self.oldestPageMissing = oldestPageMissing
     }
 
     /// Everything the client knows when a read ends. `SyncOutcome.init(_:)` is the only place that turns it into an outcome.
@@ -77,7 +83,9 @@ public struct SyncOutcome: Equatable, Sendable {
             missing: finish == .verifiedLive ? 0 : end.missing,
             encrypted: end.encrypted,
             freedPages: end.freedPages,
-            freeingEnabled: end.freeingEnabled
+            freeingEnabled: end.freeingEnabled,
+            reachedEnd: end.reachedEnd,
+            oldestPageMissing: end.oldestPageMissing
         )
     }
 
@@ -86,10 +94,24 @@ public struct SyncOutcome: Equatable, Sendable {
         guard failures == 0, missing == 0, encrypted == 0 else { return false }
         switch finish {
         case .caughtUp, .verifiedLive: return true
-        case .idle: return target.map { received >= $0 } ?? true
+        case .idle: return countReached
         case .timedOut, .interrupted: return false
         }
     }
+
+    /// The read got to the end of what the pendant held, and every page that arrived was saved. Pages can still be
+    /// missing or encrypted: a page that is lost for good must not look like a sync that never ran.
+    public var completedRead: Bool {
+        guard failures == 0 else { return false }
+        switch finish {
+        case .caughtUp, .verifiedLive: return true
+        case .idle: return reachedEnd ?? countReached
+        case .timedOut, .interrupted: return false
+        }
+    }
+
+    /// With no target, the pendant held nothing.
+    private var countReached: Bool { target.map { received >= $0 } ?? true }
 
     /// One line for the person, or nil when nothing needs saying. Failures first, then missing, then
     /// encrypted, then backlog.
@@ -99,9 +121,10 @@ public struct SyncOutcome: Equatable, Sendable {
         }
         // A read that was cut short has not asked for the rest yet, so its missing pages say nothing.
         if missing > 0, finish != .timedOut, finish != .interrupted {
-            return missing == 1
+            let text = missing == 1
                 ? "1 page did not arrive. It stays on the Pendant."
                 : "\(missing) pages did not arrive. They stay on the Pendant."
+            return freeingEnabled && oldestPageMissing ? text + " Storage cannot be freed." : text
         }
         if encrypted > 0 {
             return encrypted == 1
@@ -149,10 +172,14 @@ public struct SyncReadEnd: Equatable, Sendable {
     public var encrypted: Int
     public var freedPages: Int
     public var freeingEnabled: Bool
+    /// `PageCoverage.hasReachedEnd`, or nil when no range is known or no batch was read.
+    public var reachedEnd: Bool?
+    /// `PendantStorageCheck.oldestPageMissing` of this sync's cleanup.
+    public var oldestPageMissing: Bool
 
     public init(reportFinish: String, batchNeeded: Bool, batchRan: Bool, batchTarget: Int?, planTarget: Int?,
                 pagesReceived: Int, statusArrived: Bool, failures: Int, missing: Int, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool) {
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool) {
         self.reportFinish = reportFinish
         self.batchNeeded = batchNeeded
         self.batchRan = batchRan
@@ -165,6 +192,8 @@ public struct SyncReadEnd: Equatable, Sendable {
         self.encrypted = encrypted
         self.freedPages = freedPages
         self.freeingEnabled = freeingEnabled
+        self.reachedEnd = reachedEnd
+        self.oldestPageMissing = oldestPageMissing
     }
 }
 
@@ -195,6 +224,13 @@ public enum SyncAttempt: Equatable, Sendable {
     /// Both the read and the import into the library went well.
     public var isSuccess: Bool {
         if case .completed(let outcome, _, let importFailed, _) = self { return outcome.succeeded && !importFailed }
+        return false
+    }
+
+    /// The read got to the end and the import worked. This is what "last sync" means; `isSuccess` also needs every
+    /// page to be here and readable.
+    public var completedReadAndImport: Bool {
+        if case .completed(let outcome, _, let importFailed, _) = self { return outcome.completedRead && !importFailed }
         return false
     }
 

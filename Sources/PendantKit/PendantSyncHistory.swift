@@ -9,6 +9,11 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
     var usedAfter: Int?
     var skippedReason: String?
     var writeCompleted = false
+    /// The first page that is not on this Mac, when that lowered the limit or left nothing to free. Nil in older reports.
+    var firstMissingPage: Int?
+
+    /// Nothing was freed, and the oldest page on the pendant is missing here.
+    var oldestPageMissing: Bool { requestedThrough == nil && firstMissingPage != nil }
 
     mutating func observe(_ sample: (time: Double, total: Int, used: Int), after request: Double, capacity: Int?) {
         guard writeCompleted, sample.time > request, sample.total == capacity else { return }
@@ -21,6 +26,11 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
     }
 
     var message: String {
+        guard let firstMissingPage, !cleanupText.isEmpty else { return cleanupText }
+        return cleanupText + " Page \(firstMissingPage) is not on this Mac, so it and every later page stay on the Pendant."
+    }
+
+    private var cleanupText: String {
         if let skippedReason { return "Cleanup skipped: \(skippedReason)." }
         guard requestedThrough != nil else { return "" }
         if let reduction {

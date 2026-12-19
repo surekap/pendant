@@ -52,6 +52,12 @@ struct PageCoverage {
         return IndexSet(integersIn: range).subtracting(held)
     }
 
+    /// The oldest page of the known range, when it is not held.
+    var missingOldestPage: Int? {
+        guard let range, !held.contains(range.lowerBound) else { return nil }
+        return range.lowerBound
+    }
+
     /// A page at or after the end of the known range has arrived.
     var hasReachedEnd: Bool {
         guard let range, let highestArrived else { return false }

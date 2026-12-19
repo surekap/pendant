@@ -108,6 +108,16 @@ final class PageCoverageTests: XCTestCase {
         XCTAssertNil(status(5, 10, used: 5).storedRange, "the strict range is not loosened")
     }
 
+    func testAStatusWhoseOldestPageIsTooLowFreesNothing() {
+        // The Pendant really holds 5 to 9. These numbers do not fit together, so no range is known.
+        XCTAssertNil(status(1, 9, used: 5).heldPages)
+        // These fit by accident. The page that does not exist is missing, so the run never starts.
+        XCTAssertEqual(status(4, 9, used: 5).heldPages, 4...8)
+        let pages = coverage([5, 6, 7, 8, 9], range: 4...8)
+        XCTAssertEqual(Array(pages.missing), [4])
+        XCTAssertNil(pages.safeLimit(9))
+    }
+
     // MARK: Many random reads
 
     /// SplitMix64, so that every run tests the same sequences.
@@ -145,6 +155,8 @@ final class PageCoverageTests: XCTestCase {
             var held = Set<Int>(), keep = Set<Int>()
             let statusAt = Int.random(in: 0...arrivals.count, using: &random)
             var decodeFailed = false
+            // The highest stored page before the first one that must stay, for arrivals in order.
+            var ordered = true, newestSoFar = -1, allowed: Int?
             for step in 0...arrivals.count {
                 if step == statusAt {
                     let newest = range.upperBound + Int.random(in: 0...1, using: &random)
@@ -153,6 +165,8 @@ final class PageCoverageTests: XCTestCase {
                 }
                 guard step < arrivals.count else { break }
                 let index = arrivals[step]
+                if index <= newestSoFar { ordered = false }
+                newestSoFar = max(newestSoFar, index)
                 if happens(), happens() { tracker.recordFailure(index: nil); decodeFailed = true }
                 if happens() {
                     gate.notePage(.failed, index: index, at: 0)
@@ -170,14 +184,27 @@ final class PageCoverageTests: XCTestCase {
                     gate.notePage(.stored, index: index, at: 0)
                     tracker.recordStored(index: UInt64(index))
                     held.insert(index)
+                    if keep.isEmpty { allowed = index }
                 }
             }
 
-            switch tracker.freeing(within: gate.coverage) {
-            case .skip(let reason):
+            // The other direction: the limit is as high as the rules allow. For pages in order the expectation does
+            // not use the tracker at all.
+            let top = ordered ? (decodeFailed ? nil : allowed) : tracker.ackIndex.map { Int($0) }
+            let expected = top.flatMap { top in top < oldest ? nil : (oldest...top).prefix(while: held.contains).last }
+            let decision = tracker.freeing(within: gate.coverage)
+            if case .free(let through, _, let firstMissing) = decision {
+                XCTAssertEqual(Int(through), expected, "round \(round)")
+                XCTAssertEqual(firstMissing, expected == top ? nil : expected.map { $0 + 1 }, "round \(round)")
+            } else {
+                XCTAssertNil(expected, "round \(round): frees less than the rules allow")
+            }
+
+            switch decision {
+            case .skip(let reason, _):
                 skipped += 1
                 XCTAssertFalse(reason.isEmpty)
-            case .free(let through, let pages):
+            case .free(let through, let pages, _):
                 freed += 1
                 let limit = Int(through)
                 XCTAssertFalse(decodeFailed, "round \(round)")

@@ -4,10 +4,11 @@ import XCTest
 final class SyncScheduleTests: XCTestCase {
     private func outcome(
         _ finish: SyncOutcome.Finish, received: Int = 0, target: Int? = nil, failures: Int = 0,
-        encrypted: Int = 0, freed: Int = 0, freeing: Bool = false, missing: Int = 0
+        encrypted: Int = 0, freed: Int = 0, freeing: Bool = false, missing: Int = 0,
+        reachedEnd: Bool? = nil, blocked: Bool = false
     ) -> SyncOutcome {
         SyncOutcome(finish: finish, received: received, target: target, failures: failures, missing: missing,
-                    encrypted: encrypted, freedPages: freed, freeingEnabled: freeing)
+                    encrypted: encrypted, freedPages: freed, freeingEnabled: freeing, reachedEnd: reachedEnd, oldestPageMissing: blocked)
     }
 
     // MARK: SyncOutcome, one test for each row of the table
@@ -123,6 +124,51 @@ final class SyncScheduleTests: XCTestCase {
         XCTAssertEqual(outcome(.timedOut, encrypted: 1, missing: 900).problem, "1 page is encrypted and stays on the Pendant.")
     }
 
+    // MARK: A completed read
+
+    func testAReadWithALostPageIsCompletedButNotASuccess() {
+        let lost = outcome(.idle, received: 4, target: 5, missing: 1, reachedEnd: true)
+        XCTAssertTrue(lost.completedRead)
+        XCTAssertFalse(lost.succeeded)
+        XCTAssertTrue(outcome(.caughtUp, received: 5, target: 5, encrypted: 1).completedRead)
+        XCTAssertTrue(outcome(.verifiedLive, target: 5).completedRead)
+    }
+
+    func testAnIdleReadThatDidNotGetToTheEndIsNotCompleted() {
+        // The count alone would say yes: old pages can fill it.
+        XCTAssertFalse(outcome(.idle, received: 9, target: 5, missing: 2, reachedEnd: false).completedRead)
+    }
+
+    func testWithNoKnownRangeTheCountDecidesWhetherAnIdleReadIsCompleted() {
+        XCTAssertTrue(outcome(.idle, received: 0, target: nil).completedRead, "an empty Pendant")
+        XCTAssertTrue(outcome(.idle, received: 5, target: 5, encrypted: 1).completedRead)
+        XCTAssertFalse(outcome(.idle, received: 4, target: 5).completedRead)
+    }
+
+    func testAFailureATimeLimitOrALostLinkIsNeverACompletedRead() {
+        for finish in [SyncOutcome.Finish.caughtUp, .idle, .verifiedLive] {
+            XCTAssertFalse(outcome(finish, received: 5, target: 5, failures: 1, reachedEnd: true).completedRead)
+        }
+        XCTAssertFalse(outcome(.timedOut, received: 5, target: 5, reachedEnd: true).completedRead)
+        XCTAssertFalse(outcome(.interrupted, received: 5, target: 5, reachedEnd: true).completedRead)
+    }
+
+    func testTheEndOfTheReadCarriesOver() {
+        XCTAssertTrue(end("idle", batchTarget: 5, pages: 4, missing: 1, reachedEnd: true).completedRead)
+        XCTAssertFalse(end("idle", batchTarget: 5, pages: 5, missing: 1, reachedEnd: false).completedRead)
+        XCTAssertFalse(end("idle", batchTarget: 5, pages: 4, status: false, missing: 1, reachedEnd: true).completedRead)
+    }
+
+    func testTheProblemSaysWhenAMissingOldestPageStopsTheFreeing() {
+        XCTAssertEqual(end("idle", freeing: true, missing: 2, reachedEnd: true, blocked: true).problem,
+                       "2 pages did not arrive. They stay on the Pendant. Storage cannot be freed.")
+        XCTAssertEqual(outcome(.idle, freeing: true, missing: 1, blocked: true).problem,
+                       "1 page did not arrive. It stays on the Pendant. Storage cannot be freed.")
+        XCTAssertEqual(outcome(.idle, freeing: false, missing: 1, blocked: true).problem,
+                       "1 page did not arrive. It stays on the Pendant.", "nobody asked to free anything")
+        XCTAssertEqual(outcome(.idle, freeing: true, missing: 1).problem, "1 page did not arrive. It stays on the Pendant.")
+    }
+
     func testFinishFromTheSyncReport() {
         XCTAssertEqual(SyncOutcome.Finish(reportFinish: "caughtUp"), .caughtUp)
         XCTAssertEqual(SyncOutcome.Finish(reportFinish: "idle"), .idle)
@@ -137,12 +183,13 @@ final class SyncScheduleTests: XCTestCase {
 
     private func end(
         _ finish: String, needed: Bool = true, ran: Bool = true, batchTarget: Int? = nil, planTarget: Int? = nil,
-        pages: Int = 0, status: Bool = true, failures: Int = 0, encrypted: Int = 0, freed: Int = 0, freeing: Bool = false, missing: Int = 0
+        pages: Int = 0, status: Bool = true, failures: Int = 0, encrypted: Int = 0, freed: Int = 0, freeing: Bool = false, missing: Int = 0,
+        reachedEnd: Bool? = nil, blocked: Bool = false
     ) -> SyncOutcome {
         SyncOutcome(SyncReadEnd(
             reportFinish: finish, batchNeeded: needed, batchRan: ran, batchTarget: batchTarget, planTarget: planTarget,
             pagesReceived: pages, statusArrived: status, failures: failures, missing: missing, encrypted: encrypted,
-            freedPages: freed, freeingEnabled: freeing))
+            freedPages: freed, freeingEnabled: freeing, reachedEnd: reachedEnd, oldestPageMissing: blocked))
     }
 
     func testAnIdleReadWithAStatusAndNoPagesIsAnEmptyPendant() {
@@ -195,7 +242,8 @@ final class SyncScheduleTests: XCTestCase {
 
     func testTheCountsAndTheFreeingSettingCarryOver() {
         let o = end("timedOut", batchTarget: 900, pages: 400, failures: 1, encrypted: 2, freed: 300, freeing: true)
-        XCTAssertEqual(o, SyncOutcome(finish: .timedOut, received: 400, target: 900, failures: 1, encrypted: 2, freedPages: 300, freeingEnabled: true))
+        XCTAssertEqual(o, SyncOutcome(finish: .timedOut, received: 400, target: 900, failures: 1, missing: 0, encrypted: 2,
+                                      freedPages: 300, freeingEnabled: true, reachedEnd: nil, oldestPageMissing: false))
     }
 
     // MARK: What the loop does next

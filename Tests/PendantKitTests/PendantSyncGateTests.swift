@@ -4,11 +4,11 @@ import XCTest
 final class PendantSyncGateTests: XCTestCase {
     func testFinishesWhenAsManyPagesArriveAsThePendantHeld() {
         var gate = PendantSyncGate()
-        XCTAssertNil(gate.finish(pagesReceived: 0, elapsed: 1, isIdle: false))
+        XCTAssertNil(gate.finish(pagesReceived: 0, elapsed: 1, isIdle: false, unhandled: 0))
         gate.noteStatus(usedPages: 100)
-        XCTAssertNil(gate.finish(pagesReceived: 99, elapsed: 5, isIdle: false))
+        XCTAssertNil(gate.finish(pagesReceived: 99, elapsed: 5, isIdle: false, unhandled: 0))
         // A listening pendant keeps sending pages and never goes quiet: the target still ends the sync.
-        XCTAssertEqual(gate.finish(pagesReceived: 100, elapsed: 6, isIdle: false), .caughtUp)
+        XCTAssertEqual(gate.finish(pagesReceived: 100, elapsed: 6, isIdle: false, unhandled: 0), .caughtUp)
     }
 
     func testLaterStatusCountsDoNotMoveTheTarget() {
@@ -20,7 +20,7 @@ final class PendantSyncGateTests: XCTestCase {
 
     func testIdleEndsASyncWithoutATarget() {
         let gate = PendantSyncGate()
-        XCTAssertEqual(gate.finish(pagesReceived: 7, elapsed: 4, isIdle: true), .idle)
+        XCTAssertEqual(gate.finish(pagesReceived: 7, elapsed: 4, isIdle: true, unhandled: 0), .idle)
     }
 
     func testAnEmptyOrUnknownStatusSetsNoTarget() {
@@ -28,14 +28,14 @@ final class PendantSyncGateTests: XCTestCase {
         gate.noteStatus(usedPages: nil)
         gate.noteStatus(usedPages: 0)
         XCTAssertNil(gate.targetPages)
-        XCTAssertNil(gate.finish(pagesReceived: 0, elapsed: 2, isIdle: false))
+        XCTAssertNil(gate.finish(pagesReceived: 0, elapsed: 2, isIdle: false, unhandled: 0))
     }
 
     func testAHardLimitStopsASyncThatNeverGoesQuiet() {
         var gate = PendantSyncGate(maximumDuration: 60)
         gate.noteStatus(usedPages: 10_000)
-        XCTAssertNil(gate.finish(pagesReceived: 50, elapsed: 59, isIdle: false))
-        XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 60, isIdle: false), .timedOut)
+        XCTAssertNil(gate.finish(pagesReceived: 50, elapsed: 59, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 60, isIdle: false, unhandled: 0), .timedOut)
     }
 
     // MARK: With a known range
@@ -56,50 +56,50 @@ final class PendantSyncGateTests: XCTestCase {
         var gate = PendantSyncGate()
         gate.noteStatus(usedPages: status.usedPages, range: status.heldPages)
         store(Array(1_347_500...1_347_712), in: &gate, at: 14)
-        XCTAssertNil(gate.finish(pagesReceived: 213, elapsed: 14, isIdle: false))
+        XCTAssertNil(gate.finish(pagesReceived: 213, elapsed: 14, isIdle: false, unhandled: 0))
         store([1_347_713], in: &gate, at: 14.1)
-        XCTAssertEqual(gate.finish(pagesReceived: 214, elapsed: 14.1, isIdle: false), .caughtUp)
+        XCTAssertEqual(gate.finish(pagesReceived: 214, elapsed: 14.1, isIdle: false, unhandled: 0), .caughtUp)
         XCTAssertTrue(gate.coverage.missing.isEmpty)
         // One more page that was written during the sync changes nothing.
         store([1_347_714], in: &gate, at: 14.2)
-        XCTAssertEqual(gate.finish(pagesReceived: 215, elapsed: 14.2, isIdle: false), .caughtUp)
+        XCTAssertEqual(gate.finish(pagesReceived: 215, elapsed: 14.2, isIdle: false, unhandled: 0), .caughtUp)
         XCTAssertTrue(gate.coverage.missing.isEmpty)
     }
 
     func testTheCountDoesNotEndASyncWithALostPage() {
         var gate = gate()
         store([5, 7, 8, 9, 10], in: &gate, at: 1)
-        XCTAssertNil(gate.finish(pagesReceived: 5, elapsed: 1, isIdle: false))
+        XCTAssertNil(gate.finish(pagesReceived: 5, elapsed: 1, isIdle: false, unhandled: 0))
         XCTAssertEqual(Array(gate.coverage.missing), [6])
     }
 
     func testAPendantThatKeepsSendingEndsFiveSecondsAfterTheEndOfTheRange() {
         var gate = gate()
         store([5, 7, 8], in: &gate, at: 1)
-        XCTAssertNil(gate.finish(pagesReceived: 3, elapsed: 60, isIdle: false), "the end has not arrived, so there is no wait")
+        XCTAssertNil(gate.finish(pagesReceived: 3, elapsed: 60, isIdle: false, unhandled: 0), "the end has not arrived, so there is no wait")
         store([9], in: &gate, at: 100)
         for second in 101...104 { store([second], in: &gate, at: Double(second)) } // new pages do not extend the wait
-        XCTAssertNil(gate.finish(pagesReceived: 8, elapsed: 104.9, isIdle: false))
-        XCTAssertEqual(gate.finish(pagesReceived: 8, elapsed: 105, isIdle: false), .idle)
+        XCTAssertNil(gate.finish(pagesReceived: 8, elapsed: 104.9, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 8, elapsed: 105, isIdle: false, unhandled: 0), .idle)
     }
 
     func testTheWaitAlsoStartsWhenTheLastPageItselfIsLostOrFails() {
         var lost = gate()
         store([5, 6, 7, 8, 10], in: &lost, at: 2)
-        XCTAssertNil(lost.finish(pagesReceived: 5, elapsed: 6.9, isIdle: false))
-        XCTAssertEqual(lost.finish(pagesReceived: 5, elapsed: 7, isIdle: false), .idle)
+        XCTAssertNil(lost.finish(pagesReceived: 5, elapsed: 6.9, isIdle: false, unhandled: 0))
+        XCTAssertEqual(lost.finish(pagesReceived: 5, elapsed: 7, isIdle: false, unhandled: 0), .idle)
         var failed = gate()
         store([5, 6, 7, 8], in: &failed, at: 2)
         failed.notePage(.failed, index: 9, at: 2)
         XCTAssertEqual(Array(failed.coverage.missing), [9])
-        XCTAssertEqual(failed.finish(pagesReceived: 4, elapsed: 7, isIdle: false), .idle)
+        XCTAssertEqual(failed.finish(pagesReceived: 4, elapsed: 7, isIdle: false, unhandled: 0), .idle)
     }
 
     func testAMissingPageThatArrivesDuringTheWaitEndsTheSyncAtOnce() {
         var gate = gate()
         store([5, 7, 8, 9], in: &gate, at: 1)
         store([6], in: &gate, at: 3)
-        XCTAssertEqual(gate.finish(pagesReceived: 5, elapsed: 3, isIdle: false), .caughtUp)
+        XCTAssertEqual(gate.finish(pagesReceived: 5, elapsed: 3, isIdle: false, unhandled: 0), .caughtUp)
     }
 
     func testANewPageBeforeTheBacklogDoesNotCutTheBacklogShort() {
@@ -108,56 +108,92 @@ final class PendantSyncGateTests: XCTestCase {
         store([400], in: &gate, at: 0)
         for (offset, page) in (100...399).enumerated() {
             let now = Double(offset + 1) / 15
-            XCTAssertNil(gate.finish(pagesReceived: offset + 1, elapsed: now, isIdle: false))
+            XCTAssertNil(gate.finish(pagesReceived: offset + 1, elapsed: now, isIdle: false, unhandled: 0))
             store([page], in: &gate, at: now)
         }
-        XCTAssertEqual(gate.finish(pagesReceived: 301, elapsed: 20, isIdle: false), .caughtUp)
+        XCTAssertEqual(gate.finish(pagesReceived: 301, elapsed: 20, isIdle: false, unhandled: 0), .caughtUp)
     }
 
     func testPagesBeforeTheFirstStatusCountTowardsTheRangeAndTheWait() {
         var early = PendantSyncGate()
         store([5, 6, 7, 8, 9], in: &early, at: 1)
-        XCTAssertNil(early.finish(pagesReceived: 5, elapsed: 1, isIdle: false))
+        XCTAssertNil(early.finish(pagesReceived: 5, elapsed: 1, isIdle: false, unhandled: 0))
         early.noteStatus(usedPages: 5, range: 5...9, at: 2)
-        XCTAssertEqual(early.finish(pagesReceived: 5, elapsed: 2, isIdle: false), .caughtUp)
+        XCTAssertEqual(early.finish(pagesReceived: 5, elapsed: 2, isIdle: false, unhandled: 0), .caughtUp)
         var lost = PendantSyncGate()
         store([5, 7, 8, 9], in: &lost, at: 1)
         lost.noteStatus(usedPages: 5, range: 5...9, at: 20)
-        XCTAssertNil(lost.finish(pagesReceived: 4, elapsed: 24.9, isIdle: false))
-        XCTAssertEqual(lost.finish(pagesReceived: 4, elapsed: 25, isIdle: false), .idle)
+        XCTAssertNil(lost.finish(pagesReceived: 4, elapsed: 24.9, isIdle: false, unhandled: 0))
+        XCTAssertEqual(lost.finish(pagesReceived: 4, elapsed: 25, isIdle: false, unhandled: 0), .idle)
     }
 
     func testTheFirstStatusDecidesTheRange() {
         var later = gate()
         later.noteStatus(usedPages: 6, range: 5...10)
         store([5, 6, 7, 8, 9], in: &later, at: 1)
-        XCTAssertEqual(later.finish(pagesReceived: 5, elapsed: 1, isIdle: false), .caughtUp)
+        XCTAssertEqual(later.finish(pagesReceived: 5, elapsed: 1, isIdle: false, unhandled: 0), .caughtUp)
         // The first status had numbers that do not fit: the count ends the sync, as before, and no range is known.
         var unknown = PendantSyncGate()
         unknown.noteStatus(usedPages: 5, range: nil)
         unknown.noteStatus(usedPages: 6, range: 5...10)
         store([5, 7, 8, 9, 10], in: &unknown, at: 1)
-        XCTAssertEqual(unknown.finish(pagesReceived: 5, elapsed: 1, isIdle: false), .caughtUp)
+        XCTAssertEqual(unknown.finish(pagesReceived: 5, elapsed: 1, isIdle: false, unhandled: 0), .caughtUp)
         XCTAssertNil(unknown.coverage.safeLimit(10))
         XCTAssertTrue(unknown.coverage.missing.isEmpty)
+    }
+
+    func testAnEmptyFirstStatusDecidesThatNoRangeIsKnown() {
+        // An empty Pendant writes a page during the read. As before, the count ends the sync.
+        var empty = PendantSyncGate()
+        empty.noteStatus(usedPages: 0, range: nil)
+        XCTAssertNil(empty.targetPages)
+        XCTAssertNil(empty.finish(pagesReceived: 0, elapsed: 1, isIdle: false, unhandled: 0))
+        XCTAssertEqual(empty.finish(pagesReceived: 0, elapsed: 3, isIdle: true, unhandled: 0), .idle)
+        empty.noteStatus(usedPages: 2, range: 5...6)
+        XCTAssertEqual(empty.targetPages, 2)
+        XCTAssertNil(empty.coverage.range)
+        XCTAssertTrue(empty.coverage.missing.isEmpty)
+        store([5, 6], in: &empty, at: 4)
+        XCTAssertNil(empty.coverage.safeLimit(6))
+        XCTAssertEqual(empty.finish(pagesReceived: 2, elapsed: 4, isIdle: false, unhandled: 0), .caughtUp)
+    }
+
+    func testAStatusWithoutACountDecidesNothing() {
+        var gate = PendantSyncGate()
+        gate.noteStatus(usedPages: nil, range: nil)
+        gate.noteStatus(usedPages: 5, range: 5...9)
+        XCTAssertEqual(gate.coverage.range, 5...9)
+    }
+
+    func testAReadDoesNotEndWhileReceivedPagesAreStillBeingHandled() {
+        // One slow write: quiet for the idle timer, and longer than the wait, but pages are in hand.
+        var slow = gate(maximumDuration: 60)
+        store([5, 7, 8, 9], in: &slow, at: 1)
+        XCTAssertNil(slow.finish(pagesReceived: 4, elapsed: 4, isIdle: true, unhandled: 1))
+        XCTAssertNil(slow.finish(pagesReceived: 4, elapsed: 30, isIdle: false, unhandled: 1))
+        XCTAssertEqual(slow.finish(pagesReceived: 4, elapsed: 60, isIdle: true, unhandled: 1), .timedOut, "the hard limit still applies")
+        XCTAssertEqual(slow.finish(pagesReceived: 4, elapsed: 30, isIdle: false, unhandled: 0), .idle)
+        // The page in hand was the missing one.
+        store([6], in: &slow, at: 31)
+        XCTAssertEqual(slow.finish(pagesReceived: 5, elapsed: 31, isIdle: false, unhandled: 3), .caughtUp)
     }
 
     func testTheOrderOfTheRulesWhenTheyMeet() {
         // Complete wins over everything.
         var complete = gate(maximumDuration: 10)
         store([5, 6, 7, 8, 9], in: &complete, at: 1)
-        XCTAssertEqual(complete.finish(pagesReceived: 5, elapsed: 10, isIdle: true), .caughtUp)
+        XCTAssertEqual(complete.finish(pagesReceived: 5, elapsed: 10, isIdle: true, unhandled: 0), .caughtUp)
         // Quiet ends the sync at once, also during the wait.
         var waiting = gate(maximumDuration: 10)
         store([5, 7, 8, 9], in: &waiting, at: 5)
-        XCTAssertEqual(waiting.finish(pagesReceived: 4, elapsed: 6, isIdle: true), .idle)
+        XCTAssertEqual(waiting.finish(pagesReceived: 4, elapsed: 6, isIdle: true, unhandled: 0), .idle)
         // The wait is over at the same moment as the time limit: the backlog was sent, so it is not too long.
-        XCTAssertEqual(waiting.finish(pagesReceived: 4, elapsed: 10, isIdle: false), .idle)
+        XCTAssertEqual(waiting.finish(pagesReceived: 4, elapsed: 10, isIdle: false, unhandled: 0), .idle)
         // The time limit comes first: it is a hard limit, also during the wait.
         var late = gate(maximumDuration: 10)
         store([5, 7, 8, 9], in: &late, at: 8)
-        XCTAssertNil(late.finish(pagesReceived: 4, elapsed: 9.9, isIdle: false))
-        XCTAssertEqual(late.finish(pagesReceived: 4, elapsed: 10, isIdle: false), .timedOut)
+        XCTAssertNil(late.finish(pagesReceived: 4, elapsed: 9.9, isIdle: false, unhandled: 0))
+        XCTAssertEqual(late.finish(pagesReceived: 4, elapsed: 10, isIdle: false, unhandled: 0), .timedOut)
     }
 
     func testArrivalRateAndStorageDelayAreIndependent() throws {

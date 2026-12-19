@@ -10,8 +10,8 @@ final class BackgroundSync: ObservableObject {
     static let lastAlertKey = "Pendant.lastStaleSyncAlert"
     static let staleCheckInterval: TimeInterval = 15 * 60
 
-    /// The last good sync (time and number of new recordings, always together) and the problem of the last one that
-    /// failed, until a sync succeeds. Kept across launches.
+    /// The last completed sync (time and number of new recordings, always together) and the problem to show.
+    /// See `LastSyncState.after`. Kept across launches.
     @Published private(set) var lastSync: LastSyncState
 
     var lastSuccess: Date? { lastSync.lastSuccess }
@@ -227,7 +227,7 @@ final class BackgroundSync: ObservableObject {
     private func record(_ attempt: SyncAttempt) {
         lastSync = lastSync.after(attempt, now: Date())
         lastSync.save(to: defaults)
-        if attempt.isSuccess {
+        if attempt.completedReadAndImport {
             // Asked now and not at launch, so that the "no sync for 24 hours" notification can be shown later.
             Task { await NotificationService.shared.requestAuthorizationIfNeeded() }
         }

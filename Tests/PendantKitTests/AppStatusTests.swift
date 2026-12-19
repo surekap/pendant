@@ -153,8 +153,10 @@ final class AppStatusTests: XCTestCase {
 
     // MARK: The problem a sync leaves behind
 
-    private func outcome(_ finish: SyncOutcome.Finish, failures: Int = 0) -> SyncOutcome {
-        SyncOutcome(finish: finish, received: 5, target: 5, failures: failures, encrypted: 0, freedPages: 0, freeingEnabled: false)
+    private func outcome(_ finish: SyncOutcome.Finish, failures: Int = 0, missing: Int = 0, encrypted: Int = 0,
+                         reachedEnd: Bool? = nil) -> SyncOutcome {
+        SyncOutcome(finish: finish, received: 5, target: 5, failures: failures, missing: missing, encrypted: encrypted,
+                    freedPages: 0, freeingEnabled: false, reachedEnd: reachedEnd, oldestPageMissing: false)
     }
 
     func testASyncThatFailedSetsItsOwnProblem() {
@@ -211,6 +213,38 @@ final class AppStatusTests: XCTestCase {
         let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: nil)
         let after = before.after(.completed(outcome(.caughtUp, failures: 1), imported: 0, importFailed: false), now: t0.addingTimeInterval(600))
         XCTAssertEqual(after, LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "1 page could not be saved."))
+    }
+
+    func testACompletedReadWithALostPageSetsTheTimeAndTheCountAndShowsItsOwnProblem() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "old")
+        let later = t0.addingTimeInterval(48 * 3600)
+        let lost = before.after(.completed(outcome(.idle, missing: 1, reachedEnd: true), imported: 3, importFailed: false), now: later)
+        XCTAssertEqual(lost, LastSyncState(lastSuccess: later, newRecordings: 3, problem: "1 page did not arrive. It stays on the Pendant."))
+        XCTAssertFalse(StaleSyncAlert.isDue(now: later, lastSuccess: lost.lastSuccess, lastAlert: nil, limitHours: 24))
+        let encrypted = before.after(.completed(outcome(.caughtUp, encrypted: 2), imported: 0, importFailed: false), now: later)
+        XCTAssertEqual(encrypted, LastSyncState(lastSuccess: later, newRecordings: 0, problem: "2 pages are encrypted and stay on the Pendant."))
+    }
+
+    func testACompletedReadWhoseImportFailedKeepsTheOldTime() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: nil)
+        let attempt = SyncAttempt.completed(outcome(.caughtUp), imported: 0, importFailed: true, importError: "Disk full")
+        XCTAssertFalse(attempt.completedReadAndImport)
+        XCTAssertEqual(before.after(attempt, now: t0.addingTimeInterval(600)), LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "Disk full"))
+    }
+
+    func testAReadThatDidNotGetToTheEndKeepsTheOldTimeAndSetsTheProblem() {
+        let before = LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "old")
+        let after = before.after(.completed(outcome(.idle, missing: 2, reachedEnd: false), imported: 1, importFailed: false), now: t0.addingTimeInterval(600))
+        XCTAssertEqual(after, LastSyncState(lastSuccess: t0, newRecordings: 9, problem: "2 pages did not arrive. They stay on the Pendant."))
+    }
+
+    func testTheStateThatTheInstalledVersionSavedStillLoads() throws {
+        let suite = "pendant-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data(#"{"lastSuccess":1000,"newRecordings":2,"problem":"x"}"#.utf8), forKey: LastSyncState.defaultsKey)
+        XCTAssertEqual(LastSyncState.load(from: defaults),
+                       LastSyncState(lastSuccess: Date(timeIntervalSinceReferenceDate: 1000), newRecordings: 2, problem: "x"))
     }
 
     func testTheLastSyncIsKeptAcrossLaunches() throws {

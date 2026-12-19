@@ -175,12 +175,12 @@ public enum RefreshGate {
 
 public extension SyncAttempt {
     /// The problem to show after this attempt, given the one shown before it.
-    /// Only a sync that really ran changes it: success clears it; a failure sets its own text (the sync's problem,
-    /// else the import's error). An interrupted sync, a held one and a skipped one leave it as it was, because a
+    /// Only a sync that really ran changes it. A completed read with a good import replaces it with its own problem
+    /// (missing or encrypted pages), or clears it. A failure sets its own text (the sync's problem, else the import's error). An interrupted sync, a held one and a skipped one leave it as it was, because a
     /// lost link is normal when the Pendant goes out of range.
     func problem(replacing older: String?) -> String? {
         guard case .completed(let outcome, _, let importFailed, let importError) = self else { return older }
-        if isSuccess { return nil }
+        if completedReadAndImport { return outcome.problem }
         let importProblem = importFailed ? (importError ?? "The import into the library failed.") : nil
         // A lost link is normal when the Pendant goes out of range. What it cut short says nothing about a problem,
         // except an error of the import itself.
@@ -189,8 +189,10 @@ public extension SyncAttempt {
     }
 }
 
-/// The last good sync and the problem of the last one that failed, kept together across launches.
+/// The last completed sync and the problem of the last one that had one, kept together across launches.
 public struct LastSyncState: Codable, Equatable, Sendable {
+    /// When a read last got to the end and its import worked (`SyncAttempt.completedReadAndImport`), also when pages
+    /// were missing or encrypted. The name is from the first version, and saved data uses it.
     public var lastSuccess: Date?
     /// Recordings that sync created. Nil for a time saved by an older version, which did not keep a count.
     public var newRecordings: Int?
@@ -217,16 +219,15 @@ public struct LastSyncState: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
     }
 
-    /// Time and count change together, and only on a success. A problem is kept until a success clears it.
+    /// Time and count change together, and only after a completed read and import. The problem is then that sync's own,
+    /// or none. An older problem is kept only while no sync completes.
     public func after(_ attempt: SyncAttempt, now: Date) -> LastSyncState {
         var next = self
-        if attempt.isSuccess, case .completed(_, let imported, _, _) = attempt {
+        if attempt.completedReadAndImport, case .completed(_, let imported, _, _) = attempt {
             next.lastSuccess = now
             next.newRecordings = imported
-            next.problem = nil
-        } else {
-            next.problem = attempt.problem(replacing: problem)
         }
+        next.problem = attempt.problem(replacing: problem)
         return next
     }
 }

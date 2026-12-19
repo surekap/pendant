@@ -78,6 +78,9 @@ public final class PendantClient: NSObject, ObservableObject {
     // The main actor selects the active characteristic. Late callbacks from an old
     // connection must never contribute fragments to a new page with the same index.
     private nonisolated let fragments = Mutex((source: Optional<ObjectIdentifier>.none, buffer: FragmentBuffer()))
+    /// Complete messages that were received but not handled yet, for example because the disk is slow. Counted on the
+    /// Bluetooth queue, so that a message that still waits for the main actor is in it too.
+    private nonisolated let unhandledMessages = Mutex(0)
     private let bluetoothQueue = DispatchQueue(label: "\(AppIdentity.bundleIdentifier).bluetooth", qos: .userInitiated)
     private var transfer = PendantTransferMetrics()
     private var lastProgress = -Double.infinity
@@ -403,7 +406,7 @@ public final class PendantClient: NSObject, ObservableObject {
             // held at the start has arrived, soon after the last one if some are lost, or after a hard time limit.
             // Pages written meanwhile stay in the vault and are imported by the next sync.
             while state == .ready, dataCharacteristic === source, !Task.isCancelled {
-                if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: ProcessInfo.processInfo.systemUptime - syncStarted, isIdle: isSyncIdle) {
+                if let done = syncGate.finish(pagesReceived: syncPagesReceived + syncPagesFlagged, elapsed: ProcessInfo.processInfo.systemUptime - syncStarted, isIdle: isSyncIdle, unhandled: unhandledMessages.withLock { $0 }) {
                     report?.finish = String(describing: done)
                     if done == .timedOut { lastEvent = "Stopped reading after a long time; the rest will come with the next sync" }
                     break
@@ -456,7 +459,9 @@ public final class PendantClient: NSObject, ObservableObject {
             missing: result.missing ?? 0,
             encrypted: encryptedPagesInLastSync,
             freedPages: result.storage.reduction ?? 0,
-            freeingEnabled: freeing
+            freeingEnabled: freeing,
+            reachedEnd: batchRan && syncGate.coverage.range != nil ? syncGate.coverage.hasReachedEnd : nil,
+            oldestPageMissing: result.storage.oldestPageMissing
         ))
         lastOutcome = outcome
         if outcome.succeeded { pageVaultError = nil }
@@ -506,12 +511,13 @@ public final class PendantClient: NSObject, ObservableObject {
             check.skippedReason = "sync interrupted"
             return check
         }
-        let upper: UInt32, pageCount: Int
+        let upper: UInt32, pageCount: Int, firstMissing: Int?
         switch ackTracker.freeing(within: coverage) {
-        case .free(let through, let pages):
-            (upper, pageCount) = (through, pages)
-        case .skip(let reason):
+        case .free(let through, let pages, let missing):
+            (upper, pageCount, firstMissing) = (through, pages, missing)
+        case .skip(let reason, let missing):
             check.skippedReason = reason
+            check.firstMissingPage = missing
             return check
         }
         do {
@@ -525,6 +531,7 @@ public final class PendantClient: NSObject, ObservableObject {
         check.usedBefore = before?.used
         check.requestedThrough = upper
         check.requestedCount = pageCount
+        check.firstMissingPage = firstMissing
         ackTracker = StoredPageAckTracker()
         guard send(.deleteFlashPages(olderThanOrEqualToIndex: upper)) else { return check }
 
@@ -959,7 +966,9 @@ extension PendantClient: CBPeripheralDelegate {
             }
             return
         }
+        unhandledMessages.withLock { $0 += 1 }
         Task { @MainActor in
+            defer { self.unhandledMessages.withLock { $0 -= 1 } }
             guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
             if let status = PendantDeviceStatusParser.decode(from: payload) {
                 if self.deviceStatus != status { self.deviceStatus = status }

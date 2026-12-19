@@ -42,6 +42,22 @@ final class PendantSyncHistoryTests: XCTestCase {
         XCTAssertEqual(saved.flaggedAfterRead.count, 1451)
     }
 
+    func testTheCleanupReportNamesTheFirstMissingPage() throws {
+        var lowered = PendantStorageCheck(requestedThrough: 6, requestedCount: 2, usedBefore: 5, usedAfter: 3, writeCompleted: true)
+        XCTAssertFalse(lowered.message.contains("not on this Mac"))
+        lowered.firstMissingPage = 7
+        XCTAssertEqual(lowered.message, "Pendant reports 2 fewer pages in use (2 pages submitted for cleanup). "
+            + "Page 7 is not on this Mac, so it and every later page stay on the Pendant.")
+        XCTAssertFalse(lowered.oldestPageMissing, "something was freed")
+        let skipped = PendantStorageCheck(skippedReason: "the oldest page did not arrive", firstMissingPage: 5)
+        XCTAssertEqual(skipped.message, "Cleanup skipped: the oldest page did not arrive. "
+            + "Page 5 is not on this Mac, so it and every later page stay on the Pendant.")
+        XCTAssertTrue(skipped.oldestPageMissing)
+        XCTAssertFalse(PendantStorageCheck(skippedReason: "sync interrupted").oldestPageMissing)
+        let old = try JSONDecoder().decode(PendantStorageCheck.self, from: Data(#"{"requestedCount":0,"writeCompleted":false}"#.utf8))
+        XCTAssertNil(old.firstMissingPage)
+    }
+
     func testTheMissingPagesAreSavedAndAnOldReportStillDecodes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

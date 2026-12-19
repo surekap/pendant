@@ -51,15 +51,15 @@ struct StoredPageAckTracker {
     func freeing(within coverage: PageCoverage) -> PageFreeing {
         // The index must fit the delete command before it is lowered: one that does not has never freed anything.
         guard let ackIndex, let upper = UInt32(exactly: ackIndex), storedCount > 0 else {
-            return .skip(reason: blockReason ?? "no eligible pages")
+            return .skip(reason: blockReason ?? "no eligible pages", firstMissing: coverage.missingOldestPage)
         }
         guard let range = coverage.range else { return .skip(reason: "the Pendant did not say which pages it holds") }
         guard let limit = coverage.safeLimit(Int(upper)), let through = UInt32(exactly: limit) else {
             return .skip(reason: Int(upper) < range.lowerBound
-                ? "the stored pages are older than the pages on the Pendant"
-                : "the oldest page did not arrive")
+                ? blockReason ?? "the stored pages are older than the pages on the Pendant"
+                : "the oldest page did not arrive", firstMissing: coverage.missingOldestPage)
         }
-        return .free(through: through, pages: limit - range.lowerBound + 1)
+        return .free(through: through, pages: limit - range.lowerBound + 1, firstMissing: limit < Int(upper) ? limit + 1 : nil)
     }
 
     private mutating func stop(at index: UInt64?, reason: String) {
@@ -81,7 +81,8 @@ struct StoredPageAckTracker {
 /// What may be freed after a read.
 enum PageFreeing: Equatable {
     /// Free every page up to and including `through`. `pages` is how many of the pages on the pendant that is,
-    /// so it is also the expected drop in pages in use.
-    case free(through: UInt32, pages: Int)
-    case skip(reason: String)
+    /// so it is also the expected drop in pages in use. `firstMissing` is the page whose absence lowered the limit.
+    case free(through: UInt32, pages: Int, firstMissing: Int? = nil)
+    /// `firstMissing` is the oldest page on the pendant, when it is not held: then nothing can be freed.
+    case skip(reason: String, firstMissing: Int? = nil)
 }

@@ -8,6 +8,7 @@ import Foundation
 /// - idle: no page arrived for the idle time;
 /// - idle: the end of the range has passed, and no missing page arrived for `missingPageWait`;
 /// - timed out: a hard limit, so a sync can never hang.
+/// Neither kind of idle ends a read while received pages are still being handled, for example during a slow write.
 struct PendantSyncGate {
     enum Finish: Equatable { case caughtUp, idle, timedOut }
     enum Page { case stored, flagged, failed }
@@ -16,6 +17,7 @@ struct PendantSyncGate {
 
     /// Pages the pendant reported holding at the start; nil until its first status arrives.
     private(set) var targetPages: Int?
+    private var statusSeen = false
     /// Which pages arrived in this read.
     private(set) var coverage = PageCoverage()
     /// When the wait for missing pages began, and how many were missing then.
@@ -26,11 +28,14 @@ struct PendantSyncGate {
         self.maximumDuration = maximumDuration
     }
 
-    /// Remember the first count the pendant reports, and the pages it names (`PendantDeviceStatus.heldPages`);
-    /// later counts include pages written live since.
+    /// The first status decides which pages the read is about (`PendantDeviceStatus.heldPages`), also when it names
+    /// none: an empty pendant has no range. The target is the first count above 0. Later counts include pages
+    /// written live since.
     mutating func noteStatus(usedPages: Int?, range: ClosedRange<Int>? = nil, at elapsed: TimeInterval = 0) {
-        guard targetPages == nil, let usedPages, usedPages > 0 else { return }
-        targetPages = usedPages
+        guard let usedPages else { return }
+        if targetPages == nil, usedPages > 0 { targetPages = usedPages }
+        guard !statusSeen else { return }
+        statusSeen = true
         if let range { coverage.setRange(oldest: range.lowerBound, newest: range.upperBound) }
         updateWait(at: elapsed)
     }
@@ -54,14 +59,17 @@ struct PendantSyncGate {
         wait = (elapsed, missing)
     }
 
-    func finish(pagesReceived: Int, elapsed: TimeInterval, isIdle: Bool) -> Finish? {
+    /// `unhandled` is how many received messages are not handled yet.
+    func finish(pagesReceived: Int, elapsed: TimeInterval, isIdle: Bool, unhandled: Int) -> Finish? {
         if coverage.range != nil {
             if coverage.isComplete { return .caughtUp }
         } else if let targetPages, pagesReceived >= targetPages {
             return .caughtUp
         }
-        if isIdle { return .idle }
-        if let wait, elapsed - wait.since >= Self.missingPageWait { return .idle }
+        if unhandled == 0 {
+            if isIdle { return .idle }
+            if let wait, elapsed - wait.since >= Self.missingPageWait { return .idle }
+        }
         if elapsed >= maximumDuration { return .timedOut }
         return nil
     }

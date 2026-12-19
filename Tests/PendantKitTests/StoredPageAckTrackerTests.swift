@@ -171,7 +171,7 @@ final class StoredPageAckTrackerTests: XCTestCase {
     func testALostPageLowersTheLimitAndTheNumberOfPages() {
         let pages = [5, 6, 8, 9]
         XCTAssertEqual(tracker(pages).ackIndex, 9, "the tracker alone would free page 7, which never arrived")
-        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...9, stored: pages)), .free(through: 6, pages: 2))
+        XCTAssertEqual(tracker(pages).freeing(within: coverage(5...9, stored: pages)), .free(through: 6, pages: 2, firstMissing: 7))
     }
 
     func testAFlaggedPageInTheRunIsFreedAndCounted() {
@@ -197,14 +197,29 @@ final class StoredPageAckTrackerTests: XCTestCase {
     }
 
     func testASkipSaysWhatStoppedIt() {
-        XCTAssertEqual(tracker([]).freeing(within: coverage(5...9, stored: [])), .skip(reason: "no eligible pages"))
+        XCTAssertEqual(tracker([]).freeing(within: coverage(5...9, stored: [])), .skip(reason: "no eligible pages", firstMissing: 5))
         XCTAssertEqual(tracker([5]).freeing(within: coverage(nil, stored: [5])),
                        .skip(reason: "the Pendant did not say which pages it holds"))
         XCTAssertEqual(tracker([6, 7]).freeing(within: coverage(5...7, stored: [6, 7])),
-                       .skip(reason: "the oldest page did not arrive"))
+                       .skip(reason: "the oldest page did not arrive", firstMissing: 5))
         var unreadable = tracker([5, 6])
         unreadable.recordFailure(index: nil, reason: "received data could not be read")
         XCTAssertEqual(unreadable.freeing(within: coverage(5...6, stored: [5, 6])), .skip(reason: "received data could not be read"))
+    }
+
+    func testStoredPagesOlderThanTheRangeFreeNothing() {
+        XCTAssertEqual(tracker([3, 4]).freeing(within: coverage(5...9, stored: [3, 4])),
+                       .skip(reason: "the stored pages are older than the pages on the Pendant", firstMissing: 5))
+        // The oldest page is here, but encrypted: that is what stops it, and no page is missing.
+        var encrypted = tracker([3, 4])
+        encrypted.recordEncrypted(index: 5)
+        XCTAssertEqual(encrypted.freeing(within: coverage(5...5, stored: [3, 4, 5])), .skip(reason: "a page is encrypted"))
+    }
+
+    func testAMissingOldestPageIsNamedAlsoWhenTheTrackerStopsFirst() {
+        var encrypted = StoredPageAckTracker()
+        encrypted.recordEncrypted(index: 6)
+        XCTAssertEqual(encrypted.freeing(within: coverage(5...6, stored: [6])), .skip(reason: "a page is encrypted", firstMissing: 5))
     }
 
     func testAnIndexThatTheDeleteCommandCannotCarryStillFreesNothing() {
