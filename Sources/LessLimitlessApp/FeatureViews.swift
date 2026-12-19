@@ -498,7 +498,8 @@ struct PendantView: View {
                         Button("Disconnect") { client.disconnect() }
                     } else {
                         Button("Scan Again") { client.scan() }.buttonStyle(.borderedProminent)
-                            .disabled(client.state == .connecting || client.state == .discoveringServices)
+                            .disabled(!client.isWaitingForPendant
+                                      && (client.state == .connecting || client.state == .discoveringServices))
                         Button("Stop Using Bluetooth") { client.disable() }
                     }
                 }
@@ -506,7 +507,9 @@ struct PendantView: View {
                 if client.state == .scanning || client.state == .connecting || client.state == .discoveringServices {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(client.state == .scanning ? "Looking for your pendant…" : "Connecting to the pendant…")
+                        Text(client.state == .scanning ? "Looking for your pendant…"
+                             : client.isWaitingForPendant ? "Waiting for your pendant to come into range…"
+                             : "Connecting to the pendant…")
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }

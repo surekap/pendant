@@ -127,7 +127,7 @@ struct SidebarActivity: View {
                 }.font(.caption)
             }
             if client.state == .scanning { simple("Looking for the pendant…") }
-            if client.state == .connecting || client.state == .discoveringServices { simple("Connecting to the pendant…") }
+            if client.state == .connecting || client.state == .discoveringServices { simple(client.isWaitingForPendant ? "Waiting for your pendant to come into range…" : "Connecting to the pendant…") }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.default, value: library.activities)

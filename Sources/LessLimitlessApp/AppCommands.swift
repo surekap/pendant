@@ -29,7 +29,9 @@ struct AppCommands: Commands {
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(client.state != .ready || sync.isSyncing)
             Button("Scan for Pendant") { client.scan() }
-                .disabled(client.state == .disabled || client.state == .ready || client.state == .connecting || client.state == .discoveringServices)
+                .disabled(client.state == .disabled || client.state == .ready
+                           || (!client.isWaitingForPendant
+                               && (client.state == .connecting || client.state == .discoveringServices)))
         }
         CommandMenu("Recording") {
             Button("Transcribe Again") { recording?.transcribe?() }.disabled(recording?.transcribe == nil)
