@@ -4,9 +4,10 @@ import Foundation
 /// delete command means "everything up to and including this index", so it is only
 /// safe up to the last page of an unbroken, ascending run of pages that were all
 /// durably stored and are not encrypted. A failed or encrypted page stops the run there.
-/// A page that arrives out of order, or whose index is unknown, cancels the acknowledgement
-/// entirely, whatever kind of page it is and even when the run is already stopped: the
-/// delete command would free it, or a lower page may still be on its way.
+/// A page that arrives out of order cancels the acknowledgement entirely, whatever kind of page it is and even when
+/// the run is already stopped: the delete command would free it, or a lower page may still be on its way.
+/// An unknown index cancels it for an encrypted or a failed page, which may be one of the pages below the limit. For a
+/// page that was stored it only stops the run there: that page is on the Mac, so freeing the pages before it is safe.
 /// The tracker cannot see a page that never arrived. `freeing(within:)` adds that, and is the only limit to send.
 struct StoredPageAckTracker {
     private(set) var ackIndex: UInt64?
@@ -60,6 +61,14 @@ struct StoredPageAckTracker {
                 : "the oldest page did not arrive", firstMissing: coverage.missingOldestPage)
         }
         return .free(through: through, pages: limit - range.lowerBound + 1, firstMissing: limit < Int(upper) ? limit + 1 : nil)
+    }
+
+    /// Why the pages up to `upper`, which `freeing(within:)` allowed earlier, may not be freed now. Nil when they may.
+    func objection(to upper: UInt32, within coverage: PageCoverage) -> String? {
+        switch freeing(within: coverage) {
+        case .free(let through, _, _): through >= upper ? nil : "fewer pages may be freed than before"
+        case .skip(let reason, _): reason
+        }
     }
 
     private mutating func stop(at index: UInt64?, reason: String) {

@@ -46,9 +46,12 @@ public struct SyncOutcome: Equatable, Sendable {
     public var reachedEnd: Bool?
     /// Nothing could be freed, and the oldest page on the pendant is missing here.
     public var oldestPageMissing: Bool
+    /// Pages that are saved as they came, but could not be read as a page. They do not stop freeing.
+    public var unreadable: Int
 
     public init(finish: Finish, received: Int, target: Int?, failures: Int, missing: Int, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool) {
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0) {
+        self.unreadable = unreadable
         self.finish = finish
         self.received = received
         self.target = target
@@ -85,7 +88,8 @@ public struct SyncOutcome: Equatable, Sendable {
             freedPages: end.freedPages,
             freeingEnabled: end.freeingEnabled,
             reachedEnd: end.reachedEnd,
-            oldestPageMissing: end.oldestPageMissing
+            oldestPageMissing: end.oldestPageMissing,
+            unreadable: end.unreadable
         )
     }
 
@@ -114,8 +118,17 @@ public struct SyncOutcome: Equatable, Sendable {
     private var countReached: Bool { target.map { received >= $0 } ?? true }
 
     /// One line for the person, or nil when nothing needs saying. Failures first, then missing, then
-    /// encrypted, then backlog.
+    /// encrypted, then backlog. The number of unreadable pages always follows.
     public var problem: String? {
+        var unread: String?
+        if unreadable > 0 {
+            unread = unreadable == 1 ? "1 page is saved but could not be read." : "\(unreadable) pages are saved but could not be read."
+        }
+        let parts = [readProblem, unread].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private var readProblem: String? {
         if failures > 0 {
             return failures == 1 ? "1 page could not be saved." : "\(failures) pages could not be saved."
         }
@@ -177,10 +190,12 @@ public struct SyncReadEnd: Equatable, Sendable {
     public var reachedEnd: Bool?
     /// `PendantStorageCheck.oldestPageMissing` of this sync's cleanup.
     public var oldestPageMissing: Bool
+    public var unreadable: Int
 
     public init(reportFinish: String, batchNeeded: Bool, batchRan: Bool, batchTarget: Int?, planTarget: Int?,
                 pagesReceived: Int, statusArrived: Bool, failures: Int, missing: Int, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool) {
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0) {
+        self.unreadable = unreadable
         self.reportFinish = reportFinish
         self.batchNeeded = batchNeeded
         self.batchRan = batchRan

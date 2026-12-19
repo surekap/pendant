@@ -783,6 +783,7 @@ struct SettingsView: View {
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var loginItem: LoginItemController
     @State private var confirmingRetranscribeAll = false
+    @State private var asksToFreeStorage = false
 
     private var onlineTranscriptionSettings: some View {
         Group {
@@ -881,7 +882,16 @@ struct SettingsView: View {
                          ? "Alert after \(Int(settings.staleSyncLimitHours)) hours without a sync"
                          : "No alert when syncing stops")
                 }
-                Toggle("Free pendant storage after syncing", isOn: $settings.freePendantStorageAfterSync)
+                Toggle("Free pendant storage after syncing", isOn: Binding(
+                    get: { settings.freePendantStorageAfterSync },
+                    set: { if $0 { asksToFreeStorage = true } else { settings.freePendantStorageAfterSync = false } }
+                ))
+                .alert("Free Pendant storage after syncing?", isPresented: $asksToFreeStorage) {
+                    Button("Turn On", role: .destructive) { settings.freePendantStorageAfterSync = true }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The Pendant then deletes recordings after they are saved on this Mac. This cannot be undone.")
+                }
                 Text("Deletes pages from the pendant once they're safely stored here. Can't be undone.")
                     .font(.caption).foregroundStyle(.secondary)
             }

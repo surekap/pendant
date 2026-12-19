@@ -1,4 +1,5 @@
 import AppKit
+import Domain
 import PendantKit
 import SwiftUI
 
@@ -36,7 +37,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// The start of the program. Only the first copy for a library folder starts the app. A second one ends here, before
+/// `AppModel` exists, so it never opens the library, the vault or Bluetooth.
 @main
+enum Main {
+    /// Held until the process ends.
+    @MainActor private static var lock: LibraryLock?
+
+    @MainActor
+    static func main() {
+        switch LibraryLock.take(in: AppIdentity.libraryRoot(), waiting: 3) {
+        case .held(let lock): Self.lock = lock
+        case .unavailable: break // a folder that cannot be used shows its own errors later
+        case .usedByAnotherCopy:
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let alert = NSAlert()
+            alert.messageText = "Pendant is already open."
+            alert.informativeText = "Use the Pendant icon in the menu bar. This second copy closes now."
+            app.activate()
+            alert.runModal()
+            return
+        }
+        LessLimitlessApp.main()
+    }
+}
+
 struct LessLimitlessApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var pendantClient: PendantClient

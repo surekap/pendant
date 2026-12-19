@@ -1,0 +1,131 @@
+import Foundation
+import XCTest
+@testable import PendantKit
+
+/// What must be true before the Pendant is told to free pages.
+final class BeforeFreeingTests: XCTestCase {
+    private var root: URL!
+    override func setUpWithError() throws { root = try PageFixtures.makeRoot("freeing") }
+    override func tearDown() { try? FileManager.default.removeItem(at: root) }
+
+    private final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        private var failing: String?
+        func take() -> [String] { lock.withLock { defer { lines = [] }; return lines } }
+        func fail(on name: String?) { lock.withLock { failing = name } }
+        func note(_ kind: String, _ url: URL) throws {
+            try lock.withLock {
+                if url.lastPathComponent == failing { throw POSIXError(.EIO) }
+                lines.append("\(kind) \(url.lastPathComponent)")
+            }
+        }
+        var disk: DiskFlush {
+            DiskFlush(handOver: { try self.note("file", $0); try DiskFlush.disk.handOver($0) },
+                      writeOut: { try self.note("drive", $0); try DiskFlush.disk.writeOut($0) })
+        }
+    }
+
+    private func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "dev", sessionID: "ses", runID: "run", sequence: n, pageIndex: n) }
+
+    func testFlushPutsNewPagesTheirFoldersAndTheListsOnTheDisk() throws {
+        let log = Log(), name = root.lastPathComponent
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 5_000, disk: log.disk)
+        for n in 0..<2 { _ = try ledger.ingest(Data("\(n)".utf8), for: id(n)) }
+        XCTAssertEqual(log.take(), [], "storing a page does not wait for the drive")
+
+        try ledger.flush()
+        let first = log.take()
+        XCTAssertEqual(first.sorted(), ["drive \(name)", "file 0-0.raw", "file 1-1.raw", "file dev", "file pendant-page-ledger.journal",
+                                        "file raw-pages", "file run", "file ses"])
+        XCTAssertEqual(first.last, "drive \(name)", "the drive writes out after it has everything")
+
+        _ = try ledger.ingest(Data("0".utf8), for: id(0))
+        _ = try ledger.ingest(Data("2".utf8), for: id(2))
+        try ledger.flush()
+        XCTAssertEqual(log.take().filter { $0.hasSuffix(".raw") }, ["file 2-2.raw"])
+
+        // A page that an earlier run stored, perhaps without a flush, and that arrives again.
+        let next = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 5_000, disk: log.disk)
+        _ = try next.ingest(Data("1".utf8), for: id(1))
+        try next.flush()
+        XCTAssertEqual(log.take().filter { $0.hasSuffix(".raw") }, ["file 1-1.raw"])
+    }
+
+    func testAnErrorIsReportedAndThePageIsTriedAgain() throws {
+        let log = Log()
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 5_000, disk: log.disk)
+        _ = try ledger.ingest(Data("0".utf8), for: id(0))
+        for name in ["0-0.raw", "run", "pendant-page-ledger.journal", root.lastPathComponent] {
+            log.fail(on: name)
+            XCTAssertThrowsError(try ledger.flush(), name)
+        }
+        log.fail(on: nil)
+        _ = log.take()
+        try ledger.flush()
+        XCTAssertTrue(log.take().contains("file 0-0.raw"))
+    }
+
+    func testAMissingPageStopsTheFlushUnlessTheUserDeletedIt() throws {
+        let ledger = try PendantPageLedger(rootURL: root)
+        for n in 0..<2 { _ = try ledger.ingest(Data("\(n)".utf8), for: id(n)) }
+        try FileManager.default.removeItem(at: ledger.rawPageURL(for: id(0)))
+        XCTAssertThrowsError(try ledger.flush())
+        try ledger.remove([id(0)])
+        XCTAssertNoThrow(try ledger.flush())
+    }
+
+    func testTheSnapshotIsOnTheDiskBeforeTheJournalGoes() throws {
+        let log = Log()
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 2, disk: log.disk)
+        _ = try ledger.ingest(Data("0".utf8), for: id(0))
+        log.fail(on: "pendant-page-ledger.json.new")
+        _ = try ledger.ingest(Data("1".utf8), for: id(1))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.journal").path))
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 2)
+        log.fail(on: nil)
+        _ = try ledger.ingest(Data("2".utf8), for: id(2))
+        XCTAssertEqual(log.take(), ["drive pendant-page-ledger.json.new", "drive \(root.lastPathComponent)"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("pendant-page-ledger.journal").path))
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 3)
+    }
+
+    func testWhatArrivesDuringTheFlushCanOnlyStopTheFreeing() {
+        var coverage = PageCoverage()
+        coverage.setRange(oldest: 5, newest: 8)
+        var tracker = StoredPageAckTracker()
+        for n in 5...7 { coverage.stored(n); tracker.recordStored(index: UInt64(n)) }
+        guard case .free(let upper, _, _) = tracker.freeing(within: coverage) else { return XCTFail("nothing to free") }
+        XCTAssertNil(tracker.objection(to: upper, within: coverage))
+        tracker.recordStored(index: 8)
+        XCTAssertNil(tracker.objection(to: upper, within: coverage))
+        tracker.recordEncrypted(index: 6)
+        XCTAssertEqual(tracker.objection(to: upper, within: coverage), "a page is encrypted")
+    }
+
+    func testUnreadablePagesAreCountedAndDoNotHideAnotherProblem() {
+        func outcome(_ unreadable: Int, missing: Int = 0) -> SyncOutcome {
+            SyncOutcome(SyncReadEnd(reportFinish: "caughtUp", batchNeeded: true, batchRan: true, batchTarget: 9, planTarget: nil, pagesReceived: 9,
+                                    statusArrived: true, failures: 0, missing: missing, encrypted: 0, freedPages: 0, freeingEnabled: true,
+                                    reachedEnd: true, oldestPageMissing: false, unreadable: unreadable))
+        }
+        XCTAssertNil(outcome(0).problem)
+        XCTAssertEqual(outcome(1).problem, "1 page is saved but could not be read.")
+        XCTAssertEqual(outcome(3).problem, "3 pages are saved but could not be read.")
+        XCTAssertEqual(outcome(3, missing: 1).problem, "1 page did not arrive. It stays on the Pendant. 3 pages are saved but could not be read.")
+        XCTAssertTrue(outcome(3).completedRead)
+        XCTAssertTrue(outcome(3).succeeded)
+    }
+
+    func testOnlyOneCopyHoldsALibraryFolder() throws {
+        let folder = root.appendingPathComponent("Library")
+        var first: LibraryLock?
+        if case .held(let lock) = LibraryLock.take(in: folder) { first = lock }
+        XCTAssertNotNil(first)
+        guard case .usedByAnotherCopy = LibraryLock.take(in: folder, waiting: 0.2) else { return XCTFail("a second copy got the lock") }
+        guard case .held = LibraryLock.take(in: root.appendingPathComponent("Other")) else { return XCTFail("another folder is free") }
+        first = nil
+        guard case .held = LibraryLock.take(in: folder) else { return XCTFail("the lock ends with its owner") }
+        guard case .unavailable = LibraryLock.take(in: URL(fileURLWithPath: "/dev/null/x")) else { return XCTFail("no lock can be made there") }
+    }
+}

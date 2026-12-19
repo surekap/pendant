@@ -59,6 +59,8 @@ struct PendantSyncReport: Codable, Sendable {
     /// Pages the pendant held when the read began that did not arrive or could not be saved. Nil when it did not say
     /// which pages it held, when no batch was read, and in reports from before this field existed.
     var missing: Int?
+    /// Pages that were saved but could not be read as a page. Nil in older reports.
+    var savedUnread: Int?
     var pagesPerSecond: Double?
     var averageIngestMilliseconds: Double?
     var readableIndices = IndexSet()

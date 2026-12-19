@@ -53,6 +53,8 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Encrypted pages received by the latest sync. They stay on the pendant. Reset when the next sync starts,
     /// not when this one ends, so the app can read it afterwards.
     @Published public private(set) var encryptedPagesInLastSync = 0
+    /// Pages of this sync that are saved but could not be read as a page.
+    private var unreadPagesInSync = 0
     /// How the latest sync that really ran ended. Nil until one has. It is not cleared when a sync begins, so a
     /// reader that needs the outcome of one particular sync must use what `syncStoredPages` returns.
     @Published public private(set) var lastOutcome: SyncOutcome?
@@ -365,6 +367,7 @@ public final class PendantClient: NSObject, ObservableObject {
         syncPagesNew = 0
         syncPagesFlagged = 0
         encryptedPagesInLastSync = 0
+        unreadPagesInSync = 0
         transfer = PendantTransferMetrics()
         lastProgress = -.infinity
         syncGate = PendantSyncGate()
@@ -389,7 +392,7 @@ public final class PendantClient: NSObject, ObservableObject {
             ackTracker = plan.acknowledgement
             if freeAfterSync() {
                 livePages.reset()
-                result.storage = await checkCleanup(source: source, coverage: live.coverage)
+                result.storage = await checkCleanup(source: source, coverage: live.coverage, isWanted: freeAfterSync)
                 if dataCharacteristic === source { lastCleanup = result.storage.message }
             }
         }
@@ -433,11 +436,12 @@ public final class PendantClient: NSObject, ObservableObject {
         result.received = syncPagesReceived
         result.newlyStored = syncPagesNew
         result.flagged = syncPagesFlagged
+        result.savedUnread = unreadPagesInSync
         result.pagesPerSecond = transfer.pagesPerSecond
         result.averageIngestMilliseconds = transfer.averageIngestMilliseconds
         if plan == nil, freeAfterSync() {
             livePages.reset()
-            result.storage = await checkCleanup(source: source, coverage: syncGate.coverage)
+            result.storage = await checkCleanup(source: source, coverage: syncGate.coverage, isWanted: freeAfterSync)
             if dataCharacteristic === source { lastCleanup = result.storage.message }
         }
         // Taken before the history is written, so pages that arrive meanwhile are not counted in this outcome.
@@ -466,7 +470,8 @@ public final class PendantClient: NSObject, ObservableObject {
             freedPages: result.storage.reduction ?? 0,
             freeingEnabled: freeing,
             reachedEnd: batchRan && syncGate.coverage.range != nil ? syncGate.coverage.hasReachedEnd : nil,
-            oldestPageMissing: result.storage.oldestPageMissing
+            oldestPageMissing: result.storage.oldestPageMissing,
+            unreadable: unreadPagesInSync
         ))
         lastOutcome = outcome
         if outcome.succeeded { pageVaultError = nil }
@@ -510,7 +515,8 @@ public final class PendantClient: NSObject, ObservableObject {
     }
 
     /// The only place that sends the delete command. The limit comes from `StoredPageAckTracker.freeing(within:)`.
-    private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage) async -> PendantStorageCheck {
+    private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage,
+                              isWanted: @MainActor () -> Bool) async -> PendantStorageCheck {
         var check = PendantStorageCheck()
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
             check.skippedReason = "sync interrupted"
@@ -527,9 +533,19 @@ public final class PendantClient: NSObject, ObservableObject {
         }
         do {
             guard let pageIngestor else { check.skippedReason = "vault unavailable"; return check }
-            try pageIngestor.flush()
+            try await pageIngestor.flush()
         } catch {
-            check.skippedReason = "could not save the list of stored pages"
+            check.skippedReason = "the stored pages could not be written to the disk"
+            return check
+        }
+        // The flush takes time. Only the pages chosen before it are on the disk for certain, and what arrived since,
+        // a lost link or the switch in Settings can forbid freeing them.
+        guard state == .ready, dataCharacteristic === source, !Task.isCancelled, isWanted() else {
+            check.skippedReason = "sync interrupted"
+            return check
+        }
+        if let reason = ackTracker.objection(to: upper, within: coverage) {
+            check.skippedReason = reason
             return check
         }
         let before = storageSample.flatMap { $0.time >= syncStarted ? $0 : nil }
@@ -1021,6 +1037,7 @@ extension PendantClient: CBPeripheralDelegate {
                         self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0, summary: ingestion.summary)
                     }
                     if ingestion.summary?.hasEncryptedAudio == true { self.encryptedPagesInLastSync += 1 }
+                    if ingestion.summary == nil { self.unreadPagesInSync += 1 }
                     self.syncPagesReceived += 1
                     if case .stored = ingestion.result { self.syncPagesNew += 1 }
                     self.publishProgress(payload.count, ingestion.summary == nil

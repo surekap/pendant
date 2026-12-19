@@ -71,7 +71,7 @@ public enum PendantPageLedgerError: Error, Equatable, Sendable {
 /// The list of pages is a snapshot (`pendant-page-ledger.json`) plus a journal of what happened since
 /// (`pendant-page-ledger.journal`, one record per line), so storing a page costs one line, not a rewrite of the
 /// whole list. The journal is folded into the snapshot when it grows long or a page is removed. `flush()` makes the
-/// journal durable: call it before the pendant is told to free pages. Raw page files that no record names (a crash
+/// pages and the list durable: call it before the pendant is told to free pages. Raw page files that no record names (a crash
 /// between writing a file and its record) are given a record again when the ledger opens.
 public final class PendantPageLedger: @unchecked Sendable {
     private struct Document: Codable {
@@ -84,7 +84,12 @@ public final class PendantPageLedger: @unchecked Sendable {
     private let ledgerURL: URL
     private let journalURL: URL
     private let journalCompactionThreshold: Int
+    private let disk: DiskFlush
     private let lock = NSLock()
+    /// Pages that arrived since this ledger opened (also ones that were here before), and are not known to be on the
+    /// disk itself. A page can be freed only after it arrived, so `flush` needs no others.
+    private var unflushed: Set<PendantPageIdentity> = []
+    private var flushed: Set<PendantPageIdentity> = []
     private var recordsByIdentity: [PendantPageIdentity: PendantPageRecord]
     private var journalLines = 0
     private var changes = 0
@@ -93,7 +98,8 @@ public final class PendantPageLedger: @unchecked Sendable {
         try self.init(rootURL: rootURL, journalCompactionThreshold: 5_000)
     }
 
-    init(rootURL: URL, journalCompactionThreshold: Int) throws {
+    init(rootURL: URL, journalCompactionThreshold: Int, disk: DiskFlush = .disk) throws {
+        self.disk = disk
         self.rootURL = rootURL.standardizedFileURL
         self.rawPagesURL = self.rootURL.appendingPathComponent("raw-pages", isDirectory: true)
         self.ledgerURL = self.rootURL.appendingPathComponent("pendant-page-ledger.json")
@@ -175,13 +181,34 @@ public final class PendantPageLedger: @unchecked Sendable {
         return changes
     }
 
-    /// Makes every page stored so far durable. The pendant must not be told to free pages before this has returned.
+    /// Puts every page that arrived so far, and the list of pages, on the disk itself. The pendant must not be told to
+    /// free pages before this has returned without an error. It can take many seconds after a long read, so it is not
+    /// part of storing a page, and must not run on the main thread.
     public func flush() throws {
+        let pages = lock.withLock { unflushed }
+        // Pages can arrive meanwhile: the files are never changed, so only the list needs the lock.
+        var folders: Set<URL> = []
+        for identity in pages {
+            let url = rawURL(for: identity)
+            do {
+                try disk.handOver(url)
+            } catch {
+                // Deleted by the user since: there is nothing to keep.
+                if lock.withLock({ recordsByIdentity[identity] == nil }) { continue }
+                throw error
+            }
+            var folder = url.deletingLastPathComponent()
+            while folder.path.count > rootURL.path.count, folders.insert(folder).inserted { folder.deleteLastPathComponent() }
+        }
+        for folder in folders { try disk.handOver(folder) }
+
         lock.lock(); defer { lock.unlock() }
-        guard FileManager.default.fileExists(atPath: journalURL.path) else { return }
-        let handle = try FileHandle(forWritingTo: journalURL)
-        defer { try? handle.close() }
-        try handle.synchronize()
+        let lists = [ledgerURL, journalURL].filter { FileManager.default.fileExists(atPath: $0.path) }
+        for list in lists { try disk.handOver(list) }
+        // Last, because it also writes out everything above.
+        try disk.writeOut(rootURL)
+        unflushed.subtract(pages)
+        flushed.formUnion(pages)
     }
 
     func stillStored(_ records: [PendantPageRecord]) -> Bool {
@@ -213,6 +240,7 @@ public final class PendantPageLedger: @unchecked Sendable {
                 throw PendantPageLedgerError.payloadCollision(identity: identity, existingHash: existing.rawPageHash, incomingHash: hash)
             }
             try ensureRawPage(payload, identity: identity, hash: hash)
+            if !flushed.contains(identity) { unflushed.insert(identity) }
             return .duplicate(existing)
         }
 
@@ -225,6 +253,7 @@ public final class PendantPageLedger: @unchecked Sendable {
             recordsByIdentity.removeValue(forKey: identity)
             throw error
         }
+        unflushed.insert(identity)
         changes += 1
         return .stored(record)
     }
@@ -246,6 +275,8 @@ public final class PendantPageLedger: @unchecked Sendable {
             recordsByIdentity = before
             throw error
         }
+        unflushed.subtract(removed)
+        flushed.subtract(removed)
         for identity in removed { try? FileManager.default.removeItem(at: rawURL(for: identity)) }
         return removed.count
     }
@@ -291,6 +322,7 @@ public final class PendantPageLedger: @unchecked Sendable {
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try payload.write(to: url, options: .atomic)
+        flushed.remove(identity)
     }
 
     private func replaceAndPersist(_ record: PendantPageRecord) throws {
@@ -310,7 +342,12 @@ public final class PendantPageLedger: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(document)
-        try data.write(to: ledgerURL, options: .atomic)
+        // The new snapshot must be on the disk itself before it replaces the old one and the journal goes.
+        let new = ledgerURL.appendingPathExtension("new")
+        try data.write(to: new)
+        try disk.writeOut(new)
+        guard rename(new.path, ledgerURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        try disk.writeOut(rootURL)
         try? FileManager.default.removeItem(at: journalURL)
         journalLines = 0
     }

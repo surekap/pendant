@@ -80,7 +80,11 @@ public actor PendantPageIngestor {
     public func recordCount() -> Int { ledger.recordCount }
 
     /// Makes the pages stored so far durable (see `PendantPageLedger.flush`).
-    public nonisolated func flush() throws { try ledger.flush() }
+    /// Not on the actor and not on the main thread: pages that arrive meanwhile are still stored.
+    nonisolated func flush() async throws {
+        let ledger = ledger
+        try await Task.detached(priority: .userInitiated) { try ledger.flush() }.value
+    }
     public func records() -> [PendantPageRecord] { ledger.records }
 
     /// The pendant's messages are protobuf3, which leaves any field equal to 0 off the wire. So an
