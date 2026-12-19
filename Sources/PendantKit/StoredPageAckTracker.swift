@@ -34,14 +34,10 @@ struct StoredPageAckTracker {
         blocked = true
     }
 
-    /// A stored page, judged by what it holds: encrypted audio blocks freeing, and a page that
-    /// could not be read (`summary` is nil) may be encrypted, so it blocks too.
+    /// A stored page, judged by what it holds: only encrypted audio blocks freeing. A page whose summary is nil
+    /// (unreadable) is still stored with its hash, so it counts as stored.
     mutating func recordStored(index: UInt64?, summary: FlashPageSummary?) {
-        if let summary {
-            if summary.hasEncryptedAudio { recordEncrypted() } else { recordStored(index: index) }
-        } else {
-            recordFailure(reason: "a page could not be read")
-        }
+        if summary?.hasEncryptedAudio == true { recordEncrypted() } else { recordStored(index: index) }
     }
 
     /// A page could not be stored (or had no usable index). Everything before it

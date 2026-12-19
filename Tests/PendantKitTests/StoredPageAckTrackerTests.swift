@@ -91,7 +91,10 @@ final class StoredPageAckTrackerTests: XCTestCase {
         var unread = StoredPageAckTracker()
         unread.recordStored(index: 1, summary: plain)
         unread.recordStored(index: 2, summary: nil)
-        unread.recordStored(index: 3, summary: plain)
-        XCTAssertEqual(unread.ackIndex, 1, "a page that could not be read may be encrypted, so it and later pages stay")
+        XCTAssertEqual(unread.ackIndex, 2, "a stored page that could not be parsed does not block")
+        unread.recordStored(index: 3, summary: encrypted)
+        unread.recordStored(index: 4, summary: nil)
+        XCTAssertEqual(unread.ackIndex, 2, "an encrypted page after it blocks everything from there")
+        XCTAssertEqual(unread.blockReason, "a page is encrypted")
     }
 }
