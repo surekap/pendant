@@ -115,7 +115,7 @@ public enum MenuLines {
     }
 }
 
-/// Written by the SecondBrain export (a later task) into `secondbrain.json` in the library folder.
+/// Written by `lesslimitless export-done` (the SecondBrain export) into `secondbrain.json` in the library folder.
 public struct ExportReceipt: Equatable, Sendable {
     public var importedAt: Date
     public init(importedAt: Date) { self.importedAt = importedAt }
@@ -131,12 +131,27 @@ public struct ExportReceipt: Equatable, Sendable {
 
     public static func parse(_ data: Data) -> ExportReceipt? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let text = object["importedAt"] as? String else { return nil }
+              let text = object["importedAt"] as? String, let date = date(from: text) else { return nil }
+        return ExportReceipt(importedAt: date)
+    }
+
+    /// An ISO 8601 date and time, with or without fractions of a second. Anything else is nil.
+    public static func date(from text: String) -> Date? {
         let plain = ISO8601DateFormatter()
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = plain.date(from: text) ?? fractional.date(from: text) else { return nil }
-        return ExportReceipt(importedAt: date)
+        return plain.date(from: text) ?? fractional.date(from: text)
+    }
+
+    /// Writes `{"importedAt": "<ISO time>"}` in one step, so a crash cannot leave half a file. The folder must exist.
+    /// Fractions of a second are kept when there are any, so that `read` gives back the same time.
+    public func write(in folder: URL) throws {
+        let formatter = ISO8601DateFormatter()
+        if importedAt.timeIntervalSince1970.rounded(.down) != importedAt.timeIntervalSince1970 {
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["importedAt": formatter.string(from: importedAt)], options: [.sortedKeys])
+        try data.write(to: folder.appendingPathComponent(Self.fileName), options: .atomic)
     }
 }
 

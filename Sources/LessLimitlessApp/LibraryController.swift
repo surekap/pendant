@@ -452,6 +452,7 @@ final class LibraryController: ObservableObject {
                         latest.clockAnchors = anchors // the pages and their times, now that the audio may have grown
                         if grew {
                             latest.mediaRelativePath = relative
+                            latest.audioChangedAt = Date() // the text export waits for it to settle
                             latest.endedAt = ended ?? existing.endedAt
                             latest.processingState = .captured
                             // The audio only grew at its end when its first pages are unchanged: then the transcript is
@@ -481,7 +482,8 @@ final class LibraryController: ObservableObject {
                 endedAt: ended,
                 processingState: .captured,
                 clockAnchors: anchors,
-                pendantEncounterKey: session.encounterKey
+                pendantEncounterKey: session.encounterKey,
+                audioChangedAt: Date()
             )
             do {
                 try await store.create(recording)
@@ -1356,9 +1358,11 @@ extension LibraryController {
 
         let hadTranscript = recording.processingState == .ready
         let pieces = recording.transcriptSegments.cut(at: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
+        let changedAt = Date() // every piece has new audio or a divided transcript: the text export waits for it to settle
         for (index, id) in ids.enumerated() {
             do {
                 try await store.update(id: id) { latest in
+                    latest.audioChangedAt = changedAt
                     if hadTranscript {
                         latest.transcriptSegments = pieces[index]
                         latest.englishSegments = []
@@ -1547,8 +1551,10 @@ extension LibraryController {
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         var tags: [String] = []
         for tag in chosen.flatMap(\.tags) where !tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) { tags.append(tag) }
+        let changedAt = Date()
         do {
             try await store.update(id: first.id) { latest in
+                latest.audioChangedAt = changedAt // joined audio and text: the text export waits for it to settle
                 if allTranscribed {
                     latest.englishSegments = []
                     latest.transcriptSegments = transcript
@@ -1563,7 +1569,12 @@ extension LibraryController {
         } catch { errorMessage = "Could not update the merged recording"; return false }
         for other in chosen.dropFirst() {
             // Not `delete(_:)`: its pendant pages now belong to the merged recording and must stay.
-            do { try await store.delete(id: other.id) } catch { errorMessage = "Could not remove a merged recording" }
+            // The merge is noted first, so the text export can tell the other program. If it cannot be noted, the
+            // recording is kept: deleting it would leave a copy elsewhere with no way to remove it.
+            do {
+                try MergedRecordings(root: rootURL).add(other.id, into: first.id)
+                try await store.delete(id: other.id)
+            } catch { errorMessage = "Could not remove a merged recording" }
         }
         await reload()
         await finishCutting(ids: [first.id], job: job, summaryBackend: summaryBackend)

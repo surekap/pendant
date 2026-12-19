@@ -34,6 +34,13 @@ public actor LocalLibraryStore {
         self.syncedModificationDate = Self.modificationDate(of: storeURL)
     }
 
+    /// Reads `library.json` of an existing library folder and changes nothing: no folder, no lock file, no write.
+    /// A missing `library.json` is an empty library; a file that cannot be read throws `corruptStore`. Safe while the
+    /// app runs, because the app writes the file in one step.
+    public static func readOnlyRecordings(in root: URL) throws -> [LibraryRecording] {
+        Array(try loadRecords(from: root.appendingPathComponent("library.json", isDirectory: false)).values)
+    }
+
     private static func loadRecords(from storeURL: URL) throws -> [UUID: LibraryRecording] {
         guard FileManager.default.fileExists(atPath: storeURL.path) else { return [:] }
         do {

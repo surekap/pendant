@@ -19,6 +19,8 @@ usage: lesslimitless [--library DIR] <command>
   task add <recording-id> <text>
   task done|reopen|delete <task-id>
   task edit <task-id> <text>
+  export                    settled Pendant text as JSON for SecondBrain (changes nothing on disk)
+  export-done --at <ISO time>   record that SecondBrain imported it (ISO 8601, for example 2026-12-20T09:15:00Z)
 
 D is YYYY-MM-DD (local time, --to inclusive). T is seconds, mm:ss or h:mm:ss. <id> may be a unique prefix.
 """
@@ -246,6 +248,27 @@ func run(_ raw: [String]) async throws {
     }
     guard let command = raw.first, command != "help", command != "--help" else { print(usage); return }
     let args = try Arguments(Array(raw.dropFirst()))
+
+    // These two never open the store: opening it creates the library folder, and the export must change nothing.
+    if command == "export" || command == "export-done" {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CLIError(message: "no Pendant library at \(root.path)")
+        }
+        if command == "export" {
+            let json = try LibraryExport.read(root: root).json()
+            signal(SIGPIPE, SIG_IGN) // a closed pipe must be an error here, not a silent stop
+            try FileHandle.standardOutput.write(contentsOf: json)
+        } else {
+            guard let text = args.value("at") else { throw CLIError(message: "export-done needs --at <ISO time>") }
+            guard let date = ExportReceipt.date(from: text) else {
+                throw CLIError(message: "bad time '\(text)', expected ISO 8601 such as 2026-12-20T09:15:00Z")
+            }
+            try ExportReceipt(importedAt: date).write(in: root)
+        }
+        return
+    }
+
     let store = try LocalLibraryStore(rootURL: root)
     let recordings = await store.recordings()
 
@@ -357,6 +380,6 @@ do {
     FileHandle.standardError.write(Data("error: \(error.message)\n".utf8))
     exit(1)
 } catch {
-    FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+    FileHandle.standardError.write(Data("error: \((error as? LocalizedError)?.errorDescription ?? "\(error)")\n".utf8))
     exit(1)
 }

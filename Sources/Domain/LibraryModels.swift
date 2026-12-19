@@ -95,6 +95,10 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// importing a longer duplicate. Nil for non-pendant recordings and ones imported
     /// before this existed.
     public var pendantEncounterKey: String?
+    /// When the audio of a Pendant recording was created or last grew, or when its text last changed after a cut or
+    /// a merge. The text export waits until this is 30 minutes old. Nil for a recording from an older library: its
+    /// `createdAt` is used then.
+    public var audioChangedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -122,7 +126,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         transcribedThrough: TimeInterval? = nil,
         skipTranscription: Bool = false,
         language: String? = nil,
-        pendantEncounterKey: String? = nil
+        pendantEncounterKey: String? = nil,
+        audioChangedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -150,11 +155,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.skipTranscription = skipTranscription
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
+        self.audioChangedAt = audioChangedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey, audioChangedAt
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -189,7 +195,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             transcribedThrough: try values.decodeIfPresent(TimeInterval.self, forKey: .transcribedThrough),
             skipTranscription: try values.decodeIfPresent(Bool.self, forKey: .skipTranscription) ?? false,
             language: try values.decodeIfPresent(String.self, forKey: .language),
-            pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey)
+            pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey),
+            audioChangedAt: try values.decodeIfPresent(Date.self, forKey: .audioChangedAt)
         )
     }
 
