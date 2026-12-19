@@ -251,15 +251,13 @@ func run(_ raw: [String]) async throws {
 
     // These two never open the store: opening it creates the library folder, and the export must change nothing.
     if command == "export" || command == "export-done" {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CLIError(message: "no Pendant library at \(root.path)")
-        }
-        if command == "export" {
+        if command == "export" { // checks the folder itself
+
             let json = try LibraryExport.read(root: root).json()
             signal(SIGPIPE, SIG_IGN) // a closed pipe must be an error here, not a silent stop
             try FileHandle.standardOutput.write(contentsOf: json)
         } else {
+            try LibraryExport.requireLibraryFolder(root)
             guard let text = args.value("at") else { throw CLIError(message: "export-done needs --at <ISO time>") }
             guard let date = ExportReceipt.date(from: text) else {
                 throw CLIError(message: "bad time '\(text)', expected ISO 8601 such as 2026-12-20T09:15:00Z")

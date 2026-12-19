@@ -452,9 +452,8 @@ final class LibraryController: ObservableObject {
                         latest.clockAnchors = anchors // the pages and their times, now that the audio may have grown
                         if grew {
                             latest.mediaRelativePath = relative
-                            latest.audioChangedAt = Date() // the text export waits for it to settle
+                            latest.markAudioChanged() // the text export waits for it to settle
                             latest.endedAt = ended ?? existing.endedAt
-                            latest.processingState = .captured
                             // The audio only grew at its end when its first pages are unchanged: then the transcript is
                             // still right for them and only the new part is transcribed. Otherwise start over.
                             if !ClockAnchor.extends(existing.clockAnchors, by: anchors) || existing.transcriptSegments.isEmpty {
@@ -1505,6 +1504,11 @@ extension LibraryController {
             return false
         }
         guard !between else { errorMessage = "Only recordings that follow each other can be merged. Select the ones in between too."; return false }
+        // Before anything changes: the merge notes need a readable file and a folder that can be written to.
+        do { try MergedRecordings(root: rootURL).preflight() } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
         let activity = begin(.cutting, recording: first.id)
@@ -1567,15 +1571,15 @@ extension LibraryController {
                 latest.tags = tags
             }
         } catch { errorMessage = "Could not update the merged recording"; return false }
-        for other in chosen.dropFirst() {
-            // Not `delete(_:)`: its pendant pages now belong to the merged recording and must stay.
-            // The merge is noted first, so the text export can tell the other program. If it cannot be noted, the
-            // recording is kept: deleting it would leave a copy elsewhere with no way to remove it.
-            do {
-                try MergedRecordings(root: rootURL).add(other.id, into: first.id)
-                try await store.delete(id: other.id)
-            } catch { errorMessage = "Could not remove a merged recording" }
-        }
+        // Not `delete(_:)`: the pendant pages of the others now belong to the merged recording and must stay.
+        // All merges are noted in one write, and only then are the recordings deleted. If the write fails, nothing is
+        // deleted. A delete that fails leaves its recording out of the export, because its text is in `first`.
+        do {
+            let failed = try await MergedRecordings(root: rootURL).finishMerge(chosen.dropFirst().map(\.id), into: first.id, store: store)
+            if !failed.isEmpty {
+                errorMessage = "Could not remove \(failed.count) merged recording(s). Their text is in the merged recording, so you can delete them by hand."
+            }
+        } catch { errorMessage = "Could not remove a merged recording. The merge could not be noted, so the old recordings were kept. You can delete them by hand." }
         await reload()
         await finishCutting(ids: [first.id], job: job, summaryBackend: summaryBackend)
         return true

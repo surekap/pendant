@@ -45,10 +45,19 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey { case version, exportedAt, recordings, merged }
 
     /// A recording is exported when it is a Pendant recording, it is `ready`, its audio or text has not changed for
-    /// `settleTime`, and it has at least one visible line with text. `merged` has the recordings that were merged
-    /// away, each with the recording it ended up in, if that one is in this export.
+    /// `settleTime`, and it has at least one visible line with text. A recording that was merged into another one
+    /// (it has an entry whose chain ends at a recording in the library) is never exported, also while that one is
+    /// not exported yet. `merged` has those entries, and those of recordings already deleted, whose chain ends in
+    /// this export.
     public static func make(recordings: [LibraryRecording], owner: OwnerProfile, merged: [MergedRecordings.Entry], now: Date) -> LibraryExport {
-        let exported = recordings.compactMap { recording -> Recording? in
+        let library = Set(recordings.map(\.id))
+        var target: [UUID: UUID] = [:]
+        for entry in merged { target[entry.id] = entry.into } // the last entry for an id wins
+        let ends = target.keys.reduce(into: [UUID: UUID]()) { result, id in
+            if case .target(let end)? = chainEnd(of: id, in: target, library: library) { result[id] = end }
+        }
+        let mergedAway = Set(ends.filter { library.contains($0.key) && library.contains($0.value) }.keys)
+        let exported = recordings.filter { !mergedAway.contains($0.id) }.compactMap { recording -> Recording? in
             guard case .pendant = recording.source, recording.processingState == .ready else { return nil }
             let changed = recording.audioChangedAt ?? recording.createdAt
             guard now.timeIntervalSince(changed) >= settleTime else { return nil } // also false when `changed` is in the future
@@ -57,8 +66,23 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
             return Recording(id: recording.id, title: recording.title, startedAt: recording.startedAt,
                              endedAt: recording.endedAt ?? last.end, lines: lines)
         }.sorted { ($0.startedAt, $0.id.uuidString) < ($1.startedAt, $1.id.uuidString) }
-        return LibraryExport(exportedAt: now, recordings: exported,
-                             merged: mergedEntries(merged, library: Set(recordings.map(\.id)), exported: Set(exported.map(\.id))))
+        let exportedIDs = Set(exported.map(\.id))
+        let entries = ends.filter { exportedIDs.contains($0.value) }.map { MergedRecordings.Entry(id: $0.key, into: $0.value) }
+            .sorted { $0.id.uuidString < $1.id.uuidString }
+        return LibraryExport(exportedAt: now, recordings: exported, merged: entries)
+    }
+
+    private enum ChainEnd { case loop, target(UUID) }
+
+    /// Follows A into B, B into C to the last recording. Nil when `id` has no entry. A loop gives `.loop` for every
+    /// entry that leads into it: such an entry has no effect. A recording still in the library whose own entry is
+    /// stale (it ends outside the library) is where the chain stops: its stale entry takes nothing away from it.
+    private static func chainEnd(of id: UUID, in target: [UUID: UUID], library: Set<UUID>, seen: Set<UUID> = []) -> ChainEnd? {
+        guard let next = target[id] else { return nil }
+        if next == id || seen.contains(next) { return .loop }
+        guard let deeper = chainEnd(of: next, in: target, library: library, seen: seen.union([id])) else { return .target(next) }
+        if case .target(let end) = deeper, library.contains(next), !library.contains(end) { return .target(next) }
+        return deeper
     }
 
     private static func lines(of recording: LibraryRecording, owner: OwnerProfile) -> [Line] {
@@ -76,33 +100,19 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
         }
     }
 
-    /// Follows chains (A into B, then B into C gives A into C and B into C) and stops at a loop. An entry whose last
-    /// target is not in this export is left out. An entry for a recording that is still in the library is stale.
-    private static func mergedEntries(_ entries: [MergedRecordings.Entry], library: Set<UUID>, exported: Set<UUID>) -> [MergedRecordings.Entry] {
-        var target: [UUID: UUID] = [:]
-        for entry in entries where !library.contains(entry.id) { target[entry.id] = entry.into } // the last entry for an id wins
-        var result: [MergedRecordings.Entry] = []
-        for (id, first) in target {
-            var current = first
-            var seen: Set<UUID> = [id]
-            var looped = false
-            while let next = target[current] {
-                if !seen.insert(current).inserted { looped = true; break }
-                current = next
-            }
-            if !looped, !seen.contains(current), exported.contains(current) { result.append(.init(id: id, into: current)) }
+    /// The one check that the library folder exists. It never creates the folder.
+    public static func requireLibraryFolder(_ root: URL) throws {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LibraryExportError.noLibrary(root.path)
         }
-        return result.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     /// Reads an existing library folder and builds the export. It changes nothing on disk, so it works while the app
     /// runs. A missing folder is an error and is not created. A folder with no `library.json` gives empty lists.
     /// A damaged `library.json` or `merged-recordings.json` throws: a silent loss would leave copies in the other program.
     public static func read(root: URL, now: Date = Date()) throws -> LibraryExport {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw CocoaError(.fileReadNoSuchFile)
-        }
+        try requireLibraryFolder(root)
         let recordings: [LibraryRecording]
         do { recordings = try LocalLibraryStore.readOnlyRecordings(in: root) } catch {
             throw LibraryExportError.unreadable("library.json cannot be read, so nothing was exported")
@@ -125,7 +135,11 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
 
 public enum LibraryExportError: Error, LocalizedError, Equatable, Sendable {
     case unreadable(String)
+    case noLibrary(String)
     public var errorDescription: String? {
-        switch self { case .unreadable(let text): text }
+        switch self {
+        case .unreadable(let text): text
+        case .noLibrary(let path): "no Pendant library at \(path)"
+        }
     }
 }

@@ -97,7 +97,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var pendantEncounterKey: String?
     /// When the audio of a Pendant recording was created or last grew, or when its text last changed after a cut or
     /// a merge. The text export waits until this is 30 minutes old. Nil for a recording from an older library: its
-    /// `createdAt` is used then.
+    /// `createdAt` is used then. Edits of text that do not change the audio, such as hiding a line or naming a
+    /// speaker, do not change it, so they go out with the next export.
     public var audioChangedAt: Date?
 
     public init(
@@ -207,6 +208,13 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     public var duration: TimeInterval? {
         guard let endedAt else { return nil }
         return max(0, endedAt.timeIntervalSince(startedAt))
+    }
+
+    /// The audio of this recording was created or grew, so it must be transcribed again. The text export leaves it out
+    /// until `audioChangedAt` is old enough.
+    public mutating func markAudioChanged(at date: Date = Date()) {
+        audioChangedAt = date
+        processingState = .captured
     }
 
     /// The time of day at `offset` seconds into the audio.
