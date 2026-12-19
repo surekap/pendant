@@ -13,8 +13,8 @@ final class StoredPageAckTrackerTests: XCTestCase {
         var tracker = StoredPageAckTracker()
         tracker.recordStored(index: 1)
         tracker.recordStored(index: 2)
-        tracker.recordFailure()
-        tracker.recordStored(index: 3)
+        tracker.recordFailure(index: 3)
+        tracker.recordStored(index: 4)
         XCTAssertEqual(tracker.ackIndex, 2, "page 3 arrived after a failure, so it must stay on the pendant")
         XCTAssertEqual(tracker.storedCount, 2)
     }
@@ -51,7 +51,7 @@ final class StoredPageAckTrackerTests: XCTestCase {
     func testAnEncryptedPageStopsFreeingButKeepsEarlierPages() {
         var tracker = StoredPageAckTracker()
         tracker.recordStored(index: 1)
-        tracker.recordEncrypted()
+        tracker.recordEncrypted(index: 2)
         tracker.recordStored(index: 3)
         XCTAssertEqual(tracker.ackIndex, 1)
         XCTAssertEqual(tracker.storedCount, 1)
@@ -60,8 +60,8 @@ final class StoredPageAckTrackerTests: XCTestCase {
 
     func testAnEncryptedFirstPageFreesNothing() {
         var tracker = StoredPageAckTracker()
-        tracker.recordEncrypted()
-        tracker.recordStored(index: 1)
+        tracker.recordEncrypted(index: 1)
+        tracker.recordStored(index: 2)
         XCTAssertNil(tracker.ackIndex)
         XCTAssertEqual(tracker.storedCount, 0)
     }
@@ -69,9 +69,9 @@ final class StoredPageAckTrackerTests: XCTestCase {
     func testAPageOutOfOrderAfterAnEncryptedPageStillFreesNothingLater() {
         var tracker = StoredPageAckTracker()
         tracker.recordStored(index: 5)
-        tracker.recordEncrypted()
+        tracker.recordEncrypted(index: 6)
         tracker.recordStored(index: 2)
-        XCTAssertEqual(tracker.ackIndex, 5, "a blocked tracker ignores later pages, so the run stays as it was")
+        XCTAssertNil(tracker.ackIndex, "page 2 arrived late, so it may not be freed")
     }
 
     func testRecordingAPageSummaryDecidesByWhatItHolds() throws {
@@ -96,5 +96,52 @@ final class StoredPageAckTrackerTests: XCTestCase {
         unread.recordStored(index: 4, summary: nil)
         XCTAssertEqual(unread.ackIndex, 2, "an encrypted page after it blocks everything from there")
         XCTAssertEqual(unread.blockReason, "a page is encrypted")
+    }
+
+    func testAnEncryptedPageOutOfOrderCancelsTheAcknowledgement() {
+        var tracker = StoredPageAckTracker()
+        [5, 9].forEach { tracker.recordStored(index: UInt64($0)) }
+        tracker.recordEncrypted(index: 6)
+        XCTAssertNil(tracker.ackIndex)
+        XCTAssertEqual(tracker.storedCount, 0)
+    }
+
+    func testALateEncryptedPageAfterAnEncryptedPageCancelsTheAcknowledgement() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 5)
+        tracker.recordEncrypted(index: 6)
+        tracker.recordEncrypted(index: 2)
+        XCTAssertNil(tracker.ackIndex)
+        XCTAssertEqual(tracker.blockReason, "a page is encrypted", "the first reason is kept")
+    }
+
+    func testAnEncryptedPageWithAnUnknownIndexCancelsTheAcknowledgement() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 5)
+        tracker.recordEncrypted(index: nil)
+        XCTAssertNil(tracker.ackIndex)
+    }
+
+    func testAFailedPageBelowTheRunCancelsTheAcknowledgement() {
+        var tracker = StoredPageAckTracker()
+        [5, 9].forEach { tracker.recordStored(index: UInt64($0)) }
+        tracker.recordFailure(index: 6)
+        XCTAssertNil(tracker.ackIndex)
+        XCTAssertEqual(tracker.storedCount, 0)
+    }
+
+    func testAFailureWithAnUnknownIndexCancelsTheAcknowledgement() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 5)
+        tracker.recordFailure(index: nil)
+        XCTAssertNil(tracker.ackIndex)
+    }
+
+    func testAFailedPageAboveTheRunKeepsEarlierPages() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 5)
+        tracker.recordFailure(index: 6)
+        XCTAssertEqual(tracker.ackIndex, 5)
+        XCTAssertEqual(tracker.storedCount, 1)
     }
 }

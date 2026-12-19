@@ -795,7 +795,10 @@ extension PendantClient: CBPeripheralDelegate {
                 self.restartIdleDetection()
                 if received >= self.syncStarted { self.report?.failures += 1 }
                 self.pageStoreFailureCount += 1
-                self.ackTracker.recordFailure()
+                // The failed page's index decides whether earlier pages may still be freed. An absent index means 0
+                // (protobuf3), and a payload that cannot be decoded has an unknown index.
+                let failedIndex = (try? PendantStorageBufferParser.decode(from: payload)).map { $0.pageIndex ?? 0 }
+                self.ackTracker.recordFailure(index: failedIndex)
                 self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
                 self.lastEvent = self.pageVaultError ?? "Local page vault error"
             }
