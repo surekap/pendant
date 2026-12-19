@@ -22,7 +22,7 @@ struct AppShellView: View {
                 Label(destination.title, systemImage: destination.symbol)
                     .tag(destination)
             }
-            .navigationTitle("Less Limitless")
+            .navigationTitle(AppIdentity.displayName)
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     SidebarActivity()

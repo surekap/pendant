@@ -434,7 +434,7 @@ struct DayTimelineView: View {
         for block in blocks {
             let recording = block.recording
             guard let path = recording.mediaRelativePath, loadedPath[recording.id] != path else { continue }
-            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("LessLimitless/levels")
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("\(AppIdentity.libraryFolderName)/levels")
             // The cache is looked at first: asking for the audio may mean decoding it from the pendant's pages.
             var profile = await Task.detached(priority: .utility) { AudioLevels.cachedProfile(cacheKey: path, cacheDirectory: caches) }.value
             if profile == nil, let url = await library.mediaURL(for: recording) {

@@ -1,6 +1,5 @@
 import SwiftUI
 import PendantKit
-import Sparkle
 
 /// Menu bar commands. Every toolbar action is here too, with a shortcut where one is safe
 /// (no bare keys, so typing in notes or search is never hijacked).
@@ -10,13 +9,9 @@ struct AppCommands: Commands {
     @ObservedObject var sync: PendantSyncCoordinator
     @ObservedObject var library: LibraryController
     @ObservedObject var settings: AppSettingsController
-    let updater: SPUUpdater
     @FocusedValue(\.recordingActions) private var recording
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            Button("Check for Updates…") { updater.checkForUpdates() }
-        }
         CommandGroup(after: .sidebar) {
             Divider()
             Button("Library") { navigation.destination = .library }.keyboardShortcut("1")

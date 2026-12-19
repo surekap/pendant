@@ -102,7 +102,7 @@ final class AppSettingsController: ObservableObject {
         static let onlineAcknowledgedHost = "LessLimitless.onlineAudioAcknowledgedHost"
         static let onlineKeyAccount = "elevenlabs-api-key"
         static let providerKeyAccount = "optional-llm-api-key"
-        static let service = "app.lesslimitless"
+        static let service = AppIdentity.bundleIdentifier
     }
 
     init() {
@@ -314,8 +314,7 @@ final class AppSettingsController: ObservableObject {
     }
 
     static let modelStore = WhisperModelStore(
-        directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LessLimitless/models")
+        directory: AppIdentity.libraryRoot().appendingPathComponent("models", isDirectory: true)
     )
 
     /// First run: the engine ships with the app but no model has been downloaded yet.

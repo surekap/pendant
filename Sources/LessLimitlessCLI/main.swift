@@ -2,7 +2,7 @@ import Domain
 import Foundation
 import PendantKit
 
-// lesslimitless: read and edit the Less Limitless library. JSON on stdout, errors on stderr.
+// lesslimitless: read and edit the Pendant library. JSON on stdout, errors on stderr.
 
 struct CLIError: Error { let message: String }
 
@@ -238,8 +238,7 @@ func findTask(_ text: String?, in recordings: [LibraryRecording]) throws -> (Lib
 
 func run(_ raw: [String]) async throws {
     var raw = raw
-    var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("LessLimitless", isDirectory: true)
+    var root = AppIdentity.libraryRoot()
     if let flag = raw.firstIndex(of: "--library") {
         guard flag + 1 < raw.count else { throw CLIError(message: "--library needs a value") }
         root = URL(fileURLWithPath: raw[flag + 1], isDirectory: true)

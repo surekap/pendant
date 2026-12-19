@@ -33,10 +33,9 @@ var targets: [Target] = [
 #if !os(Linux)
 products.append(.executable(name: "LessLimitlessApp", targets: ["LessLimitlessApp"]))
 packageDependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5"))
-packageDependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"))
 targets.append(.executableTarget(
     name: "LessLimitlessApp",
-    dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio"), .product(name: "Sparkle", package: "Sparkle")],
+    dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio")],
     path: "Sources/LessLimitlessApp"
 ))
 #endif

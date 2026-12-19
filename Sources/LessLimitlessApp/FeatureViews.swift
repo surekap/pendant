@@ -391,8 +391,7 @@ struct RecordView: View {
             ? .systemAudio
             : .application(selectedApplication!)
         let request = MacAudioCaptureRequest(source: source, includeMicrophone: includeMicrophone)
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LessLimitless", isDirectory: true)
+        let root = AppIdentity.libraryRoot()
             .appendingPathComponent("MacCapture", isDirectory: true)
         Task { await capture.start(request: request, under: root) }
     }
@@ -633,7 +632,7 @@ struct SpeakersView: View {
                                     }
                                 }
                             }
-                            Text("Naming a speaker teaches Less Limitless the voice, on this Mac. Later recordings from the same person get the name guessed, and you confirm it. Older recordings are learned in the background.")
+                            Text("Naming a speaker teaches Pendant the voice, on this Mac. Later recordings from the same person get the name guessed, and you confirm it. Older recordings are learned in the background.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -859,7 +858,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {
-                LabeledContent("Library", value: "Application Support/LessLimitless")
+                LabeledContent("Library", value: "Application Support/\(AppIdentity.libraryFolderName)")
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([library.libraryFolder]) }
             }
             Section("Mac audio") {

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, sign, optionally notarize, and optionally package Less Limitless.
+# Build, sign, optionally notarize, and optionally package Pendant.
 # Credentials are deliberately supplied through the keychain/arguments, never this file.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Less Limitless"
+APP_NAME="Pendant"
 EXECUTABLE="LessLimitlessApp"
 CLI="lesslimitless"
 CONFIGURATION="release"
@@ -17,6 +17,7 @@ MAKE_DMG=0
 NOTARIZE=0
 RUN_TESTS=0
 SKIP_WHISPER=0
+INSTALL=0
 # whisper.cpp is built from source, not taken from Homebrew: Homebrew's build has no Core ML, which runs the encoder
 # on the Neural Engine. The tag is what Homebrew shipped when this was written; change it here to update.
 WHISPER_TAG="v1.9.5"
@@ -31,11 +32,13 @@ Options:
   --identity IDENTITY     Developer ID Application signing identity. Default: ad-hoc (-).
   --version VERSION       Override CFBundleShortVersionString in the built bundle.
   --build BUILD           Override CFBundleVersion in the built bundle.
-  --dmg                   Create dist/Less-Limitless.dmg.
+  --dmg                   Create dist/Pendant.dmg.
   --notarize              Submit the app/DMG with xcrun notarytool and staple it.
   --notary-profile NAME   notarytool keychain profile (or set NOTARY_PROFILE).
   --test                  Run swift test before building.
   --skip-whisper          Do not build and bundle whisper.cpp (faster local iteration).
+  --install               Copy dist/Pendant.app to /Applications/Pendant.app after the signature check.
+                          Stops with an error if Pendant is running.
   --help                  Show this help.
 
 Environment:
@@ -61,6 +64,7 @@ while (($#)); do
     --notary-profile) NOTARY_PROFILE="${2:?missing profile}"; shift ;;
     --test) RUN_TESTS=1 ;;
     --skip-whisper) SKIP_WHISPER=1 ;;
+    --install) INSTALL=1 ;;
     --help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -132,13 +136,6 @@ install_name_tool -id "@rpath/$OPUS_NAME" "$FRAMEWORKS/$OPUS_NAME"
 
 SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME" "$CONTENTS/MacOS/$CLI")
 
-# Sparkle (in-app updates). ditto keeps the framework's symlinks; nested code is signed inside-out.
-SPARKLE="$FRAMEWORKS/Sparkle.framework"
-ditto "$BIN_DIR/Sparkle.framework" "$SPARKLE"
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$CONTENTS/MacOS/$EXECUTABLE"
-SIGN_TARGETS+=("$SPARKLE/Versions/B/XPCServices/Installer.xpc" "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
-  "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE")
-
 if (( ! SKIP_WHISPER )); then
   RESOURCES="$CONTENTS/Resources"
 
@@ -204,9 +201,18 @@ else
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 
+if (( INSTALL )); then
+  if pgrep -x "$EXECUTABLE" >/dev/null; then
+    echo "error: $EXECUTABLE is running. Quit $APP_NAME and run the install again." >&2; exit 1
+  fi
+  rm -rf "/Applications/$APP_NAME.app"
+  ditto "$APP" "/Applications/$APP_NAME.app"
+  echo "Installed: /Applications/$APP_NAME.app"
+fi
+
 OUTPUT="$APP"
 if (( MAKE_DMG )); then
-  DMG="$DIST/Less-Limitless.dmg"
+  DMG="$DIST/Pendant.dmg"
   STAGE="$DIST/dmg-stage"
   rm -rf "$STAGE" "$DMG"
   mkdir -p "$STAGE"

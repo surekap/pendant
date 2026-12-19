@@ -7,11 +7,11 @@
     <key>CFBundleExecutable</key>
     <string>LessLimitlessApp</string>
     <key>CFBundleIdentifier</key>
-    <string>app.lesslimitless.mac</string>
+    <string>capital.sureka.pendant</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Less Limitless</string>
+    <string>Pendant</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -25,17 +25,13 @@
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>Less Limitless uses Bluetooth to connect directly to your pendant and copy recordings to this Mac.</string>
+    <string>Pendant uses Bluetooth to connect directly to your pendant and copy recordings to this Mac.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Less Limitless will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
+    <string>Pendant will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
-    <string>Less Limitless adds a task to Reminders when you choose Add to Reminders.</string>
+    <string>Pendant adds a task to Reminders when you choose Add to Reminders.</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Less Limitless uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
-    <key>SUFeedURL</key>
-    <string>https://github.com/Shadester/lesslimitless/releases/latest/download/appcast.xml</string>
-    <key>SUPublicEDKey</key>
-    <string>jwEyASs8IQdPCENcI4tojw4RPKNRHpGWLs+Lo8Pe8e4=</string>
+    <string>Pendant uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

@@ -1,6 +1,8 @@
-# Less Limitless
+# Pendant
 
-A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode project), libopus, whisper.cpp, FluidAudio, Sparkle. Keep features local-first and non-destructive, never call Limitless endpoints, and add tests for protocol, storage or processing changes.
+This is a private fork of the Less Limitless app (see `LICENSE` for the original author). It is called Pendant, has bundle identifier `capital.sureka.pendant`, and keeps its library in `~/Library/Application Support/Pendant`, separate from the original app. `AppIdentity` (in `Sources/Domain`) holds these names; use it, never a hardcoded folder. The Swift targets and executables keep their old names (`LessLimitlessApp`, `lesslimitless`).
+
+A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode project), libopus, whisper.cpp, FluidAudio. There is no in-app updater. Keep features local-first and non-destructive, never call Limitless endpoints, and add tests for protocol, storage or processing changes.
 
 ## Layout
 
@@ -15,45 +17,16 @@ A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode
 
 ```sh
 swift test                         # what CI runs
-./scripts/build-macos.sh --debug   # dist/Less Limitless.app; needs brew install opus pkg-config cmake
+./scripts/build-macos.sh --debug   # dist/Pendant.app; needs brew install opus pkg-config cmake
 ```
 
-- The process is named `LessLimitlessApp`, not "Less Limitless". Quit it with `pkill -x LessLimitlessApp` before relaunching. Otherwise `open` just focuses the old copy and you test stale code.
+- The process is named `LessLimitlessApp`, not "Pendant". Quit it with `pkill -x LessLimitlessApp` before relaunching. Otherwise `open` just focuses the old copy and you test stale code.
 - `LESSLIMITLESS_LIBRARY=/some/dir` runs the app on another library folder (the CLI has `--library DIR`). Use it for demos and screenshots. A `HOME` override does not work, and the app would read the real library.
 - The README screenshots show a made-up library (Swedish and English meetings). Do not use real recordings. `screencapture` from an agent terminal is blocked by macOS Screen Recording permission, so capture by hand.
 
-## Releasing
+## Installing
 
-The version comes from the git tag. Keep `CFBundleShortVersionString` and `CFBundleVersion` in `Resources/Info.plist` and the `--version` example in the README equal to it.
-
-1. Commit, then `git tag -a vX.Y.Z -m "X.Y.Z"`.
-2. Push `main` and the tag (ask the user first; never push on your own).
-3. `gh workflow run release.yml --ref vX.Y.Z`. The workflow is manual only: a tag push alone does nothing. It tests (`swift test -c release`), builds, signs, notarizes, staples, signs the Sparkle appcast and publishes the GitHub release.
-4. `gh run watch <id>`, then check the release has `Less-Limitless.dmg` and `appcast.xml`.
-
-To redo a tag that was not released: cancel the run, `git push origin :refs/tags/vX.Y.Z`, re-tag, push, run the workflow again.
-
-Repository secrets:
-
-| Secret | Purpose |
-| --- | --- |
-| `BUILD_CERTIFICATE_BASE64` | Base64 Developer ID Application `.p12` |
-| `P12_PASSWORD` | Password for the `.p12` |
-| `KEYCHAIN_PASSWORD` | Temporary CI keychain password |
-| `APPLE_API_KEY_BASE64` | Base64 App Store Connect API `.p8` key |
-| `APPLE_API_KEY_ID` | API key ID |
-| `APPLE_API_ISSUER_ID` | Issuer ID |
-| `SPARKLE_ED_PRIVATE_KEY` | Private key that signs updates |
-
-Signed local build: `./scripts/build-macos.sh --identity "Developer ID Application: Your Name (TEAMID)" --version X.Y.Z --build 1 --dmg --test`. To notarize, create an `xcrun notarytool` Keychain profile and add `--notary-profile lesslimitless-notary --notarize`. The script embeds `libopus`, rewrites its load path, signs nested code first, verifies the signature and staples the result. It never stores Apple credentials.
-
-Sparkle reads `appcast.xml` from the latest GitHub Release (feed URL and public key are in `Info.plist`). To make the signing key, once:
-
-```sh
-.build/artifacts/sparkle/Sparkle/bin/generate_keys             # prints the public key for Resources/Info.plist
-.build/artifacts/sparkle/Sparkle/bin/generate_keys -x sparkle.key
-gh secret set SPARKLE_ED_PRIVATE_KEY < sparkle.key && rm sparkle.key
-```
+There is no release process. `./scripts/build-macos.sh --install` builds `dist/Pendant.app` and copies it to `/Applications/Pendant.app` after the signature check. It stops with an error if `LessLimitlessApp` is running. Never push without asking the user first.
 
 ## Things that are not obvious
 

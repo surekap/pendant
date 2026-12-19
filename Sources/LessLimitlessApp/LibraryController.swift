@@ -40,9 +40,7 @@ final class LibraryController: ObservableObject {
 
     init() {
         // LESSLIMITLESS_LIBRARY: use another folder, for screenshots and tests, so the real library is never touched.
-        let root = ProcessInfo.processInfo.environment["LESSLIMITLESS_LIBRARY"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("LessLimitless", isDirectory: true)
+        let root = AppIdentity.libraryRoot()
         rootURL = root
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
         do { store = try LocalLibraryStore(rootURL: root) }
@@ -85,7 +83,7 @@ final class LibraryController: ObservableObject {
         activities.first { $0.recordingID == recordingID }
     }
 
-    private static let log = Logger(subsystem: "app.lesslimitless", category: "transcription")
+    private static let log = Logger(subsystem: AppIdentity.bundleIdentifier, category: "transcription")
 
     private func begin(_ kind: Activity.Kind, recording: UUID? = nil) -> UUID {
         let activity = Activity(kind: kind, recordingID: recording)

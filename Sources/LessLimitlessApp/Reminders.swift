@@ -11,7 +11,7 @@ enum Reminders {
     static func add(_ item: ActionItem, from recording: LibraryRecording?) async throws {
         let store = EKEventStore()
         guard try await store.requestFullAccessToReminders() else {
-            throw Failure(errorDescription: "Allow Less Limitless under System Settings, Privacy & Security, Reminders.")
+            throw Failure(errorDescription: "Allow Pendant under System Settings, Privacy & Security, Reminders.")
         }
         guard let list = store.defaultCalendarForNewReminders() else {
             throw Failure(errorDescription: "Reminders has no list to add to.")

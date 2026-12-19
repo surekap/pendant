@@ -1,3 +1,4 @@
+import Domain
 import AVFoundation
 import Combine
 import CoreGraphics
@@ -91,7 +92,7 @@ final class MacAudioCaptureService: NSObject, ObservableObject {
             configuration.sampleRate = 48_000
             configuration.channelCount = 2
             let newStream = SCStream(filter: filter, configuration: configuration, delegate: self)
-            try newStream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "app.lesslimitless.screen-audio"))
+            try newStream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "\(AppIdentity.bundleIdentifier).screen-audio"))
             systemWriter = writer
             streamOutput = output
             stream = newStream
@@ -209,7 +210,7 @@ private final class SegmentedAudioWriter {
     private let directory: URL
     private let segmentDuration: TimeInterval
     private let store: CaptureManifestStore
-    private let queue = DispatchQueue(label: "app.lesslimitless.segment-writer")
+    private let queue = DispatchQueue(label: "\(AppIdentity.bundleIdentifier).segment-writer")
     private let levelHandler: (Float) -> Void
     private let failureHandler: (Error) -> Void
     private var file: AVAudioFile?

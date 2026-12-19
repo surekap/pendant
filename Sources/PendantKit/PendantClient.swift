@@ -1,6 +1,7 @@
 import Synchronization
 import Combine
 import CoreBluetooth
+import Domain
 import Foundation
 
 public struct PendantCandidate: Identifiable, Hashable, Sendable {
@@ -71,7 +72,7 @@ public final class PendantClient: NSObject, ObservableObject {
     // The main actor selects the active characteristic. Late callbacks from an old
     // connection must never contribute fragments to a new page with the same index.
     private nonisolated let fragments = Mutex((source: Optional<ObjectIdentifier>.none, buffer: FragmentBuffer()))
-    private let bluetoothQueue = DispatchQueue(label: "app.lesslimitless.bluetooth", qos: .userInitiated)
+    private let bluetoothQueue = DispatchQueue(label: "\(AppIdentity.bundleIdentifier).bluetooth", qos: .userInitiated)
     private var transfer = PendantTransferMetrics()
     private var lastProgress = -Double.infinity
     private var central: CBCentralManager?
@@ -190,14 +191,7 @@ public final class PendantClient: NSObject, ObservableObject {
     private func initializePageVaultIfNeeded() {
         guard pageIngestor == nil else { return }
         do {
-            let appSupport = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let root = appSupport
-                .appendingPathComponent("LessLimitless", isDirectory: true)
+            let root = AppIdentity.libraryRoot()
                 .appendingPathComponent("RawPageVault", isDirectory: true)
             let ingestor = try PendantPageIngestor(rootURL: root)
             pageIngestor = ingestor
