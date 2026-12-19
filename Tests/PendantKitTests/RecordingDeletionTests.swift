@@ -386,4 +386,30 @@ final class RecordingDeletionTests: XCTestCase {
         XCTAssertEqual(refused.report.problem, RecordingDeletion.vaultProblem)
         XCTAssertEqual(refused.report.done, [])
     }
+
+    // MARK: - Merges
+
+    func testTheEndOfAMergedTranscriptIsKnownWhenTheAudioIsExactlyTheParts() async throws {
+        for (n, t) in [0.0, 1, 600, 601].enumerated() { try send(n, at: t) }
+        let parts = try await sync()
+        var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        try boundaries.join(at: [id(2).stableKey])
+        var joined = try await sync()[0]
+        let seconds = Double(2 * (320 + 640)) / 16_000
+        var fit = try await context().pipeline().fit(of: joined, joining: parts)
+        XCTAssertEqual(fit, .same(seconds: seconds))
+        try send(4, at: 602)
+        joined = try await sync()[0]
+        fit = try await context().pipeline().fit(of: joined, joining: parts)
+        XCTAssertEqual(fit, .longer(transcribed: seconds))
+        try send(5, at: 300)
+        joined = try await sync()[0]
+        fit = try await context().pipeline().fit(of: joined, joining: parts)
+        XCTAssertEqual(fit, .different)
+        var unclear = parts[1]
+        unclear.clockAnchors = []
+        unclear.mediaRelativePath = "PendantAudio/pendant-000000000000000000000000.wav.export/audio.wav"
+        fit = try await context().pipeline().fit(of: joined, joining: [parts[0], unclear])
+        XCTAssertEqual(fit, .unknown)
+    }
 }

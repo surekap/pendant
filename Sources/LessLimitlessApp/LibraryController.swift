@@ -456,6 +456,9 @@ final class LibraryController: ObservableObject {
                             // still right for them and only the new part is transcribed. Otherwise start over.
                             if !ClockAnchor.extends(existing.clockAnchors, by: anchors) || existing.transcriptSegments.isEmpty {
                                 latest.transcribedThrough = nil
+                                // Until then, the lines (and what is hidden) stay at the moment they were said.
+                                latest.transcriptSegments = ClockAnchor.move(latest.transcriptSegments, from: existing.clockAnchors, to: anchors)
+                                latest.englishSegments = ClockAnchor.move(latest.englishSegments, from: existing.clockAnchors, to: anchors)
                             }
                         }
                     }
@@ -623,9 +626,9 @@ final class LibraryController: ObservableObject {
             var segments = transcribed.segments
             var spanPrints: [String: [Float]] = [:]
             var spanList: [SpeakerSpan]?
-            // Incremental: the lines before the new part stay exactly as they are, and only the new lines are added.
-            let kept = tailStart.map { start in recording.transcriptSegments.filter { $0.endTime <= start } } ?? []
-            if tailStart != nil { segments = segments.filter { $0.startTime >= (tailStart ?? 0) - 0.5 } }
+            // Incremental: the lines before the new part stay as they are when the result is saved; only new lines are added.
+            if let tailStart { segments = segments.filter { $0.startTime >= tailStart - 0.5 } }
+            var voices: [SpeakerSpan]?
             if !segments.isEmpty {
                 setStage("Telling speakers apart", for: activity)
                 var found = transcribed.speakers
@@ -639,22 +642,13 @@ final class LibraryController: ObservableObject {
                 } catch { Self.log.error("local speaker detection failed: \(String(describing: error), privacy: .public)") }
                 Self.log.info("speaker spans used: \(found?.count ?? -1)")
                 if let spans = found, !spans.isEmpty {
+                    voices = spans
                     segments = segments.droppingUnvoiced(spans)
-                    segments = tailStart == nil ? segments.assigningSpeakers(spans) : segments.assigningSpeakers(spans, keeping: kept)
-                } else {
-                    segments = kept + segments
                 }
                 setStage(nil, for: activity)
-            } else {
-                segments = kept
             }
-            let incrementalRun = tailStart != nil
-            // Voice prints per label, and names guessed from the voices of people named in other recordings.
-            var prints: [String: [Float]] = [:]
-            if let spans = spanList, !spanPrints.isEmpty {
-                for (id, label) in segments.labels(for: spans) { if let p = spanPrints[id] { prints[label] = p } }
-            }
-            let known = prints.isEmpty ? [:] : VoicePrints.people(in: await allRecordings().filter { $0.id != recording.id })
+            let newLines = segments, spans = voices, printOfSpan = spanPrints, localSpans = spanList ?? []
+            let known = spanPrints.isEmpty ? [:] : VoicePrints.people(in: await allRecordings().filter { $0.id != recording.id })
             try await store.update(id: recording.id) { latest in
                 // The import may have given the recording longer audio while this ran.
                 let decision = TranscriptionPolicy.decide(
@@ -665,23 +659,18 @@ final class LibraryController: ObservableObject {
                     latest.processingState = .captured
                     return
                 }
-                latest.transcriptSegments = segments
-                if incrementalRun {
-                    latest.hiddenSegmentIDs.formIntersection(Set(segments.map(\.id))) // hidden lines that are kept stay hidden
+                // Voice prints per label, and names guessed from the voices of people named in other recordings.
+                func prints(of lines: [TranscriptSegment]) -> [String: [Float]] {
+                    lines.labels(for: localSpans).reduce(into: [:]) { result, pair in result[pair.value] = printOfSpan[pair.key] }
+                }
+                if let tailStart {
+                    latest.marked = latest.marked.adding(newLines, from: tailStart, spans: spans)
                 } else {
-                    latest.hiddenSegmentIDs = [] // the lines are new
-                    latest.speakerNames = [:] // labels follow the new transcript; names found for the old ones no longer fit
-                    latest.speakerPrints = [:]
-                    latest.guessedSpeakerLabels = []
+                    let labelled = spans.map(newLines.assigningSpeakers) ?? newLines
+                    // "Transcribe Again" starts clean. When the app does it by itself, the user's marks stay.
+                    latest.marked = incremental ? latest.marked.replaced(by: labelled, prints: prints(of: labelled)) : MarkedTranscript(lines: labelled)
                 }
-                // An incremental run keeps its old labels, so a label it already has keeps its print.
-                latest.speakerPrints.merge(prints) { old, _ in old }
-                let unnamed = prints.filter { latest.speakerNames[$0.key]?.isEmpty ?? true }
-                for (label, name) in VoicePrints.guessNames(prints: unnamed, people: known) {
-                    Self.log.info("voice print: \(label, privacy: .public) looks like a known person")
-                    latest.speakerNames[label] = name
-                    latest.guessedSpeakerLabels.insert(label)
-                }
+                latest.marked.recognise(prints: prints(of: latest.transcriptSegments), people: known)
                 latest.englishSegments = [] // a translation of the old transcript no longer fits
                 latest.language = transcribed.language ?? latest.language
                 latest.transcribedThrough = audioSeconds
@@ -1354,18 +1343,20 @@ extension LibraryController {
         guard let (ids, cuts) = made else { return nil }
 
         let hadTranscript = recording.processingState == .ready
-        let pieces = recording.transcriptSegments.cut(at: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
+        // As saved now: the user may have hidden or named something since.
+        let current = await store.recordings().first { $0.id == recording.id } ?? recording
+        let pieces = current.marked.cut(at: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
         let changedAt = Date() // every piece has new audio or a divided transcript: the text export waits for it to settle
         for (index, id) in ids.enumerated() {
             do {
                 try await store.update(id: id) { latest in
                     latest.audioChangedAt = changedAt
-                    if hadTranscript {
-                        latest.transcriptSegments = pieces[index]
+                    if !current.transcriptSegments.isEmpty || hadTranscript {
+                        latest.marked = pieces[index]
                         latest.englishSegments = []
-                        latest.language = recording.language
-                        latest.processingState = .ready
+                        latest.language = current.language
                     }
+                    if hadTranscript { latest.processingState = .ready }
                     // A part the user cut away from a conversation is not transcribed unless they ask for it.
                     let skipped = (index < cuts.count && cuts[index].request.skipBefore)
                         || (index > 0 && cuts[index - 1].request.skipAfter)
@@ -1548,7 +1539,15 @@ extension LibraryController {
 
         // The earliest recording took the joined audio. Give it everything the others had, then drop them.
         let allTranscribed = chosen.allSatisfy { $0.processingState == .ready }
-        let transcript = zip(chosen, [0.0] + plan.offsets).flatMap { recording, offset in recording.transcriptSegments.shifted(by: offset) }
+        let after = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
+        let fit = await Task.detached(priority: .utility) { () -> JoinedAudio in
+            guard let joined = after.library.first(where: { $0.id == first.id }), let pipeline = try? after.pipeline() else { return .unknown }
+            return pipeline.fit(of: joined, joining: chosen)
+        }.value
+        // The marks as saved now: the user may have hidden or named something since.
+        let transcript = MarkedTranscript.joined(zip(chosen, [0.0] + plan.offsets).map { old, offset in
+            ((after.library.first { $0.id == old.id } ?? old).marked, offset)
+        })
         let items = chosen.flatMap(\.actionItems).map {
             ActionItem(id: $0.id, text: $0.text, owner: $0.owner, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom, sentToReminders: $0.sentToReminders)
         }
@@ -1559,11 +1558,15 @@ extension LibraryController {
         do {
             try await store.update(id: first.id) { latest in
                 latest.audioChangedAt = changedAt // joined audio and text: the text export waits for it to settle
+                latest.englishSegments = []
+                latest.marked = transcript
                 if allTranscribed {
-                    latest.englishSegments = []
-                    latest.transcriptSegments = transcript
-                    latest.transcribedThrough = nil // made of several transcripts: no single end to continue from
-                    latest.processingState = .ready
+                    switch fit {
+                    case .same(let seconds): (latest.transcribedThrough, latest.processingState) = (seconds, .ready)
+                    case .longer(let seconds): (latest.transcribedThrough, latest.processingState) = (seconds, .captured)
+                    case .different: (latest.transcribedThrough, latest.processingState) = (nil, .captured)
+                    case .unknown: (latest.transcribedThrough, latest.processingState) = (nil, .ready)
+                    }
                 }
                 latest.generatedArtifacts = []
                 latest.actionItems = items

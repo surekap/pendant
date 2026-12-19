@@ -232,7 +232,7 @@ extension Array where Element == TranscriptSegment {
             for span in spans where overlap(line, span) > 0 { votes[span.id, default: [:]][label, default: 0] += overlap(line, span) }
         }
         var labelOf: [String: String] = votes.compactMapValues { $0.max { $0.value < $1.value }?.key }
-        var next = (old.compactMap(\.speaker).compactMap { Int($0.replacingOccurrences(of: "Speaker ", with: "")) }.max() ?? 0) + 1
+        var next = old.compactMap(\.speaker).nextSpeakerNumber
         return old + map { line in
             var best: (id: String, time: TimeInterval)?
             for span in spans where overlap(line, span) > 0 {

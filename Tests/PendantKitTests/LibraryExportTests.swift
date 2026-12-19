@@ -131,6 +131,19 @@ final class LibraryExportTests: XCTestCase {
         XCTAssertEqual(lines.map(\.isOwner), [false, false, false, false, true])
     }
 
+    func testAMergeNeverGivesTheWordsOfOnePersonToAnother() {
+        let mine = MarkedTranscript(lines: [line(0, 1, "mine", speaker: "Speaker 1"), line(1, 2, "theirs", speaker: "Speaker 2")], names: ["Speaker 1": "Alex"])
+        let other = MarkedTranscript(lines: [line(0, 1, "a stranger", speaker: "Speaker 1"), line(1, 2, "mine too", speaker: "Speaker 2"), line(2, 3, "a friend", speaker: "Speaker 3")],
+                                     names: ["Speaker 2": "Alex", "Speaker 3": "Robin"])
+        for parts in [[mine, other], [other, mine], [other, mine, other]] {
+            var merged = recording(segments: [])
+            merged.marked = .joined(parts.enumerated().map { ($0.element, Double($0.offset) * 10) })
+            let lines = make([merged], owner: OwnerProfile(name: "Alex")).recordings[0].lines
+            XCTAssertEqual(Set(lines.filter(\.isOwner).map(\.text)), ["mine", "mine too"])
+            XCTAssertEqual(Set(lines.filter { !$0.isOwner }.map(\.text)), ["theirs", "a stranger", "a friend"])
+        }
+    }
+
     func testNobodyIsTheOwnerWhenNoOneIsMarked() {
         var r = recording(segments: [line(1, 2, "a", speaker: "Speaker 1")])
         r.speakerNames = ["Speaker 1": "Robin"]

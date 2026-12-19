@@ -293,6 +293,20 @@ public struct PendantVaultSessionPipeline {
     func pageHolders(of recordings: [LibraryRecording]) -> PageHolders { PageHolders(recordings, in: pageMap()) }
     func pageMap() -> VaultPageMap { metadataSessions().map }
 
+    /// How the audio of `joined` fits the audio that `parts` had before the merge.
+    public func fit(of joined: LibraryRecording, joining parts: [LibraryRecording]) -> JoinedAudio {
+        let map = pageMap()
+        var before: [VaultPage] = []
+        for part in parts {
+            guard case .exact(let pages) = map.pages(of: part) else { return .unknown }
+            before += pages
+        }
+        guard case .exact(let after) = map.pages(of: joined) else { return .unknown }
+        guard after.starts(with: before) else { return .different }
+        let seconds = Double(before.reduce(0) { $0 + $1.samples }) / Double(OpusDecoder.sampleRate)
+        return after.count == before.count ? .same(seconds: seconds) : .longer(transcribed: seconds)
+    }
+
     /// Pages of recordings whose audio was deleted by an older version, which did not note the pages: they must not
     /// come back either. Pages that a recording with audio holds are left out.
     public func unnotedPagesOfDeletedAudio() -> [DeletedPage] {
@@ -574,4 +588,16 @@ public struct PendantVaultSessionPipeline {
             runID = identity.runID
         }
     }
+}
+
+/// The audio of a merged recording, compared with the audio its parts were transcribed from.
+public enum JoinedAudio: Equatable, Sendable {
+    /// Exactly the parts, one after another.
+    case same(seconds: TimeInterval)
+    /// The parts, and then pages that arrived since. The transcript is complete up to `transcribed`.
+    case longer(transcribed: TimeInterval)
+    /// Pages are there that no part had, before or between the others: all of it must be transcribed.
+    case different
+    /// The stored facts do not say it.
+    case unknown
 }

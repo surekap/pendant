@@ -22,12 +22,14 @@ public enum VoicePrints {
 
     /// One print per person: the mean of that name's confirmed voices. A guessed name never counts, so a wrong
     /// guess cannot teach the next one.
-    public static func people(in recordings: [LibraryRecording]) -> [String: [Float]] {
+    public static func people(in recordings: [LibraryRecording]) -> [String: [Float]] { people(in: recordings.map(\.marked)) }
+
+    static func people(in transcripts: [MarkedTranscript]) -> [String: [Float]] {
         var sums: [String: [Float]] = [:]
-        for recording in recordings {
-            for (label, print) in recording.speakerPrints {
-                guard !recording.guessedSpeakerLabels.contains(label),
-                      let name = recording.speakerNames[label], !name.isEmpty, let v = unit(print) else { continue }
+        for transcript in transcripts {
+            for (label, print) in transcript.prints {
+                guard !transcript.guessed.contains(label),
+                      let name = transcript.names[label], !name.isEmpty, let v = unit(print) else { continue }
                 if let sum = sums[name] {
                     guard sum.count == v.count else { continue }
                     sums[name] = zip(sum, v).map(+)
