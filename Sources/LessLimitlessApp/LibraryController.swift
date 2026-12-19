@@ -375,10 +375,9 @@ final class LibraryController: ObservableObject {
                     assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds)
                 )
                 let report = pipeline.describeForLibrary(skippingEncounterKeys: deletedKeys)
-                // Pages that belong to no recording (silent ones, and those of deleted recordings) are not kept.
-                let removed = (try? pipeline.removeUnownedPages(
-                    skippedArchiveIDs: Set(report.skippedEmptySessions.map(\.archiveID)), deletedKeys: deletedKeys,
-                    receivedBefore: Date().addingTimeInterval(-86_400)
+                // Only the pages of recordings the user deleted are removed. Silent pages stay on the Mac.
+                let removed = (try? pipeline.removePagesOfDeletedRecordings(
+                    deletedKeys: deletedKeys, receivedBefore: Date().addingTimeInterval(-86_400)
                 )) ?? 0
                 return (report, removed)
             }.value

@@ -47,4 +47,51 @@ final class StoredPageAckTrackerTests: XCTestCase {
     func testNothingStoredMeansNothingToAcknowledge() {
         XCTAssertNil(StoredPageAckTracker().ackIndex)
     }
+
+    func testAnEncryptedPageStopsFreeingButKeepsEarlierPages() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 1)
+        tracker.recordEncrypted()
+        tracker.recordStored(index: 3)
+        XCTAssertEqual(tracker.ackIndex, 1)
+        XCTAssertEqual(tracker.storedCount, 1)
+        XCTAssertEqual(tracker.blockReason, "a page is encrypted")
+    }
+
+    func testAnEncryptedFirstPageFreesNothing() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordEncrypted()
+        tracker.recordStored(index: 1)
+        XCTAssertNil(tracker.ackIndex)
+        XCTAssertEqual(tracker.storedCount, 0)
+    }
+
+    func testAPageOutOfOrderAfterAnEncryptedPageStillFreesNothingLater() {
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 5)
+        tracker.recordEncrypted()
+        tracker.recordStored(index: 2)
+        XCTAssertEqual(tracker.ackIndex, 5, "a blocked tracker ignores later pages, so the run stays as it was")
+    }
+
+    func testRecordingAPageSummaryDecidesByWhatItHolds() throws {
+        let plain = FlashPageSummary(timestamp: 1, bootUptime: nil, chunks: [])
+        let encrypted = FlashPageSummary(timestamp: 1, bootUptime: nil, chunks: [
+            FlashPageChunk(timeOffset: nil, audioData: FlashPageAudio(
+                pcmOmni: nil, pcmDirectional: nil, pcmBeamforming: nil, codecBeamforming: nil,
+                codecManualBeamforming: nil, pcmManualBeamforming: nil, didStartRecording: nil, didStopRecording: nil,
+                codecType: nil, numFrames: nil, degreeArrival: nil, hasEncryptedCodecPayload: true))
+        ])
+        var tracker = StoredPageAckTracker()
+        tracker.recordStored(index: 1, summary: plain)
+        tracker.recordStored(index: 2, summary: encrypted)
+        tracker.recordStored(index: 3, summary: plain)
+        XCTAssertEqual(tracker.ackIndex, 1)
+
+        var unread = StoredPageAckTracker()
+        unread.recordStored(index: 1, summary: plain)
+        unread.recordStored(index: 2, summary: nil)
+        unread.recordStored(index: 3, summary: plain)
+        XCTAssertEqual(unread.ackIndex, 1, "a page that could not be read may be encrypted, so it and later pages stay")
+    }
 }

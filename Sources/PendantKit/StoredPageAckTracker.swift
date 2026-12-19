@@ -27,6 +27,23 @@ struct StoredPageAckTracker {
         storedCount += 1
     }
 
+    /// An encrypted page was stored. The pendant must keep it, and everything after it, because the
+    /// delete command frees every page up to an index. Earlier pages stay eligible.
+    mutating func recordEncrypted() {
+        if !blocked { blockReason = "a page is encrypted" }
+        blocked = true
+    }
+
+    /// A stored page, judged by what it holds: encrypted audio blocks freeing, and a page that
+    /// could not be read (`summary` is nil) may be encrypted, so it blocks too.
+    mutating func recordStored(index: UInt64?, summary: FlashPageSummary?) {
+        if let summary {
+            if summary.hasEncryptedAudio { recordEncrypted() } else { recordStored(index: index) }
+        } else {
+            recordFailure(reason: "a page could not be read")
+        }
+    }
+
     /// A page could not be stored (or had no usable index). Everything before it
     /// stays eligible, nothing after it does.
     mutating func recordFailure(reason: String = "a page could not be stored") {

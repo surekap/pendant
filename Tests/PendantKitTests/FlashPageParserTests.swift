@@ -45,6 +45,14 @@ final class FlashPageParserTests: XCTestCase {
         XCTAssertEqual(decoded.numFrames, 11)
         XCTAssertEqual(decoded.degreeArrival, 12)
         XCTAssertTrue(decoded.hasEncryptedCodecPayload)
+        XCTAssertTrue(summary.hasEncryptedAudio)
+    }
+
+    func testAPageWithoutEncryptedAudioIsNotMarkedEncrypted() throws {
+        let packets = try PageFixtures.encodedPackets(frameSizes: [960])
+        let summary = try FlashPageParser().decode(PageFixtures.flashPage(timestamp: 1, opus: packets[0]))
+        XCTAssertFalse(summary.hasEncryptedAudio)
+        XCTAssertFalse(try FlashPageParser().decode(PageFixtures.silentPage(timestamp: 1)).hasEncryptedAudio)
     }
 
     func testRejectsTruncatedLengthAndChunkLimit() throws {

@@ -12,6 +12,11 @@ public struct FlashPageSummary: Equatable, Sendable {
     public let bootUptime: UInt64?
     public let chunks: [FlashPageChunk]
 
+    /// True if any chunk carries encrypted audio. The app cannot play it, so the pendant must keep such a page.
+    public var hasEncryptedAudio: Bool {
+        chunks.contains { $0.audioData?.hasEncryptedCodecPayload == true }
+    }
+
     public init(timestamp: UInt64?, bootUptime: UInt64?, chunks: [FlashPageChunk]) {
         self.timestamp = timestamp
         self.bootUptime = bootUptime

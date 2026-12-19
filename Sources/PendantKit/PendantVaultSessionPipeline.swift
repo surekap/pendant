@@ -255,18 +255,16 @@ public struct PendantVaultSessionPipeline {
         Set(metadataSessions().sessions.compactMap { try? Self.archiveID(for: $0, ledger: ledger) })
     }
 
-    /// Deletes pages that belong to no recording: encounters with no sound (`skippedArchiveIDs`, the pendant writes
-    /// one about every six minutes while idle) and encounters of recordings the user deleted (`deletedKeys`), when
-    /// every page of them was received before `cutoff`. Encounters that failed to export, and pages that failed, are
-    /// never touched. Returns the number of pages removed.
+    /// Deletes the pages of recordings the user deleted (`deletedKeys`), when every page of the encounter was received
+    /// before `cutoff`. Silent pages are never removed here: nothing proves they hold no sound the app could not
+    /// decode, and the Mac may be the only copy. Returns the number of pages removed.
     @discardableResult
-    public func removeUnownedPages(skippedArchiveIDs: Set<String>, deletedKeys: Set<String>, receivedBefore cutoff: Date) throws -> Int {
+    public func removePagesOfDeletedRecordings(deletedKeys: Set<String>, receivedBefore cutoff: Date) throws -> Int {
         var identities: [PendantPageIdentity] = []
         for session in metadataSessions().sessions {
-            let archiveID = try Self.archiveID(for: session, ledger: ledger)
-            let unowned = !deletedKeys.isDisjoint(with: Self.pageKeys(for: session)) || skippedArchiveIDs.contains(archiveID)
+            guard !deletedKeys.isDisjoint(with: Self.pageKeys(for: session)) else { continue }
             let settled = session.contributions.allSatisfy { ledger.record(for: $0.identity).map { $0.receivedAt < cutoff } ?? false }
-            if unowned, settled { identities += session.contributions.map(\.identity) }
+            if settled { identities += session.contributions.map(\.identity) }
         }
         return identities.isEmpty ? 0 : try ledger.remove(identities)
     }

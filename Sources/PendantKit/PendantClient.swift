@@ -50,6 +50,9 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Pages the pendant sent flagged as unreadable (no data, error code set) during this sync. They are skipped,
     /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
     public private(set) var syncPagesFlagged = 0
+    /// Encrypted pages received by the latest sync. They stay on the pendant. Reset when the next sync starts,
+    /// not when this one ends, so the app can read it afterwards.
+    @Published public private(set) var encryptedPagesInLastSync = 0
     @Published public private(set) var lastCleanup: String?
     private var history: PendantSyncHistory?
     private var syncing = false
@@ -233,6 +236,7 @@ public final class PendantClient: NSObject, ObservableObject {
         syncPagesReceived = 0
         syncPagesNew = 0
         syncPagesFlagged = 0
+        encryptedPagesInLastSync = 0
         transfer = PendantTransferMetrics()
         lastProgress = -.infinity
         syncGate = PendantSyncGate()
@@ -739,7 +743,7 @@ extension PendantClient: CBPeripheralDelegate {
                     self.restartIdleDetection()
                     if case .stored = ingestion.result { self.storedPageCount += 1 }
                     if self.report == nil || self.report?.outstandingPage != nil {
-                        if ingestion.summary != nil {
+                        if let summary = ingestion.summary, !summary.hasEncryptedAudio {
                             switch ingestion.result {
                             case .stored(let record), .duplicate(let record): self.livePages.append(record)
                             }
@@ -757,8 +761,9 @@ extension PendantClient: CBPeripheralDelegate {
                     self.report?.note(index: ingestion.storageBuffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: stored - received)
                     // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
                     if self.report?.outstandingPage == nil {
-                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0)
+                        self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0, summary: ingestion.summary)
                     }
+                    if ingestion.summary?.hasEncryptedAudio == true { self.encryptedPagesInLastSync += 1 }
                     self.syncPagesReceived += 1
                     if case .stored = ingestion.result { self.syncPagesNew += 1 }
                     self.publishProgress(payload.count, ingestion.summary == nil
