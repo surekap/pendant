@@ -74,13 +74,16 @@ public struct RecordingDeletion: Sendable {
     public static let registryProblem = "The list of deleted pages could not be saved, so nothing was deleted."
     public static let vaultProblem = "The stored Pendant pages could not be opened, so nothing was deleted."
 
+    public static let chosenPagesProblem = "Its Pendant pages are not exactly the ones you chose, so it was not deleted."
+
     let store: LocalLibraryStore
     public init(store: LocalLibraryStore) { self.store = store }
 
     /// `deleted` is the list to add to; the changed list comes back with the report. `pipeline` is nil when the vault
-    /// could not be opened: then recordings from the Pendant are not deleted.
+    /// could not be opened: then recordings from the Pendant are not deleted. With `expected`, a recording from the
+    /// Pendant is deleted only if it has exactly these pages.
     public func delete(
-        _ ids: [UUID], part: Part, deleted: DeletedEncounterRegistry, pipeline: PendantVaultSessionPipeline?
+        _ ids: [UUID], part: Part, expecting expected: [PendantPageIdentity]? = nil, deleted: DeletedEncounterRegistry, pipeline: PendantVaultSessionPipeline?
     ) async -> (report: Report, deleted: DeletedEncounterRegistry) {
         var report = Report(), registry = deleted
         let all = await store.recordings()
@@ -98,13 +101,18 @@ public struct RecordingDeletion: Sendable {
                 }
                 let mine: [VaultPage]
                 switch holders!.pages(of: id) {
-                case .exact(let pages): mine = pages
+                case .exact(let pages), .matched(let pages, _): mine = pages
                 case .uncertain:
                     // Without the pages the audio would come back at once, so "delete the audio" must not pretend.
                     if part == .audioOnly { report.failed.append(id); continue }
                     mine = []
                     kept = true
                 case nil: mine = map.pagesOfDeletedAudio(of: recording) // only its text is left
+                }
+                if let expected, mine.map(\.identity) != expected {
+                    report.problem = Self.chosenPagesProblem
+                    report.failed.append(id)
+                    continue
                 }
                 var others = holders!
                 others.release(id)

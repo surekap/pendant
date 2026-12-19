@@ -285,7 +285,7 @@ public struct PendantVaultSessionPipeline {
     public func removeDeletedPages(receivedBefore cutoff: Date? = nil) throws -> Int {
         guard let deleted, !deleted.isEmpty else { return 0 }
         let candidates = ledger.records.filter { record in
-            (cutoff.map { record.receivedAt < $0 } ?? true) && deleted.contains(record.identity)
+            (cutoff.map { record.receivedAt < $0 } ?? true) && deleted.contains(record.identity, rawPageHash: record.rawPageHash)
         }.map(\.identity)
         guard !candidates.isEmpty else { return 0 }
         let holders = pageHolders(of: library)
@@ -301,22 +301,23 @@ public struct PendantVaultSessionPipeline {
         let map = pageMap()
         var before: [VaultPage] = []
         for part in parts {
-            guard case .exact(let pages) = map.pages(of: part) else { return .unknown }
+            guard let pages = map.pages(of: part).known else { return .unknown }
             before += pages
         }
-        guard case .exact(let after) = map.pages(of: joined) else { return .unknown }
+        guard let after = map.pages(of: joined).known else { return .unknown }
         guard after.starts(with: before) else { return .different }
         let seconds = Double(before.reduce(0) { $0 + $1.samples }) / Double(OpusDecoder.sampleRate)
         return after.count == before.count ? .same(seconds: seconds) : .longer(transcribed: seconds)
     }
 
     /// Pages of recordings whose audio was deleted by an older version, which did not note the pages: they must not
-    /// come back either. Pages that a recording with audio holds are left out.
+    /// come back either. Pages that a recording with audio holds are left out. So is a page with the number of a page
+    /// that is noted already: that one was the old audio, and this is new.
     public func unnotedPagesOfDeletedAudio() -> [DeletedPage] {
         let textOnly = library.filter { $0.mediaRelativePath == nil }
         guard textOnly.contains(where: { if case .pendant = $0.source { return true } else { return false } }) else { return [] }
         let map = pageMap()
-        let pages = textOnly.flatMap(map.pagesOfDeletedAudio(of:)).filter { !(deleted?.contains($0.identity, key: $0.key) ?? false) }
+        let pages = textOnly.flatMap(map.pagesOfDeletedAudio(of:)).filter { !(deleted?.notes($0.identity, key: $0.key) ?? false) }
         guard !pages.isEmpty else { return [] }
         let holders = PageHolders(library, in: map)
         return pages.filter { !holders.mayBeHeld($0.identity) }.map(\.deleted)
@@ -411,8 +412,9 @@ public struct PendantVaultSessionPipeline {
             VaultPage(identity: page.identity, key: page.identity.stableKey, rawPageHash: hashes[page.identity] ?? "",
                       timestamp: page.summary.timestamp, time: effective[page.identity],
                       samples: (counts[page.identity] ?? []).reduce(0, +))
-        }, isDeleted: { registry?.contains($0.identity, key: $0.key) ?? false })
-        let assembly = assembler.assemble(pages, deleted: deletedPages(in: map))
+        }, isDeleted: { registry?.contains($0.identity, rawPageHash: $0.rawPageHash, key: $0.key) ?? false })
+        let left = deletedPages(in: map)
+        let assembly = assembler.assemble(pages, deleted: left.pages, notDeleted: left.numberUsedAgain)
         let sessions = assembly.sessions.map { session in
             PendantSessionManifest(
                 index: session.index,
@@ -429,13 +431,15 @@ public struct PendantVaultSessionPipeline {
     /// The pages to leave out: every deleted page, with its place in time. A page that a recording in the library
     /// certainly holds is not deleted, whatever the list says: the app can stop between noting the pages and
     /// deleting the recording.
-    private func deletedPages(in map: VaultPageMap) -> [DeletedPage] {
-        guard let deleted, !deleted.isEmpty else { return [] }
-        let here = map.devices.joined().filter { deleted.contains($0.identity, key: $0.key) }
+    /// `numberUsedAgain` are pages in the vault whose number a deleted page had too: they hold other audio, and stay.
+    private func deletedPages(in map: VaultPageMap) -> (pages: [DeletedPage], numberUsedAgain: Set<PendantPageIdentity>) {
+        guard let deleted, !deleted.isEmpty else { return ([], []) }
+        let here = map.devices.joined().filter { deleted.contains($0.identity, rawPageHash: $0.rawPageHash, key: $0.key) }
         let known = Set(here.map(\.identity))
         let holders = here.isEmpty ? nil : PageHolders(library, in: map)
-        return here.filter { !(holders?.isHeld($0.identity) ?? false) }.map(\.deleted)
-            + deleted.pages.filter { !known.contains($0.identity) }
+        let gone = deleted.pages.filter { !known.contains($0.identity) }
+        return (here.filter { !(holders?.isHeld($0.identity) ?? false) }.map(\.deleted) + gone,
+                Set(map.devices.joined().map(\.identity)).intersection(gone.map(\.identity)))
     }
 
     private func placeholderAudio(start: Bool, stop: Bool, packet: Bool) -> FlashPageAudio {
@@ -526,6 +530,20 @@ public struct PendantVaultSessionPipeline {
     public func pageAudioOffsets(forEncounterKey key: String) -> [PendantPageAudioOffset] {
         guard let session = metadataSessions().sessions.first(where: { Self.pageKeys(for: $0).contains(key) }) else { return [] }
         return Self.audioOffsets(of: session)
+    }
+
+    /// What each recording showed, if the vault still has an encounter of exactly those pages. Nil for a recording
+    /// whose encounter is different now.
+    public func shownAudio(of recordings: [LibraryRecording]) -> [ShownAudio?] {
+        let sessions = Dictionary(metadataSessions().sessions.compactMap { session in
+            (try? Self.archiveID(for: session, ledger: ledger)).map { ($0, session) }
+        }, uniquingKeysWith: { first, _ in first })
+        return recordings.map { VaultPageMap.archiveID(of: $0).flatMap { sessions[$0] }.map(ShownAudio.init) }
+    }
+
+    /// The encounter that this page is in now.
+    func encounter(containing key: String) -> ShownAudio? {
+        metadataSessions().sessions.first { Self.pageKeys(for: $0).contains(key) }.map(ShownAudio.init)
     }
 
     /// Every encounter in the vault with its page keys and its pages' audio offsets, from one load of the vault.

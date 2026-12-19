@@ -13,15 +13,26 @@ struct VaultPage: Equatable, Sendable {
     /// Samples of sound. 0 for a page without sound.
     let samples: Int
 
-    var deleted: DeletedPage { DeletedPage(identity: identity, time: time) }
+    var deleted: DeletedPage { DeletedPage(identity: identity, time: time, rawPageHash: rawPageHash) }
 }
 
 /// Which pages a recording showed to the user.
 enum RecordingPages: Equatable, Sendable {
     /// Exactly these pages.
     case exact([VaultPage])
+    /// The clock anchors name every page with sound. `possible` are pages without sound, or without a time, that can
+    /// be part of the recording too: no anchor names those.
+    case matched([VaultPage], possible: [VaultPage])
     /// The saved facts do not say it with certainty. `possible` is every page that could be one of them.
     case uncertain(possible: [VaultPage])
+
+    /// The pages that are certain, if it is certain which ones have the sound.
+    var known: [VaultPage]? {
+        switch self {
+        case .exact(let pages), .matched(let pages, _): pages
+        case .uncertain: nil
+        }
+    }
 }
 
 /// All usable pages of the vault in the order of the assembler, and the rules that say which recording holds which page.
@@ -54,7 +65,7 @@ struct VaultPageMap: Sendable {
                 if let run = run(from: start, archiveID: archiveID, through: recording.endedAt) { return .exact(run) }
             }
         }
-        if let pages = pages(fittingAnchorsOf: recording) { return .exact(pages) }
+        if let pages = pages(fittingAnchorsOf: recording) { return .matched(pages, possible: quietPages(around: pages, of: recording)) }
         return .uncertain(possible: possiblePages(of: recording))
     }
 
@@ -128,6 +139,22 @@ struct VaultPageMap: Sendable {
         return fitting.count == 1 ? fitting[0] : nil
     }
 
+    /// The pages that no anchor can name (silent, encrypted or without a time) and that lie in the recording, or next to
+    /// it with no sound in between. Wide on purpose: it is only used to keep pages.
+    private func quietPages(around matched: [VaultPage], of recording: LibraryRecording) -> [VaultPage] {
+        guard let first = matched.first.flatMap({ places[$0.key] }) else { return [] }
+        let pages = devices[first.device], mine = Set(matched.map(\.identity))
+        func isQuiet(_ page: VaultPage) -> Bool { page.samples == 0 || page.timestamp == nil }
+        var start = first.index
+        while start > 0, isQuiet(pages[start - 1]) { start -= 1 }
+        if let key = recording.pendantEncounterKey.flatMap({ places[$0] }), key.device == first.device { start = min(start, key.index) }
+        let end = recording.endedAt.map { Self.milliseconds($0) + 1_000 } ?? .max
+        return pages.enumerated().filter { index, page in
+            guard isQuiet(page), !mine.contains(page.identity) else { return false }
+            return page.time.map { index >= start && $0 <= end } ?? true
+        }.map(\.element)
+    }
+
     /// Wide on purpose: it is only used to keep pages.
     private func possiblePages(of recording: LibraryRecording) -> [VaultPage] {
         let times = recording.clockAnchors.map(\.wallTime) + [recording.startedAt] + (recording.endedAt.map { [$0] } ?? [])
@@ -182,6 +209,9 @@ struct PageHolders {
     private mutating func count(_ pages: RecordingPages, by change: Int) {
         switch pages {
         case .exact(let pages): for page in pages { certain[page.identity, default: 0] += change }
+        case .matched(let pages, let maybe):
+            for page in pages { certain[page.identity, default: 0] += change }
+            for page in maybe { possible[page.identity, default: 0] += change }
         case .uncertain(let pages): for page in pages { possible[page.identity, default: 0] += change }
         }
     }

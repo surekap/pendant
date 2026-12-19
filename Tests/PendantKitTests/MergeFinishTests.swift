@@ -25,6 +25,20 @@ final class MergeFinishTests: XCTestCase {
 
     private func exportNow() throws -> LibraryExport { try LibraryExport.read(root: root, now: now) }
 
+    func testOnlyTheLastRecordingsOfAMergeMayHaveNoTranscript() {
+        let ready = ready("done")
+        var new = ready, grown = ready, silent = ready
+        new.transcriptSegments = []; new.processingState = .captured
+        grown.processingState = .captured // transcribed, and then its audio got longer
+        silent.transcriptSegments = []
+        for allowed in [[ready, ready], [ready, new], [ready, new, new], [new, new], [ready, grown], [ready, grown, new], [silent, ready]] {
+            XCTAssertNil(MergedRecordings.transcriptProblem(allowed))
+        }
+        for refused in [[new, ready], [ready, new, ready], [new, grown], [grown, ready], [grown, grown], [new, silent]] {
+            XCTAssertEqual(MergedRecordings.transcriptProblem(refused), "Transcribe all selected recordings first, so that no corrections are lost.")
+        }
+    }
+
     func testASuccessfulMergeWritesEveryEntryAndDeletesTheOthers() async throws {
         let first = ready("joined"), a = ready("a", started: -3000), b = ready("b", started: -2000)
         for r in [first, a, b] { try await store.create(r) }

@@ -107,14 +107,15 @@ public struct PendantSessionAssembler: Sendable {
 
     /// `deleted` are pages the user deleted, in `pages` or already gone. They are left out, and what lies before and
     /// after one of them is never in the same encounter, also when the gap is short or the user joined them before.
-    public func assemble(_ pages: [PendantSessionPage], deleted: [DeletedPage] = []) -> PendantSessionAssembly {
+    /// A page in `notDeleted` stays, although a deleted page had the same number.
+    public func assemble(_ pages: [PendantSessionPage], deleted: [DeletedPage] = [], notDeleted: Set<PendantPageIdentity> = []) -> PendantSessionAssembly {
         let grouped = Dictionary(grouping: pages, by: GroupKey.init)
         var sessions: [PendantSessionManifest] = []
         var diagnostics: [PendantSessionDiagnostic] = []
 
         let deletedByDevice = Dictionary(grouping: deleted, by: \.identity.deviceID)
         for key in grouped.keys.sorted() {
-            let result = assembleGroup(grouped[key] ?? [], deleted: deletedByDevice[key.deviceID] ?? [])
+            let result = assembleGroup(grouped[key] ?? [], deleted: deletedByDevice[key.deviceID] ?? [], notDeleted: notDeleted)
             diagnostics.append(contentsOf: result.diagnostics)
             for session in result.sessions {
                 sessions.append(PendantSessionManifest(
@@ -132,9 +133,9 @@ public struct PendantSessionAssembler: Sendable {
     /// timestamp gap splits it into encounters; `didStartRecording`/`didStopRecording`
     /// fire once per burst on real firmware and are recorded as provenance on the
     /// opening/closing page of an encounter, never as a split trigger.
-    private func assembleGroup(_ pages: [PendantSessionPage], deleted: [DeletedPage]) -> PendantSessionAssembly {
+    private func assembleGroup(_ pages: [PendantSessionPage], deleted: [DeletedPage], notDeleted: Set<PendantPageIdentity>) -> PendantSessionAssembly {
         let effective = Self.effectiveTimestamps(pages)
-        let gone = Set(deleted.map(\.identity))
+        let gone = Set(deleted.map(\.identity)).subtracting(notDeleted)
         let ordered = pages.filter { !gone.contains($0.identity) }
             .map { (page: $0, position: PendantPagePosition($0.identity, time: effective[$0.identity])) }
             .sorted { $0.position < $1.position }

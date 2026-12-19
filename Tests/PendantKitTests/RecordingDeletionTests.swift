@@ -35,9 +35,9 @@ final class RecordingDeletionTests: XCTestCase {
     private func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "d", sessionID: "1", runID: "1", sequence: n, pageIndex: n) }
 
     /// The pendant sends page `n`, recorded at `seconds`.
-    private func send(_ n: Int, at seconds: Double, silent: Bool = false, receivedAt: Date = Date().addingTimeInterval(-3 * 86_400)) throws {
+    private func send(_ n: Int, at seconds: Double, silent: Bool = false, packet: Int? = nil, receivedAt: Date = Date().addingTimeInterval(-3 * 86_400)) throws {
         let time = Self.base + UInt64(seconds * 1_000)
-        _ = try ledger.ingest(silent ? PageFixtures.silentPage(timestamp: time) : PageFixtures.flashPage(timestamp: time, opus: packets[n]),
+        _ = try ledger.ingest(silent ? PageFixtures.silentPage(timestamp: time) : PageFixtures.flashPage(timestamp: time, opus: packets[packet ?? n]),
                               for: id(n), receivedAt: receivedAt)
     }
 
@@ -81,9 +81,9 @@ final class RecordingDeletionTests: XCTestCase {
     private func library() async -> [LibraryRecording] { await store.recordings().sorted { $0.startedAt < $1.startedAt } }
 
     @discardableResult
-    private func delete(_ recordings: [LibraryRecording], part: RecordingDeletion.Part = .recording, purge: Bool = true) async throws -> RecordingDeletion.Report {
+    private func delete(_ recordings: [LibraryRecording], part: RecordingDeletion.Part = .recording, expecting: [PendantPageIdentity]? = nil, purge: Bool = true) async throws -> RecordingDeletion.Report {
         let before = await context()
-        let result = await RecordingDeletion(store: store).delete(recordings.map(\.id), part: part, deleted: before.deleted, pipeline: try before.pipeline())
+        let result = await RecordingDeletion(store: store).delete(recordings.map(\.id), part: part, expecting: expecting, deleted: before.deleted, pipeline: try before.pipeline())
         if purge { try await context().pipeline().removeDeletedPages() }
         return result.report
     }
@@ -411,5 +411,164 @@ final class RecordingDeletionTests: XCTestCase {
         unclear.mediaRelativePath = "PendantAudio/pendant-000000000000000000000000.wav.export/audio.wav"
         fit = try await context().pipeline().fit(of: joined, joining: [parts[0], unclear])
         XCTAssertEqual(fit, .unknown)
+    }
+
+    // MARK: - Pages without sound, and pages with a number that was used before
+
+    func testASilentPageThatAnotherRecordingMayHaveStays() async throws {
+        for (n, t) in [(0, 0.0), (1, 1), (2, 600), (4, 602)] { try send(n, at: t) }
+        try send(3, at: 601, silent: true)
+        try await sync()
+        gap = 3_600_000
+        try send(5, at: 601.5) // the second recording is left over, and only its clock anchors name its pages now
+        let after = try await sync()
+        XCTAssertEqual(after.count, 2)
+        try await delete([after[0]])
+        XCTAssertEqual(noted, [0, 1, 5])
+        XCTAssertEqual(stored, [2, 3, 4], "the silent page may belong to the recording that is left")
+    }
+
+    func testNewAudioWithTheNumberOfADeletedPageIsImported() async throws {
+        for n in 0..<2 { try send(n, at: Double(n)) }
+        try await delete(try await sync())
+        XCTAssertEqual(stored, [])
+        for n in 0..<2 { try send(n, at: 5_000 + Double(n), packet: n + 10) }
+        let after = try await sync()
+        XCTAssertEqual(after.map(\.startedAt), [date(Self.base + 5_000_000)])
+        XCTAssertEqual(stored, [0, 1])
+        // Text only: the pages of its old audio are noted already, so the new ones are not taken for them.
+        try await delete(after, part: .audioOnly)
+        for n in 0..<2 { try send(n, at: 9_000 + Double(n), packet: n + 20) }
+        let again = try await sync()
+        XCTAssertEqual(again.count, 2)
+        XCTAssertEqual(stored, [0, 1])
+        try await delete([again[1]])
+        for n in 0..<2 { try send(n, at: Double(n)) }
+        try await sync()
+        XCTAssertEqual(stored, [], "the first pages are still deleted")
+    }
+
+    // MARK: - Cut, delete and merge only what the user saw
+
+    /// The steps of the app: import, compare, cut at both ends, import, delete the middle piece. `meanwhile` is what
+    /// arrives between the cut and the import after it.
+    private func deleteStretch(of shown: LibraryRecording, from: Double, to: Double, importing: Bool = true, meanwhile: () throws -> Void = {}) async throws -> String? {
+        if importing {
+            let now = try await sync()
+            if let problem = ShownAudio.problem(shown: [shown], now: now) { return problem }
+        }
+        guard let audio = try await context().pipeline().shownAudio(of: [shown])[0], let chosen = audio.pages(from: from, to: to) else { return ShownAudio.pagesProblem }
+        let cuts = audio.cuts(at: [from, to])
+        var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        try boundaries.split(at: cuts.map(\.pageKey))
+        try meanwhile()
+        let middle = try await sync().first { $0.pendantEncounterKey == cuts[0].pageKey }
+        return try await delete([try XCTUnwrap(middle)], expecting: chosen).message(for: .recording)
+    }
+
+    /// Pages of 0.04 seconds, so that a time in the audio says which page it is.
+    private func usePagesOfEqualLength() throws { packets = try PageFixtures.encodedPackets(frameSizes: Array(repeating: 640, count: 40)) }
+
+    func testAStretchIsExactlyThePagesOfTheChosenTime() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let shown = try await sync()[0]
+        let problem = try await deleteStretch(of: shown, from: 0.09, to: 0.17)
+        XCTAssertNil(problem)
+        XCTAssertEqual(noted, [2, 3])
+        XCTAssertEqual(stored, [0, 1, 4, 5])
+    }
+
+    func testALongerGapDoesNotMoveTheStretchIntoTheNeighbour() async throws {
+        try usePagesOfEqualLength()
+        // P from 10:00, and R 12 minutes later.
+        for n in 0..<5 { try send(n, at: Double(n) * 60) }
+        for n in 5..<10 { try send(n, at: 720 + Double(n - 5) * 60) }
+        let two = try await sync()
+        XCTAssertEqual(two.count, 2)
+        gap = 600_000
+        for importing in [false, true] {
+            let problem = try await deleteStretch(of: two[1], from: 0.05, to: 0.09, importing: importing)
+            XCTAssertNotNil(problem)
+            XCTAssertEqual(noted, [])
+            XCTAssertEqual(stored, Array(0..<10))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: boundariesURL.path), "no cut was made")
+        }
+    }
+
+    func testAShorterGapStopsACut() async throws {
+        try usePagesOfEqualLength()
+        gap = 3_600_000
+        for n in 0..<3 { try send(n, at: Double(n)) }
+        for n in 3..<6 { try send(n, at: 600 + Double(n)) }
+        let shown = try await sync()[0]
+        gap = 120_000
+        for importing in [false, true] {
+            let problem = try await deleteStretch(of: shown, from: 0.05, to: 0.09, importing: importing)
+            XCTAssertNotNil(problem)
+            XCTAssertEqual(noted, [])
+        }
+    }
+
+    func testLatePagesStopACutWhereverTheyAre() async throws {
+        try usePagesOfEqualLength()
+        for (late, time) in [(20, 0.5), (21, 3.5), (22, 8)] {
+            try? FileManager.default.removeItem(at: boundariesURL)
+            for n in 0..<6 { try send(n, at: 1 + Double(n)) }
+            let shown = try await sync()[0]
+            try send(late, at: time)
+            for importing in [false, true] {
+                let problem = try await deleteStretch(of: shown, from: 0.05, to: 0.09, importing: importing)
+                XCTAssertNotNil(problem, "page \(late)")
+                XCTAssertEqual(noted, [], "page \(late)")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: boundariesURL.path))
+        }
+    }
+
+    func testAPageThatComesIntoTheMiddlePieceDuringTheCutStopsTheDelete() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let shown = try await sync()[0]
+        let problem = try await deleteStretch(of: shown, from: 0.09, to: 0.17) { try self.send(20, at: 2.5) }
+        XCTAssertEqual(problem, RecordingDeletion.chosenPagesProblem)
+        XCTAssertEqual(noted, [])
+        let owned = try await held()
+        XCTAssertEqual(owned, [[0, 1], [2, 20, 3], [4, 5]], "the cut is made, and everything is there")
+    }
+
+    func testAStretchInsideOnePageIsNoPiece() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<4 { try send(n, at: Double(n)) }
+        let shown = try await sync()
+        let found = try await context().pipeline().shownAudio(of: shown)
+        let audio = try XCTUnwrap(found[0])
+        XCTAssertNil(audio.pages(from: 0.05, to: 0.06))
+        XCTAssertNil(audio.pages(from: 0.01, to: 0.09), "a cut in the first page is no cut")
+        XCTAssertEqual(audio.pages(from: nil, to: 0.09), [id(0), id(1)])
+        XCTAssertEqual(audio.pages(from: 0.09, to: nil), [id(2), id(3)])
+        XCTAssertEqual(audio.pages(from: nil, to: nil), (0..<4).map(id))
+    }
+
+    func testAMergeTakesExactlyWhatTheRecordingsShowed() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<2 { try send(n, at: Double(n)) }
+        try send(2, at: 600, silent: true)
+        for n in 3..<5 { try send(n, at: 600 + Double(n)) }
+        for n in 5..<7 { try send(n, at: 1_200 + Double(n)) }
+        let three = try await sync()
+        let plan = try await context().joinPlan(for: three)
+        XCTAssertEqual(plan?.pageKeys, [id(2).stableKey, id(5).stableKey])
+        XCTAssertEqual(try XCTUnwrap(plan).offsets[0], 0.08, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(plan).offsets[1], 0.16, accuracy: 0.0001)
+        var none = try await context().joinPlan(for: [three[0], three[2]])
+        XCTAssertNil(none, "the one in between is not chosen")
+        try send(20, at: 600.5)
+        none = try await context().joinPlan(for: three)
+        XCTAssertNil(none, "a late page that was not imported")
+        _ = try ledger.remove([id(20)])
+        gap = 900_000
+        none = try await context().joinPlan(for: Array(three[1...]))
+        XCTAssertNil(none, "with the longer gap they are part of the first one")
     }
 }

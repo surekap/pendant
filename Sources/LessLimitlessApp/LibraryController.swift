@@ -268,7 +268,7 @@ final class LibraryController: ObservableObject {
 
     /// The rules are in `RecordingDeletion`. Returns how many were deleted.
     @discardableResult
-    private func delete(_ ids: [UUID], part: RecordingDeletion.Part, encounterGapMilliseconds: UInt64) async -> Int {
+    private func delete(_ ids: [UUID], part: RecordingDeletion.Part, expecting: [PendantPageIdentity]? = nil, encounterGapMilliseconds: UInt64) async -> Int {
         guard let store else { return 0 }
         await waitForPageWork(alsoCutting: true)
         isChangingPages = true
@@ -276,7 +276,7 @@ final class LibraryController: ObservableObject {
         var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let before = pages
         let result = await Task.detached(priority: .userInitiated) {
-            await RecordingDeletion(store: store).delete(ids, part: part, deleted: before.deleted, pipeline: try? before.pipeline())
+            await RecordingDeletion(store: store).delete(ids, part: part, expecting: expecting, deleted: before.deleted, pipeline: try? before.pipeline())
         }.value
         deletedEncounters = result.deleted
         isChangingPages = false
@@ -1267,6 +1267,18 @@ extension LibraryController {
         return done
     }
 
+    /// A cut, the delete of a stretch and a merge work only on the pages that the recording showed. This imports first,
+    /// with the settings as they are now, and gives the recordings as they are saved after it. Nil, with the reason in
+    /// `errorMessage`, when one of them is no longer what the user saw.
+    private func unchanged(_ shown: [LibraryRecording], encounterGapMilliseconds: UInt64) async -> [LibraryRecording]? {
+        if case .pendant(let deviceName)? = shown.first?.source {
+            await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)
+        }
+        let now = await store?.recordings() ?? []
+        if let problem = ShownAudio.problem(shown: shown, now: now) { errorMessage = problem; return nil }
+        return shown.compactMap { old in now.first { $0.id == old.id } }
+    }
+
     /// The stretch between two times of day as positions in the recording's audio, and the audio's length.
     private func audioRange(of recording: LibraryRecording, from start: Date, to end: Date) async -> (from: TimeInterval, to: TimeInterval, seconds: TimeInterval)? {
         guard let url = await mediaURL(for: recording), let seconds = AudioFiles.seconds(of: url),
@@ -1285,12 +1297,26 @@ extension LibraryController {
         encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
-        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end) else { return false }
+        guard !isCuttingConversations else { errorMessage = "Wait until the other cut or merge is finished"; return false }
+        guard let recording = await unchanged([recording], encounterGapMilliseconds: encounterGapMilliseconds)?.first,
+              let (from, to, seconds) = await audioRange(of: recording, from: start, to: end) else { return false }
         var requests: [ConversationCutRequest] = []
         if from > 2 { requests.append(ConversationCutRequest(time: from, title: nil)) }
         if to < seconds - 2 { requests.append(ConversationCutRequest(time: to, title: nil)) }
+        // The pages of the chosen time, from what the user saw. Only these may be deleted.
+        var chosen: [PendantPageIdentity]?
+        if case .pendant = recording.source {
+            if holdsNoAudioOfItsOwn(recording) { errorMessage = Self.mergedAwayMessage; return false }
+            let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
+            guard let shown = await Task.detached(priority: .utility, operation: { try? pages.pipeline().shownAudio(of: [recording])[0] }).value else {
+                errorMessage = ShownAudio.pagesProblem
+                return false
+            }
+            chosen = shown.pages(from: from > 2 ? from : nil, to: to < seconds - 2 ? to : nil)
+            guard chosen != nil else { errorMessage = "Select a longer stretch. It must have at least one Pendant page (about 1.5 seconds)."; return false }
+        }
         guard !requests.isEmpty else {
-            return await deleteRecordings(ids: [recording.id], encounterGapMilliseconds: encounterGapMilliseconds) == 1
+            return await delete([recording.id], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds) == 1
         }
         // Nothing is transcribed yet: the middle piece is about to go, and the rest is done once it has.
         guard let pieces = await splitPieces(recording, at: requests, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
@@ -1299,9 +1325,11 @@ extension LibraryController {
             return false
         }
         let middle = from > 2 ? pieces[1] : pieces[0]
-        await deleteRecordings(ids: [middle], encounterGapMilliseconds: encounterGapMilliseconds)
-        await finishCutting(ids: pieces.filter { $0 != middle }, job: job, summaryBackend: summaryBackend)
-        return true
+        let deleted = await delete([middle], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds) == 1
+        let problem = errorMessage
+        await finishCutting(ids: pieces.filter { $0 != middle || !deleted }, job: job, summaryBackend: summaryBackend)
+        if !deleted { errorMessage = "The stretch is a recording of its own now, but it was not deleted. " + (problem ?? "") }
+        return deleted
     }
 
     /// Why a recording cannot be cut (or have a stretch deleted), or nil if it can. A pendant recording is cut at the
@@ -1347,9 +1375,11 @@ extension LibraryController {
         errorMessage = nil
         if let blocker = cutBlocker(for: recording) { errorMessage = blocker; return nil }
         guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
-        if holdsNoAudioOfItsOwn(recording) { errorMessage = Self.mergedAwayMessage; return nil }
         isCuttingConversations = true
         defer { isCuttingConversations = false }
+        guard let recording = await unchanged([recording], encounterGapMilliseconds: encounterGapMilliseconds)?.first else { return nil }
+        if holdsNoAudioOfItsOwn(recording) { errorMessage = Self.mergedAwayMessage; return nil }
+        guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
         let activity = begin(.cutting, recording: recording.id)
         defer { end(activity) }
 
@@ -1402,36 +1432,26 @@ extension LibraryController {
     private func cutPendantPieces(
         _ recording: LibraryRecording, at requests: [ConversationCutRequest], encounterGapMilliseconds: UInt64
     ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])? {
-        struct Plan { let key: String; let cuts: [(request: ConversationCutRequest, pageKey: String, offset: TimeInterval)] }
         let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
-        let plan = await Task.detached(priority: .utility) { () -> Plan? in
-            guard let pipeline = try? pages.pipeline(), let key = recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt) else { return nil }
-            let offsets = pipeline.pageAudioOffsets(forEncounterKey: key)
-            var seen = Set<String>()
-            let cuts = requests.sorted { $0.time < $1.time }.compactMap { request -> (ConversationCutRequest, String, TimeInterval)? in
-                guard let page = offsets.dropFirst().last(where: { $0.startSeconds <= request.time }),
-                      seen.insert(page.pageKey).inserted else { return nil }
-                return (request, page.pageKey, page.startSeconds)
-            }
-            return cuts.isEmpty ? nil : Plan(key: key, cuts: cuts)
-        }.value
-        guard let plan else {
-            errorMessage = "Could not find that point in the pendant's stored pages. They may have been deleted."
+        guard let shown = await Task.detached(priority: .utility, operation: { try? pages.pipeline().shownAudio(of: [recording])[0] }).value else {
+            errorMessage = ShownAudio.pagesProblem
             return nil
         }
+        let cuts = shown.cuts(at: requests.map(\.time))
+        guard !cuts.isEmpty else { errorMessage = "Nothing to cut there. A cut falls between two Pendant pages (about 1.5 seconds each)."; return nil }
 
         var stored = pages.boundaries
-        do { try stored.split(at: plan.cuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return nil }
+        do { try stored.split(at: cuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return nil }
         guard case .pendant(let deviceName) = recording.source else { return nil }
         await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)
 
         // The first piece is the recording we cut; each later piece was created from the page it starts at.
-        let later = plan.cuts.map { cut in recordings.first { $0.pendantEncounterKey == cut.pageKey } }
+        let later = cuts.map { cut in recordings.first { $0.pendantEncounterKey == cut.pageKey } }
         guard later.allSatisfy({ $0 != nil }) else {
             errorMessage = "The cut was saved, but some new recordings were not created. Sync again to finish."
             return nil
         }
-        return ([recording.id] + later.compactMap { $0?.id }, plan.cuts.map { ($0.request, $0.offset) })
+        return ([recording.id] + later.compactMap { $0?.id }, cuts.map { (requests[$0.index], $0.startSeconds) })
     }
 
     /// Cuts a Mac capture's audio at the requested times. Each piece is written to a new folder of its own (so deleting
@@ -1510,12 +1530,18 @@ extension LibraryController {
         await waitForPageWork(alsoCutting: false)
         guard let store, !isCuttingConversations else { return false }
         errorMessage = nil
-        let chosen = recordings.filter { ids.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
+        var chosen = recordings.filter { ids.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
         guard chosen.count >= 2, let first = chosen.first, let last = chosen.last else { return false }
         for recording in chosen {
             if let blocker = conversationEditBlocker(for: recording) { errorMessage = blocker; return false }
             if transcribingID == recording.id { errorMessage = "Wait for the transcription to finish first"; return false }
         }
+        isCuttingConversations = true
+        defer { isCuttingConversations = false }
+        let activity = begin(.cutting, recording: first.id)
+        defer { end(activity) }
+        guard let now = await unchanged(chosen, encounterGapMilliseconds: encounterGapMilliseconds) else { return false }
+        chosen = now
         let between = recordings.contains { other in
             if case .pendant = other.source, !ids.contains(other.id), other.startedAt > first.startedAt, other.startedAt < last.startedAt { return true }
             return false
@@ -1527,34 +1553,20 @@ extension LibraryController {
             return false
         }
         if chosen.contains(where: holdsNoAudioOfItsOwn) { errorMessage = Self.mergedAwayMessage; return false }
-        isCuttingConversations = true
-        defer { isCuttingConversations = false }
-        let activity = begin(.cutting, recording: first.id)
-        defer { end(activity) }
+        if chosen.contains(where: { $0.id == transcribingID }) { errorMessage = "Wait for the transcription to finish first"; return false }
+        if let problem = MergedRecordings.transcriptProblem(chosen) { errorMessage = problem; return false }
 
         // Each later recording is joined at the first page it starts with; look before changing anything.
-        struct Plan { let joinKeys: [String]; let offsets: [TimeInterval] }
         let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
-        let plan = await Task.detached(priority: .utility) { () -> Plan? in
-            guard let pipeline = try? pages.pipeline() else { return nil }
-            func key(_ recording: LibraryRecording) -> String? {
-                (recording.pendantEncounterKey ?? pipeline.encounterKey(startingAt: recording.startedAt)).flatMap(pipeline.currentEncounterKey(for:))
-            }
-            guard let firstKey = key(first) else { return nil }
-            let joinKeys = chosen.dropFirst().compactMap(key)
-            guard joinKeys.count == chosen.count - 1,
-                  let merged = try? pages.pipeline(joining: joinKeys) else { return nil }
-            let offsets = merged.pageAudioOffsets(forEncounterKey: firstKey)
-            let starts = joinKeys.compactMap { joinKey in offsets.first { $0.pageKey == joinKey }?.startSeconds }
-            return starts.count == joinKeys.count ? Plan(joinKeys: joinKeys, offsets: starts) : nil
-        }.value
+        let parts = chosen
+        let plan = await Task.detached(priority: .utility) { (try? pages.joinPlan(for: parts)) ?? nil }.value
         guard let plan else {
-            errorMessage = "Could not merge these: their pendant pages are missing, or they are not in one stretch of audio."
+            errorMessage = "Could not merge these: the stored Pendant pages are not exactly the audio of these recordings, or they do not follow each other. Nothing was changed."
             return false
         }
 
         var stored = pages.boundaries
-        do { try stored.join(at: plan.joinKeys) } catch { errorMessage = "Could not save the merge"; return false }
+        do { try stored.join(at: plan.pageKeys) } catch { errorMessage = "Could not save the merge"; return false }
         guard case .pendant(let deviceName) = first.source else { return false }
         await syncPendant(deviceName: deviceName, encounterGapMilliseconds: encounterGapMilliseconds)
 
@@ -1563,7 +1575,7 @@ extension LibraryController {
         let after = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let fit = await Task.detached(priority: .utility) { () -> JoinedAudio in
             guard let joined = after.library.first(where: { $0.id == first.id }), let pipeline = try? after.pipeline() else { return .unknown }
-            return pipeline.fit(of: joined, joining: chosen)
+            return pipeline.fit(of: joined, joining: parts)
         }.value
         // The marks as saved now: the user may have hidden or named something since.
         let transcript = MarkedTranscript.joined(zip(chosen, [0.0] + plan.offsets).map { old, offset in

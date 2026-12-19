@@ -5,15 +5,19 @@ import Foundation
 public struct DeletedPage: Hashable, Sendable {
     public let identity: PendantPageIdentity
     public let time: UInt64?
+    /// The hash of the raw page. Nil for a page that was noted before the list kept it.
+    public let rawPageHash: String?
 
-    public init(identity: PendantPageIdentity, time: UInt64?) {
+    public init(identity: PendantPageIdentity, time: UInt64?, rawPageHash: String? = nil) {
         self.identity = identity
         self.time = time
+        self.rawPageHash = rawPageHash
     }
 }
 
 /// Remembers every page of the recordings that the user deleted. The import leaves out exactly these pages, also when
-/// the pendant sends them again, and only these pages may be removed from the vault.
+/// the pendant sends them again, and only these pages may be removed from the vault. A page with the same number but
+/// another hash is new audio, not the deleted page.
 ///
 /// The old file is a plain list with one page key for each deleted encounter. Such a key counts as one single page.
 /// A file that cannot be read is never overwritten: it is kept under another name (`damagedFile`), and the list starts empty.
@@ -25,6 +29,8 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
             var session: String
             var run: String
             var pages: [[Int64]]
+            /// The hash of each raw page in `pages`, "" when it is not known. Older files do not have this list.
+            var hashes: [String]?
         }
         var version = 2
         /// Keys from the old format, whose pages are not known by identity.
@@ -35,51 +41,62 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     private let file: GuardedFile
     /// Keys of the old format.
     public private(set) var oldKeys: Set<String> = []
-    private var times: [PendantPageIdentity: UInt64?] = [:]
+    /// More than one for a number that was used again, and deleted again. Ordered by hash.
+    private var noted: [PendantPageIdentity: [DeletedPage]] = [:]
     public var damagedFile: URL? { file.damagedCopy }
 
     public init(fileURL: URL) {
         var old: Set<String> = []
-        var known: [PendantPageIdentity: UInt64?] = [:]
+        var known: [PendantPageIdentity: [DeletedPage]] = [:]
         file = GuardedFile(fileURL) { data in
             if let keys = try? JSONDecoder().decode([String].self, from: data) { old = Set(keys); return }
             let stored = try JSONDecoder().decode(Stored.self, from: data)
-            var pages: [PendantPageIdentity: UInt64?] = [:]
+            var pages: [PendantPageIdentity: [DeletedPage]] = [:]
             for burst in stored.bursts {
-                for page in burst.pages {
-                    guard stored.version == 2, page.count == 3 else { throw CocoaError(.fileReadCorruptFile) }
+                for (index, page) in burst.pages.enumerated() {
+                    guard stored.version == 2, page.count == 3, burst.hashes.map({ $0.count == burst.pages.count }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
                     let identity = PendantPageIdentity(deviceID: burst.device, sessionID: burst.session, runID: burst.run,
                                                        sequence: Int(page[0]), pageIndex: Int(page[1]))
-                    pages[identity] = .some(page[2] < 0 ? nil : UInt64(page[2]))
+                    let hash = burst.hashes.flatMap { $0[index].isEmpty ? nil : $0[index] }
+                    pages[identity, default: []].append(DeletedPage(identity: identity, time: page[2] < 0 ? nil : UInt64(page[2]), rawPageHash: hash))
                 }
             }
             old = Set(stored.keys)
             known = pages
         }
         oldKeys = old
-        times = known
+        noted = known
     }
 
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.times == rhs.times && lhs.oldKeys == rhs.oldKeys }
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.noted == rhs.noted && lhs.oldKeys == rhs.oldKeys }
 
-    public var isEmpty: Bool { times.isEmpty && oldKeys.isEmpty }
-    public var pages: [DeletedPage] { times.map { DeletedPage(identity: $0.key, time: $0.value) } }
+    public var isEmpty: Bool { noted.isEmpty && oldKeys.isEmpty }
+    public var pages: [DeletedPage] { noted.values.flatMap { $0 } }
     /// The key of every deleted page.
-    public var keys: Set<String> { oldKeys.union(times.keys.map(\.stableKey)) }
+    public var keys: Set<String> { oldKeys.union(noted.keys.map(\.stableKey)) }
 
+    /// True when the user deleted this page. An entry without a hash stands for every page with its number.
     /// `key` is the page's stable key, if the caller has it already.
-    public func contains(_ identity: PendantPageIdentity, key: String? = nil) -> Bool {
-        times[identity] != nil || (!oldKeys.isEmpty && oldKeys.contains(key ?? identity.stableKey))
+    public func contains(_ identity: PendantPageIdentity, rawPageHash: String, key: String? = nil) -> Bool {
+        noted[identity]?.contains { $0.rawPageHash == nil || $0.rawPageHash == rawPageHash } ?? false
+            || (!oldKeys.isEmpty && oldKeys.contains(key ?? identity.stableKey))
+    }
+
+    /// True when a page with this number was deleted, whatever it held.
+    func notes(_ identity: PendantPageIdentity, key: String) -> Bool {
+        noted[identity] != nil || (!oldKeys.isEmpty && oldKeys.contains(key ?? identity.stableKey))
     }
 
     /// Adds pages and returns the ones that were not there yet, for `remove` if the delete fails. When the file cannot
     /// be saved it throws, and nothing is added.
     @discardableResult
     public mutating func insert(_ pages: [DeletedPage]) throws -> [DeletedPage] {
-        let added = pages.filter { times[$0.identity] == nil }
+        let added = pages.filter { page in
+            !(noted[page.identity]?.contains { $0.rawPageHash == nil || page.rawPageHash == nil || $0.rawPageHash == page.rawPageHash } ?? false)
+        }
         guard !added.isEmpty else { return [] }
-        var updated = times
-        for page in added { updated[page.identity] = .some(page.time) }
+        var updated = noted
+        for page in added { updated[page.identity] = ((updated[page.identity] ?? []) + [page]).sorted { $0.rawPageHash ?? "" < $1.rawPageHash ?? "" } }
         try save(updated)
         return added
     }
@@ -87,24 +104,30 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     /// Takes pages out again, because the recording they belong to was not deleted after all.
     public mutating func remove(_ pages: [DeletedPage]) throws {
         guard !pages.isEmpty else { return }
-        var updated = times
-        for page in pages { updated.removeValue(forKey: page.identity) }
+        var updated = noted
+        for page in pages {
+            let left = updated[page.identity]?.filter { $0.rawPageHash != page.rawPageHash } ?? []
+            updated[page.identity] = left.isEmpty ? nil : left
+        }
         try save(updated)
     }
 
-    private mutating func save(_ updated: [PendantPageIdentity: UInt64?]) throws {
+    private mutating func save(_ updated: [PendantPageIdentity: [DeletedPage]]) throws {
         struct Burst: Hashable, Comparable {
             let device, session, run: String
             static func < (l: Burst, r: Burst) -> Bool { (l.device, l.session, l.run) < (r.device, r.session, r.run) }
         }
-        let grouped = Dictionary(grouping: updated) { Burst(device: $0.key.deviceID, session: $0.key.sessionID, run: $0.key.runID) }
+        let grouped = Dictionary(grouping: updated.values.joined()) { Burst(device: $0.identity.deviceID, session: $0.identity.sessionID, run: $0.identity.runID) }
         let bursts = grouped.keys.sorted().map { burst in
-            Stored.Burst(device: burst.device, session: burst.session, run: burst.run, pages: grouped[burst]!.map { page in
-                [Int64(page.key.sequence), Int64(page.key.pageIndex), page.value.flatMap(Int64.init(exactly:)) ?? -1]
-            }.sorted { ($0[0], $0[1]) < ($1[0], $1[1]) })
+            let pages = grouped[burst]!.sorted {
+                ($0.identity.sequence, $0.identity.pageIndex, $0.rawPageHash ?? "") < ($1.identity.sequence, $1.identity.pageIndex, $1.rawPageHash ?? "")
+            }
+            return Stored.Burst(device: burst.device, session: burst.session, run: burst.run, pages: pages.map {
+                [Int64($0.identity.sequence), Int64($0.identity.pageIndex), $0.time.flatMap(Int64.init(exactly:)) ?? -1]
+            }, hashes: pages.map { $0.rawPageHash ?? "" })
         }
         try file.write(JSONEncoder().encode(Stored(keys: oldKeys.sorted(), bursts: bursts)))
-        times = updated
+        noted = updated
     }
 }
 

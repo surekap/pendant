@@ -53,6 +53,14 @@ public struct MergedRecordings: Sendable {
         leftovers.filter { recording in !entries.contains { $0.into == target && isCurrent($0, for: recording) } }.map(\.id)
     }
 
+    /// Why these recordings, given in time order, may not be merged yet, or nil if they may.
+    public static func transcriptProblem(_ recordings: [LibraryRecording]) -> String? {
+        // The joined transcript is kept up to the first audio without one, and what comes after it is transcribed again.
+        guard let first = recordings.firstIndex(where: { $0.processingState != .ready }) else { return nil }
+        let loses = recordings[(first + 1)...].contains { $0.processingState == .ready || !$0.transcriptSegments.isEmpty }
+        return loses ? "Transcribe all selected recordings first, so that no corrections are lost." : nil
+    }
+
     /// True while an entry says that `recording` is merged away.
     public static func isMergedAway(_ recording: LibraryRecording, entries: [Entry]) -> Bool {
         entries.contains { isCurrent($0, for: recording) }
