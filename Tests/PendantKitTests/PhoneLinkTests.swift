@@ -197,6 +197,52 @@ final class PhoneLinkServerTests: XCTestCase {
         XCTAssertEqual(mac.counts.logs, ["event"])
     }
 
+    /// The first night: the iPhone sends 1,600 pages again, and the Mac has 1,500 of them.
+    @MainActor
+    func testTheFirstLoadOverLoopbackGivesOneImport() async throws {
+        let mac = try TestMac()
+        let pages = (0..<1_600).map { index in
+            let data = PageFixtures.flashPage(timestamp: 1_760_000_000_000 + UInt64(index) * 1_500, opus: Data(repeating: UInt8(index % 251), count: 4_000))
+            return BundledPage(name: "1/2/\(index)-\(index).raw", sha256: PendantPageLedger.sha256Hex(data), data: data)
+        }
+        func bundles(_ pages: [BundledPage]) throws -> [(Data, [BundledPage])] {
+            var rest = pages[...], made: [(Data, [BundledPage])] = []
+            while !rest.isEmpty {
+                let part = Array(rest.prefix(PageBundle.count(thatFits: rest.map(\.data.count))))
+                made.append((try PageBundle.encode(part), part))
+                rest = rest.dropFirst(part.count)
+            }
+            return made
+        }
+        for (bundle, _) in try bundles(Array(pages.prefix(1_500))) { _ = try await mac.pages.store(bundle) }
+
+        var imports = 0
+        let work = SpacedWork(settle: 0.5, interval: 30, retry: 30) { imports += 1; return true }
+        var handlers = mac.handlers
+        handlers.pages = { [store = mac.pages] bundle in
+            let result = try await store.store(bundle)
+            if result.newPages > 0 { await work.request() }
+            return result.answer
+        }
+        let server = PhoneLinkServer(port: 0, key: key, handlers: handlers, address: { "127.0.0.1" }, allowsPeer: { _ in true })
+        await server.start()
+        addTeardownBlock { await server.stop() }
+        var port = 0
+        try await wait("start") { if case .listening(_, let found) = await server.state { port = found; return true }; return false }
+        // Two times: an answer can get lost on the way.
+        for _ in 0..<2 {
+            for (bundle, sent) in try bundles(pages) {
+                let (data, response) = try await call(port, "POST", "/v1/pages", body: bundle, headers: ["X-SHA256": PendantPageLedger.sha256Hex(bundle)])
+                XCTAssertEqual(response.statusCode, 200)
+                XCTAssertEqual(try PhoneLink.decoder.decode(PagesAnswer.self, from: data).pages, sent.map { PageAnswer(name: $0.name, sha256: $0.sha256) })
+            }
+        }
+        try await wait("the import") { imports > 0 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(imports, 1)
+        XCTAssertEqual(try PendantPageLedger(rootURL: mac.root.appendingPathComponent("RawPageVault")).recordCount, 1_600)
+    }
+
     /// The answer must come, and not a broken connection, although the whole body is on its way.
     func testRefusalsReachTheClient() async throws {
         let mac = try TestMac()

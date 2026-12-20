@@ -1,0 +1,134 @@
+import Domain
+import Foundation
+
+/// Puts the changes from the iPhone into the library, each of them one time. `phone-changes.json` in the library folder
+/// holds which ones are done, when a person changed a title or a name on the Mac, and which changes of a recording came
+/// from the iPhone itself.
+public actor PhoneChangeLog {
+    private struct Stored: Codable, Equatable {
+        /// From one `updatedAt` of a recording to the next.
+        struct Step: Codable, Equatable { var before: Date, after: Date, at: Date }
+        var version = 1
+        var applied: [String: Date] = [:]
+        var macEdits: [String: Date] = [:]
+        var steps: [String: [Step]] = [:]
+    }
+
+    public static let fileName = "phone-changes.json"
+    /// Longer than the iPhone can keep a change that it could not send.
+    private static let kept: TimeInterval = 400 * 86_400
+
+    private let libraryFolder: URL
+    private let store: LocalLibraryStore
+    private let disk: DiskFlush
+    private let file: GuardedFile
+    private let line = OneAtATime()
+    private var stored: Stored
+
+    public init(store: LocalLibraryStore, libraryFolder: URL) { self.init(store: store, libraryFolder: libraryFolder, disk: .disk) }
+
+    init(store: LocalLibraryStore, libraryFolder: URL, disk: DiskFlush) {
+        self.store = store
+        self.libraryFolder = libraryFolder
+        self.disk = disk
+        var read = Stored()
+        file = GuardedFile(libraryFolder.appendingPathComponent(Self.fileName)) { read = try PhoneLink.decoder.decode(Stored.self, from: $0) }
+        stored = read
+    }
+
+    /// A person changed these on the Mac just now. Then the newer of two titles or names wins.
+    public func noteMacEdits(_ fields: [PhoneMerge.Field], of recordingID: UUID, at now: Date = Date()) {
+        var new = stored
+        for field in fields { new.macEdits["\(recordingID.uuidString) \(field.key)"] = now }
+        // Without the note the iPhone's value wins and the Mac's goes into the notes. Nothing is lost.
+        try? save(new, now: now)
+    }
+
+    /// `delete` removes the recording with its audio and pages. It returns nil when that worked, or else the reason.
+    /// Throws when the library cannot be read: then the iPhone must keep everything and try again.
+    public func apply(_ changes: [PhoneChange], now: Date = Date(),
+                      delete: @escaping @Sendable (LibraryRecording) async -> String?) async throws -> [ChangeAnswer] {
+        try await line.run {
+            var answers: [ChangeAnswer] = []
+            for change in changes { answers.append(try await self.apply(change, now: now, delete: delete)) }
+            return answers
+        }
+    }
+
+    private func apply(_ change: PhoneChange, now: Date, delete: @Sendable (LibraryRecording) async -> String?) async throws -> ChangeAnswer {
+        if stored.applied[change.id.uuidString] != nil { return ChangeAnswer(id: change.id, result: .alreadyApplied) }
+        // From the file: the store answers with what it had before when the file cannot be read.
+        let library = try LocalLibraryStore.readOnlyLibrary(in: libraryFolder)
+        guard let before = library?.recordings.first(where: { $0.id == change.recordingID }) else {
+            // No file at all is not the same as a library without this recording.
+            guard library != nil else { throw LocalLibraryStoreError.corruptStore }
+            guard case .delete = change.edit else { return ChangeAnswer(id: change.id, result: .notFound) }
+            return ChangeAnswer(id: change.id, result: .alreadyApplied)
+        }
+        var result = ChangeResult.applied
+        var step: Stored.Step?
+        do {
+            if case .delete(let seen, _) = change.edit {
+                guard isCurrent(seen, of: before) else {
+                    return ChangeAnswer(id: change.id, result: .needsDecision, message: "This recording changed on the Mac since you saw it.")
+                }
+                if let problem = await delete(before) { return ChangeAnswer(id: change.id, result: .failed, message: problem) }
+            } else {
+                let macEditedAt = Self.field(of: change.edit).flatMap { stored.macEdits["\(before.id.uuidString) \($0.key)"] }
+                let merged = Merged()
+                let after = try await store.update(id: before.id) {
+                    merged.before = $0.updatedAt // not from `before`: the Mac may have changed it since
+                    merged.result = PhoneMerge.apply(change, to: &$0, macEditedAt: macEditedAt)
+                }
+                result = merged.result
+                step = .init(before: merged.before, after: after.updatedAt, at: now)
+            }
+            // The iPhone forgets the change after the answer, so it must be on the disk before.
+            try disk.writeOut(libraryFolder.appendingPathComponent("library.json"))
+            try disk.writeOut(libraryFolder)
+            if result != .failed {
+                var new = stored
+                new.applied[change.id.uuidString] = now
+                if let step { new.steps[before.id.uuidString, default: []].append(step) }
+                try save(new, now: now)
+            }
+        } catch LocalLibraryStoreError.corruptStore {
+            throw LocalLibraryStoreError.corruptStore
+        } catch LocalLibraryStoreError.recordingNotFound {
+            return ChangeAnswer(id: change.id, result: .notFound)
+        } catch {
+            // Doing it again does no harm.
+            return ChangeAnswer(id: change.id, result: .failed, message: "The Mac could not save the change.")
+        }
+        return ChangeAnswer(id: change.id, result: result)
+    }
+
+    private final class Merged: @unchecked Sendable { var result = ChangeResult.failed, before = Date.distantPast }
+
+    /// True when nothing but the iPhone's own changes happened to the recording since the iPhone saw it.
+    private func isCurrent(_ seen: Date, of recording: LibraryRecording) -> Bool {
+        func same(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) < 0.0001 }
+        var time = seen
+        for step in stored.steps[recording.id.uuidString] ?? [] where same(step.before, time) { time = step.after }
+        return same(time, recording.updatedAt)
+    }
+
+    private static func field(of edit: PhoneEdit) -> PhoneMerge.Field? {
+        switch edit {
+        case .title: .title
+        case .speakerName(let label, _, _): .speaker(label)
+        default: nil
+        }
+    }
+
+    private func save(_ new: Stored, now: Date) throws {
+        var new = new
+        let limit = now.addingTimeInterval(-Self.kept)
+        new.applied = new.applied.filter { $0.value > limit }
+        new.macEdits = new.macEdits.filter { $0.value > limit }
+        new.steps = new.steps.mapValues { $0.filter { $0.at > limit } }.filter { !$0.value.isEmpty }
+        try file.write(PhoneLink.encoder.encode(new))
+        try disk.writeOut(file.url)
+        stored = new
+    }
+}

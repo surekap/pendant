@@ -155,7 +155,10 @@ final class PhoneLinkController: ObservableObject {
                 guard let self else { throw Problem.notReady }
                 return try await self.audioCopy(of: id)
             },
-            changes: { _ in throw Problem.notReady },
+            changes: { [weak self] changes in
+                guard let self else { throw Problem.notReady }
+                return try await self.apply(changes)
+            },
             log: { text in try logFile.append(text) },
             contact: { [weak self] in Task { @MainActor in self?.noteContact() } })
     }
@@ -168,6 +171,11 @@ final class PhoneLinkController: ObservableObject {
     private func stored(_ newPages: Int) {
         noteContact(newPages: newPages)
         imports?.request()
+    }
+
+    private func apply(_ changes: [PhoneChange]) async throws -> [ChangeAnswer] {
+        try await library.applyPhoneChanges(changes, encounterGapMilliseconds: settings.encounterGapMilliseconds, job: settings.transcriptionChoice,
+                                            summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
 
     private func audioCopy(of id: UUID) async throws -> URL? {

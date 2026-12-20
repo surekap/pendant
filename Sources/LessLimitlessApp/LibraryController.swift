@@ -134,6 +134,28 @@ final class LibraryController: ObservableObject {
     /// The pages of deleted recordings.
     var deletedPages: DeletedEncounterRegistry { deletedEncounters }
 
+    /// Nil when the library could not be opened.
+    private lazy var phoneChanges: PhoneChangeLog? = store.map { PhoneChangeLog(store: $0, libraryFolder: rootURL) }
+
+    /// Puts the changes that the iPhone sent into the library. A delete is the same one as in the Library view.
+    func applyPhoneChanges(_ changes: [PhoneChange], encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async throws -> [ChangeAnswer] {
+        await waitForStartup()
+        guard let phoneChanges else { throw LocalLibraryStoreError.corruptStore }
+        let answers: [ChangeAnswer]
+        do {
+            answers = try await phoneChanges.apply(changes) { [weak self] recording in
+                guard let self else { return "The Mac app is closing." }
+                let count = await self.deleteRecordings([recording], encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
+                return count == 1 ? nil : await self.errorMessage ?? "The Mac could not delete the recording."
+            }
+        } catch {
+            await reload()
+            throw error
+        }
+        await reload()
+        return answers
+    }
+
     /// Where the library lives on disk, for "Show in Finder".
     var libraryFolder: URL { rootURL }
 
@@ -229,11 +251,12 @@ final class LibraryController: ObservableObject {
     func saveEdits(of id: UUID, title: String, tags: [String], notes: String) async {
         guard let latest = recordings.first(where: { $0.id == id }),
               latest.title != title || latest.tags != tags || latest.notes != notes else { return }
-        await update(id, failure: "Could not save the recording") {
+        let saved = await update(id, failure: "Could not save the recording") {
             $0.title = title
             $0.tags = tags
             $0.notes = notes
         }
+        if saved, latest.title != title { await phoneChanges?.noteMacEdits([.title], of: id) }
     }
 
     /// Changes only the fields `change` touches, on top of the latest stored recording, so a
@@ -927,6 +950,7 @@ final class LibraryController: ObservableObject {
                 if trimmed.isEmpty { latest.speakerNames[label] = nil } else { latest.speakerNames[label] = trimmed }
                 latest.guessedSpeakerLabels.remove(label) // typing a name confirms it
             }
+            await phoneChanges?.noteMacEdits([.speaker(label)], of: id)
             await reload()
         } catch {
             errorMessage = "Could not rename the speaker"
@@ -936,7 +960,9 @@ final class LibraryController: ObservableObject {
     /// Keeps a name guessed from a voice print; from now on it counts as confirmed and trains the print.
     func confirmSpeaker(of id: UUID, label: String) async {
         guard let store else { return }
-        _ = try? await store.update(id: id) { $0.guessedSpeakerLabels.remove(label) }
+        if (try? await store.update(id: id) { $0.guessedSpeakerLabels.remove(label) }) != nil {
+            await phoneChanges?.noteMacEdits([.speaker(label)], of: id)
+        }
         await reload()
     }
 
@@ -953,6 +979,8 @@ final class LibraryController: ObservableObject {
                         if trimmed.isEmpty { latest.speakerNames[label] = nil } else { latest.speakerNames[label] = trimmed }
                     }
                 }
+                let labels = recording.speakerNames.filter { $0.value == old }.keys
+                await phoneChanges?.noteMacEdits(labels.map { .speaker($0) }, of: recording.id)
             }
             renamed = true
         } catch {
