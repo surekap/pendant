@@ -15,7 +15,7 @@ Requests (every request needs `Authorization: Bearer <key>`; the key is in <fold
                                                       409 other content under this name,
                                                       411 no Content-Length, 413 over 1 MB,
                                                       422 the hash does not match
-    POST /log                                      -> appends text to <folder>/phone.log
+    POST /log                                      -> appends text to <folder>/phone.log, 200 after fsync
 """
 import argparse
 import fcntl
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import stat
 import sys
 import threading
@@ -210,6 +211,8 @@ class Store:
                 f.write(text.encode("utf-8"))
                 f.flush()
                 os.fsync(f.fileno())
+                fsync_dir(self.folder)
+                full_fsync(f.fileno())
 
 
 _CONTROL = {c: None for c in list(range(0x00, 0x20)) + list(range(0x7F, 0xA0)) if chr(c) not in "\n\t"}
@@ -225,6 +228,12 @@ def clean_log_text(raw: bytes) -> str:
 
 
 # ---------------------------------------------------------------- server
+
+def print_fault(error) -> None:
+    """One fixed line: no traceback, no path and no address of the phone."""
+    kind = "connection" if isinstance(error, (ConnectionError, TimeoutError, socket.timeout)) else "server"
+    print(f"{time.strftime('%H:%M:%S')} {kind} error", file=sys.stderr, flush=True)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -386,7 +395,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = [match.group(1), match.group(2), f"{match.group(3)}-{match.group(4)}.raw"]
         try:
             result = self.server.store.put_page(parts, data)
-        except OSError:
+        except OSError as error:
+            print_fault(error)
             return self._fail(500, "could not store the page")
         if result == "conflict":
             return self._reply(409, {"error": "other content under this name"})
@@ -405,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             self.server.store.append_log(clean_log_text(data))
-        except OSError:
+        except OSError as error:
+            print_fault(error)
             return self._fail(500, "could not write the log")
         self._reply(200, {"ok": True})
 
@@ -423,8 +434,7 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 32
 
     def handle_error(self, request, client_address):
-        # One fixed line: no traceback and no address of the phone.
-        print(f"{time.strftime('%H:%M:%S')} connection error", file=sys.stderr, flush=True)
+        print_fault(sys.exc_info()[1])
 
 
 def make_server(address: str, port: int, folder: str, pendant_id: str, timeout: float = SOCKET_TIMEOUT,

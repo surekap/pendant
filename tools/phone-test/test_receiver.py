@@ -20,6 +20,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import compare  # noqa: E402
 import receiver  # noqa: E402
 
 COMPARE = os.path.join(HERE, "compare.py")
@@ -702,6 +703,46 @@ class Compare(CompareCase):
         os.symlink(os.path.join(self.tmp, "nowhere"), os.path.join(self.received, "pages", "7", "8", "9-9.raw"))
         self.assertNotEqual(self.run_compare().returncode, 0)
 
+    def test_temporary_files_of_the_mac_app_are_ignored(self):
+        self.vault_page("1/2/3-0.raw", b"a")
+        self.phone_page("1/2/3-0.raw", b"a")
+        self.vault_page("1/2/3-1.raw.sb-f6cdd8dc-iGaU8t", b"half")
+        r = self.run_compare()
+        self.assertEqual(r.stdout.splitlines(), ["same: 1", "different: 0", "only on phone: 0", "only on Mac: 0"], r.stderr)
+
+    def test_other_names_like_a_temporary_file_are_still_an_error(self):
+        self.vault_page("1/2/3-0.raw", b"a")
+        self.phone_page("1/2/3-0.raw", b"a")
+        base = os.path.join(self.vault, "raw-pages", "some-id")
+        for bad in ["1/2/x-0.raw.sb-abc", "1/2/3-1.raw.sb-", "1/2/3-1.raw.bak"]:
+            self.vault_page(bad, b"x")
+            self.assertEqual(self.run_compare().returncode, 1, msg=bad)
+            os.remove(os.path.join(base, bad))
+        link = os.path.join(base, "1", "2", "3-1.raw.sb-abc")
+        os.symlink("nowhere", link)
+        self.assertEqual(self.run_compare().returncode, 1)
+        os.remove(link)
+        os.mkdir(os.path.join(base, "3-1.raw.sb-abc"))  # not in a page folder
+        self.assertEqual(self.run_compare().returncode, 1)
+
+    def test_a_temporary_file_may_vanish_while_the_folder_is_read(self):
+        class Entry:
+            def __init__(self, name):
+                self.name = name
+
+            def stat(self, follow_symlinks=True):
+                raise FileNotFoundError(self.name)
+
+        def listing(*names):
+            found = mock.MagicMock()
+            found.__enter__.return_value = [Entry(n) for n in names]
+            return mock.patch.object(compare.os, "scandir", return_value=found)
+
+        with listing("3-1.raw.sb-f6cdd8dc-iGaU8t"):
+            self.assertEqual(compare.entries("x"), [])
+        with listing("3-1.raw"), self.assertRaises(FileNotFoundError):
+            compare.entries("x")
+
     def test_same_size_other_content_is_different(self):
         self.vault_page("1/2/3-0.raw", b"aaaa")
         self.phone_page("1/2/3-0.raw", b"aaab")
@@ -847,6 +888,15 @@ class Durability(ReceiverCase):
                       os.path.join(root, "pages"), root]:
             self.assertIn(level, synced)
 
+    def test_the_log_is_synced_like_a_page_before_200(self):
+        calls, d, f, s = self.spies()
+        with mock.patch.object(receiver, "fsync_dir", d), mock.patch.object(receiver, "full_fsync", f), \
+                mock.patch.object(receiver.os, "fsync", s):
+            self.assertEqual(self.request("POST", "/log", body=b"a line")[0], 200)
+        self.assertEqual(calls, [("file", None), ("dir", os.path.realpath(self.folder)), ("full", None)])
+        with mock.patch.object(receiver, "full_fsync", side_effect=OSError("disk")):
+            self.assertEqual(self.request("POST", "/log", body=b"a line")[0], 500)
+
     def test_retry_after_failed_folder_sync_syncs_before_200(self):
         final = os.path.join(self.folder, "pages", "1", "2", "3-4.raw")
         real_dir = receiver.fsync_dir
@@ -949,6 +999,26 @@ class ConnectionsAndAnswers(ReceiverCase):
         self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
         self.assertNotIn("secret", err.getvalue())
         self.assertNotIn("127.0.0.1", err.getvalue())
+
+    def test_a_fault_of_the_server_is_not_called_a_connection_error(self):
+        for error, line in [(ConnectionResetError("secret"), "connection error"), (TimeoutError("secret"), "connection error"),
+                            (OSError("secret"), "server error"), (ValueError("secret"), "server error")]:
+            err = io.StringIO()
+            with mock.patch.object(sys, "stderr", err):
+                try:
+                    raise error
+                except Exception:
+                    self.server.handle_error(None, ("127.0.0.1", 5))
+            self.assertRegex(err.getvalue(), rf"\A[0-9:]{{8}} {line}\n\Z")
+
+    def test_a_page_or_log_that_cannot_be_written_prints_server_error(self):
+        for patched, path, send in [("put_page", "page", lambda: self.put("1/2/3-4.raw", b"abc")),
+                                    ("append_log", "log", lambda: self.request("POST", "/log", body=b"x"))]:
+            with mock.patch.object(self.server.store, patched, side_effect=OSError(28, "secret", "/secret/path")):
+                text = self.capture(lambda: self.assertEqual(send()[0], 500, msg=path))
+            self.assertIn(" server error\n", text)
+            for word in ("secret", "Traceback", "127.0.0.1"):
+                self.assertNotIn(word, text)
 
     def test_small_body_with_wrong_key_is_drained_so_the_answer_arrives(self):
         for _ in range(5):

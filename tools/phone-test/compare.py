@@ -16,6 +16,8 @@ import sys
 
 PAGE_NAME = re.compile(r"[0-9]+-[0-9]+\.raw")
 NUMBER = re.compile(r"[0-9]+")
+# The Mac app writes a page to such a file beside it, and then gives it the name of the page.
+TEMPORARY_PAGE = re.compile(r"[0-9]+-[0-9]+\.raw\.sb-.+")
 
 
 class CompareError(Exception):
@@ -32,9 +34,17 @@ def real_folder(path: str, what: str) -> None:
 
 
 def entries(path: str):
-    """(name, lstat mode) for each entry; symbolic links stay symbolic links."""
+    """(name, lstat mode) for each entry; symbolic links stay symbolic links. A temporary file of the Mac app
+    may be gone before its mode is read: it is left out."""
+    found = []
     with os.scandir(path) as it:
-        return [(e.name, e.stat(follow_symlinks=False).st_mode) for e in it]
+        for e in it:
+            try:
+                found.append((e.name, e.stat(follow_symlinks=False).st_mode))
+            except FileNotFoundError:
+                if not TEMPORARY_PAGE.fullmatch(e.name):
+                    raise
+    return found
 
 
 def ignorable(name: str) -> bool:
@@ -61,7 +71,7 @@ def collect(base: str, side: str) -> dict:
                 raise unexpected()
             folder = os.path.join(base, session, run)
             for name, mode in entries(folder):
-                if ignorable(name):
+                if ignorable(name) or (stat.S_ISREG(mode) and TEMPORARY_PAGE.fullmatch(name)):
                     continue
                 if not (stat.S_ISREG(mode) and PAGE_NAME.fullmatch(name)):
                     raise unexpected()
