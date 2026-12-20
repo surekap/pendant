@@ -680,22 +680,17 @@ final class RecordingDeletionTests: XCTestCase {
         XCTAssertEqual(stored, [0, 1, 2, 3])
     }
 
-    func testTheTextThatTheUserSawStaysWhenOnlyTheAudioIsDeleted() {
-        func line(_ start: Double) -> TranscriptSegment { TranscriptSegment(startTime: start, endTime: start + 1, text: "line") }
+    func testTheSummaryThatTheUserSawStaysWhenOnlyTheAudioIsDeleted() {
         let seen = LibraryGeneratedArtifact(kind: "summary", text: "seen"), gone = LibraryGeneratedArtifact(kind: "summary", text: "gone")
-        let lines = [line(0), line(9), line(10)]
         var shown = LibraryRecording(title: "r", source: .pendant(deviceName: "P"), startedAt: date(Self.base))
         shown.generatedArtifacts = [gone, seen]
         var whole = shown
         var edited = seen
         edited.text = "edited"
-        whole.englishSegments = lines
         whole.generatedArtifacts = [edited, LibraryGeneratedArtifact(kind: "summary", text: "of all the audio")]
         var piece = whole
-        piece.englishSegments = []
         piece.generatedArtifacts = []
-        piece.keepText(of: shown, from: whole, through: 10)
-        XCTAssertEqual(piece.englishSegments, Array(lines.prefix(2)))
+        piece.keepSummary(of: shown, from: whole)
         XCTAssertEqual(piece.generatedArtifacts.map(\.text), ["gone", "edited"])
     }
 

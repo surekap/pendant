@@ -137,6 +137,29 @@ public actor LocalLibraryStore {
         }
     }
 
+    /// Changes several recordings in one write: all of them, or none. They come in the order of `ids`.
+    public func update(ids: [UUID], _ change: (inout [LibraryRecording]) -> Void) throws {
+        try locked {
+            var all = try ids.map { id in
+                guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
+                return recording
+            }
+            change(&all)
+            let old = records, now = Date()
+            do {
+                for var recording in all {
+                    if let path = recording.mediaRelativePath { try Self.validateRelativePath(path) }
+                    recording.updatedAt = now
+                    records[recording.id] = recording
+                }
+                try persist()
+            } catch {
+                records = old
+                throw error
+            }
+        }
+    }
+
     public func delete(id: UUID) throws {
         try locked { try applyDelete(id: id) }
     }

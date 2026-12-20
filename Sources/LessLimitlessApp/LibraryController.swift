@@ -284,7 +284,7 @@ final class LibraryController: ObservableObject {
         for old in shown {
             guard let pages = report.grown[old.id] else { continue }
             await waitForPageWork(alsoCutting: true)
-            guard await splitPieces(old, at: [], atEnd: true, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) != nil else {
+            guard await splitPieces(old, at: [], atEnd: true, deletesPiece: true, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) != nil else {
                 problems.append("“\(old.title)” has grown, and was not deleted. \(errorMessage ?? "")")
                 continue
             }
@@ -1295,8 +1295,11 @@ extension LibraryController {
             if case .pendant = recording.source { fromPendant.append(recording) } else { result[recording.id] = await captureAudio(of: recording) }
         }
         guard !fromPendant.isEmpty else { return result }
-        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds), wanted = fromPendant
-        let found = await Task.detached(priority: .utility) { (try? pages.pipeline().stillShown(of: wanted)) ?? wanted.map { _ in nil } }.value
+        // Only to show: the action reads again, and checks the files of the pages too.
+        var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
+        pages.checksOldFiles = false
+        let vault = pages, wanted = fromPendant
+        let found = await Task.detached(priority: .utility) { (try? vault.pipeline().stillShown(of: wanted)) ?? wanted.map { _ in nil } }.value
         for (recording, audio) in zip(wanted, found) {
             result[recording.id] = audio?.stretch ?? StretchAudio(seconds: 0, problem: ShownAudio.pagesProblem)
         }
@@ -1387,7 +1390,7 @@ extension LibraryController {
             return await delete([recording.id], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds).done.count == 1
         }
         // Nothing is transcribed yet: the middle piece is about to go, and the rest is done once it has.
-        guard let pieces = await splitPieces(recording, at: requests, plan: plan, atEnd: plan.cutEnd == nil, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
+        guard let pieces = await splitPieces(recording, at: requests, plan: plan, atEnd: plan.cutEnd == nil, deletesPiece: true, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
         // One more piece when there are new pages at the end.
         guard pieces.count > requests.count else {
             errorMessage = "The recording was not cut as expected, so nothing was deleted."
@@ -1429,11 +1432,14 @@ extension LibraryController {
     /// The pieces the recording became, in time order (the first is the recording itself), or nil when nothing was cut.
     /// `recording` is what the user saw, and the times are in its audio. With `atEnd`, pages that arrived since then
     /// become a piece of their own. With `plan`, it cuts exactly as that says, or not at all.
+    /// With `deletesPiece`, one of the pieces is deleted next. Then the notes and tasks first move out of it, and the
+    /// answer is also nil when the text could not be saved with the pieces.
     private func splitPieces(
         _ recording: LibraryRecording,
         at requests: [ConversationCutRequest],
         plan: StretchPlan? = nil,
         atEnd: Bool = false,
+        deletesPiece: Bool = false,
         encounterGapMilliseconds: UInt64,
         job: TranscriptionChoice?,
         summaryBackend: (any SummaryBackend)?
@@ -1443,7 +1449,7 @@ extension LibraryController {
         errorMessage = nil
         guard let store, !requests.isEmpty || atEnd, recordings.contains(where: { $0.id == recording.id }) else { return nil }
         if let blocker = cutBlocker(for: recording) { errorMessage = blocker; return nil }
-        guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
+        guard transcribingID != recording.id else { errorMessage = StretchOutcome.transcribingProblem; return nil }
         guard let token = cutting.begin() else { return nil }
         var finished = false
         defer {
@@ -1454,7 +1460,7 @@ extension LibraryController {
         defer { end(activity) }
         let shown = recording
         guard let (recording, _, saved) = await stillShown(shown, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
-        guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
+        guard transcribingID != recording.id else { errorMessage = StretchOutcome.transcribingProblem; return nil }
         let hadTranscript = recording.processingState == .ready
         // How far the saved audio is transcribed. A recording that has grown waits for its new part only.
         let through = hadTranscript ? saved?.seconds ?? recording.transcribedThrough : recording.transcribedThrough
@@ -1473,33 +1479,47 @@ extension LibraryController {
 
         // As saved now: the user may have hidden or named something since.
         let current = await store.recordings().first { $0.id == recording.id } ?? recording
-        let pieces = current.marked.cut(at: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
+        let pieces = current.text(cutAt: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
         let changedAt = Date() // every piece has new audio or a divided transcript: the text export waits for it to settle
-        for (index, id) in ids.enumerated() {
-            do {
-                try await store.update(id: id) { latest in
-                    latest.audioChangedAt = changedAt
-                    if !current.transcriptSegments.isEmpty || hadTranscript {
-                        latest.setTranscript(pieces[index], heard: current.language)
-                        latest.englishSegments = []
-                    }
-                    if let transcript = transcripts?[index] {
-                        latest.transcribedThrough = transcript.through
-                        if transcript.isComplete { latest.processingState = .ready } else if latest.processingState == .ready { latest.processingState = .captured }
-                    } else if hadTranscript { latest.processingState = .ready }
-                    // A part the user cut away from a conversation is not transcribed unless they ask for it.
-                    let skipped = (index < cuts.count && cuts[index].request.skipBefore)
-                        || (index > 0 && cuts[index - 1].request.skipAfter)
-                    if skipped && !hadTranscript && through == nil { latest.skipTranscription = true }
-                    // A summary of the whole recording says nothing true about a part of it.
-                    latest.generatedArtifacts = []
-                    if requests.isEmpty, index == 0 { latest.keepText(of: shown, from: current, through: cuts.first?.offset ?? .infinity) }
-                    if index > 0 {
-                        latest.tags = recording.tags
-                        if let title = cuts[index - 1].request.title { latest.title = title }
-                    }
+        func divide(_ latest: inout LibraryRecording, _ index: Int) {
+            latest.audioChangedAt = changedAt
+            if !current.transcriptSegments.isEmpty || hadTranscript {
+                latest.setTranscript(pieces[index].transcript, heard: current.language)
+                latest.englishSegments = pieces[index].english
+            }
+            if let transcript = transcripts?[index] {
+                latest.transcribedThrough = transcript.through
+                if transcript.isComplete { latest.processingState = .ready } else if latest.processingState == .ready { latest.processingState = .captured }
+            } else if hadTranscript { latest.processingState = .ready }
+            // A part the user cut away from a conversation is not transcribed unless they ask for it.
+            let skipped = (index < cuts.count && cuts[index].request.skipBefore)
+                || (index > 0 && cuts[index - 1].request.skipAfter)
+            if skipped && !hadTranscript && through == nil { latest.skipTranscription = true }
+            // A summary of the whole recording says nothing true about a part of it.
+            latest.generatedArtifacts = []
+            if requests.isEmpty, index == 0 { latest.keepSummary(of: shown, from: current) }
+            if index > 0 {
+                latest.tags = recording.tags
+                if let title = cuts[index - 1].request.title { latest.title = title }
+            }
+        }
+        do {
+            // In one write, so no line and no note can be lost or be in two parts.
+            try await store.update(ids: ids) { latest in
+                for index in latest.indices { divide(&latest[index], index) }
+                if deletesPiece, plan?.leavesNotesBehind == true, latest.count > 1 {
+                    var gone = latest[0]
+                    latest[1].takeNotes(from: &gone)
+                    latest[0] = gone
                 }
-            } catch { errorMessage = "Could not update a part of the cut recording" }
+            }
+        } catch {
+            await reload()
+            if deletesPiece {
+                errorMessage = "The recording was cut, but its text and notes could not be saved with the parts, so nothing was deleted."
+                return nil
+            }
+            errorMessage = "Could not update the parts of the cut recording"
         }
         await reload()
         finished = true
@@ -1634,7 +1654,7 @@ extension LibraryController {
         guard chosen.count >= 2, let first = chosen.first, let last = chosen.last else { return false }
         for recording in chosen {
             if let blocker = conversationEditBlocker(for: recording) { errorMessage = blocker; return false }
-            if transcribingID == recording.id { errorMessage = "Wait for the transcription to finish first"; return false }
+            if transcribingID == recording.id { errorMessage = StretchOutcome.transcribingProblem; return false }
         }
         guard let token = cutting.begin() else { return false }
         var finished = false
@@ -1657,7 +1677,7 @@ extension LibraryController {
             return false
         }
         if chosen.contains(where: holdsNoAudioOfItsOwn) { errorMessage = Self.mergedAwayMessage; return false }
-        if chosen.contains(where: { $0.id == transcribingID }) { errorMessage = "Wait for the transcription to finish first"; return false }
+        if chosen.contains(where: { $0.id == transcribingID }) { errorMessage = StretchOutcome.transcribingProblem; return false }
         if let problem = MergedRecordings.transcriptProblem(chosen) { errorMessage = problem; return false }
 
         // Each later recording is joined at the first page it starts with; look before changing anything.
@@ -1685,9 +1705,7 @@ extension LibraryController {
         let transcript = MarkedTranscript.joined(zip(chosen, [0.0] + plan.offsets).map { old, offset in
             ((after.library.first { $0.id == old.id } ?? old).marked, offset)
         })
-        let items = chosen.flatMap(\.actionItems).map {
-            ActionItem(id: $0.id, text: $0.text, owner: $0.owner, state: $0.state, recordingID: first.id, sourceSegmentID: $0.sourceSegmentID, editedFrom: $0.editedFrom, sentToReminders: $0.sentToReminders)
-        }
+        let items = chosen.flatMap(\.actionItems).map { $0.moved(to: first.id) }
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         var tags: [String] = []
         for tag in chosen.flatMap(\.tags) where !tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) { tags.append(tag) }

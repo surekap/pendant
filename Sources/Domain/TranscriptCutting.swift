@@ -15,19 +15,33 @@ public struct TranscriptCut: Equatable, Sendable {
 public extension Array where Element == TranscriptSegment {
     /// The same lines `seconds` later (or earlier, if negative), never before 0.
     func shifted(by seconds: TimeInterval) -> [TranscriptSegment] {
-        map { TranscriptSegment(id: $0.id, startTime: $0.startTime + seconds, endTime: $0.endTime + seconds, text: $0.text, speaker: $0.speaker, language: $0.language) }
+        map { $0.moved(from: $0.startTime + seconds, to: $0.endTime + seconds) }
     }
 
-    /// Splits the transcript at each cut: `cuts.count + 1` pieces. A line belongs to the piece whose cut
-    /// time it starts after, and each later piece is moved back to start at its own audio's zero.
-    /// Cuts may be given in any order.
+    /// Splits the transcript at each cut: `cuts.count + 1` pieces, each with the lines in the same order. A line goes to
+    /// the piece that has the most of its sound. When two have the same, it goes to the earlier one, where it starts.
+    /// Its times are then in the audio of that piece, and never outside it. Cuts may be given in any order.
     func cut(at cuts: [TranscriptCut]) -> [[TranscriptSegment]] {
-        let ordered = cuts.sorted { $0.time < $1.time }
-        var pieces = [[TranscriptSegment]](repeating: [], count: ordered.count + 1)
-        for segment in self {
-            let index = ordered.lastIndex { segment.startTime >= $0.time }.map { $0 + 1 } ?? 0
-            pieces[index].append(index == 0 ? segment : [segment].shifted(by: -ordered[index - 1].audioOffset)[0])
+        let starts = [0] + cuts.sorted { $0.time < $1.time }.map(\.audioOffset)
+        func end(_ piece: Int) -> TimeInterval { piece + 1 < starts.count ? starts[piece + 1] : .infinity }
+        var pieces = [[TranscriptSegment]](repeating: [], count: starts.count)
+        for line in self {
+            var place = starts.lastIndex { $0 <= line.startTime } ?? 0
+            var most = Swift.min(line.endTime, end(place)) - line.startTime
+            for piece in starts.indices where piece > place && starts[piece] < line.endTime {
+                let sound = Swift.min(line.endTime, end(piece)) - starts[piece]
+                if sound > most + 0.001 { (place, most) = (piece, sound) }
+            }
+            pieces[place].append(line.moved(from: Swift.max(line.startTime, starts[place]) - starts[place],
+                                            to: Swift.min(line.endTime, end(place)) - starts[place]))
         }
         return pieces
+    }
+}
+
+extension TranscriptSegment {
+    /// The same line at another time.
+    func moved(from start: TimeInterval, to end: TimeInterval) -> TranscriptSegment {
+        TranscriptSegment(id: id, startTime: start, endTime: end, text: text, speaker: speaker, language: language)
     }
 }

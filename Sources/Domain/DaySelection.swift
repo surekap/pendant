@@ -36,8 +36,12 @@ public struct DaySelection: Equatable, Sendable {
     public let block: DayBlock?
     public let outcome: StretchOutcome?
 
-    /// `audio` has nothing for a recording whose audio was not read yet.
-    public init(_ interval: DateInterval, blocks: [DayBlock], audio: [UUID: StretchAudio], audioSeconds: (LibraryRecording) -> TimeInterval?) {
+    /// The selected stretch is in the recording that is transcribed now.
+    private let isTranscribing: Bool
+
+    /// `audio` has nothing for a recording whose audio was not read yet. `transcribing` is the recording that is
+    /// transcribed now.
+    public init(_ interval: DateInterval, blocks: [DayBlock], audio: [UUID: StretchAudio], transcribing: UUID? = nil, audioSeconds: (LibraryRecording) -> TimeInterval?) {
         self.interval = interval
         covered = blocks.filter { $0.recording.isCovered(by: interval, audioSeconds: audioSeconds($0.recording)) }
         // A drag that runs past a recording's edge (into the quiet before or after it) still counts as being in it.
@@ -50,13 +54,22 @@ public struct DaySelection: Equatable, Sendable {
         }
         let hit = hits.count == 1 ? hits[0] : nil
         block = hit?.block
-        outcome = hit.map { hit in audio[hit.block.id].map { hit.block.recording.plan(for: hit.stretch, audio: $0) } ?? .refused(.notRead) }
+        isTranscribing = hit != nil && hit?.block.id == transcribing
+        outcome = hit.map { hit in audio[hit.block.id].map { Self.outcome(hit.block.recording, hit.stretch, $0) } ?? .refused(.notRead) }
+    }
+
+    /// With audio from before the recording grew, only a plan that ends before the last page that was read is certain.
+    private static func outcome(_ recording: LibraryRecording, _ stretch: DateInterval, _ audio: StretchAudio) -> StretchOutcome {
+        let outcome = recording.plan(for: stretch, audio: audio)
+        guard audio.hasGrown else { return outcome }
+        guard case .plan(let plan) = outcome, let end = plan.cutEnd, audio.pageStarts?.contains(end) == true else { return .refused(.notRead) }
+        return outcome
     }
 
     /// Why the selected stretch cannot be cut out or deleted. Nil when it can, and when it is not in one recording.
     public func problem(for action: StretchSound.Action) -> String? {
         if action == .delete, !covered.isEmpty { return nil }
-        return block?.recording.cutBlocker ?? outcome?.problem(for: action)
+        return block?.recording.cutBlocker ?? (isTranscribing ? StretchOutcome.transcribingProblem : nil) ?? outcome?.problem(for: action)
     }
 
     /// What Delete would remove now. Nil when the button and the key must do nothing.

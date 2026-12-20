@@ -119,10 +119,9 @@ public struct ShownAudio: Equatable, Sendable {
 }
 
 extension LibraryRecording {
-    /// After the new pages were cut off, this is exactly the audio that the user saw, so its summary and its translation
-    /// are still true. `whole` is the recording before the cut, and `seconds` is where the cut fell.
-    public mutating func keepText(of shown: LibraryRecording, from whole: LibraryRecording, through seconds: TimeInterval) {
-        englishSegments = whole.englishSegments.filter { $0.startTime < seconds }
+    /// After the new pages were cut off, this is exactly the audio that the user saw, so its summary is still true.
+    /// `whole` is the recording before the cut.
+    public mutating func keepSummary(of shown: LibraryRecording, from whole: LibraryRecording) {
         generatedArtifacts = shown.generatedArtifacts.map { old in whole.generatedArtifacts.first { $0.id == old.id } ?? old }
     }
 }

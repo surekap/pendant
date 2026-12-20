@@ -36,8 +36,8 @@ struct DayTimelineView: View {
     @State private var levels: [UUID: [UInt8]] = [:]
     @State private var audioSeconds: [UUID: TimeInterval] = [:]
     @State private var loadedPath: [UUID: String] = [:]
-    /// What a cut or a delete of a stretch works on, for the file that it was read from.
-    @State private var stretchAudio: [UUID: (path: String, audio: StretchAudio)] = [:]
+    /// What a cut or a delete of a stretch works on.
+    @State private var stretchAudio: [UUID: KnownStretchAudio] = [:]
     @StateObject private var playback = LibraryPlaybackController()
     @State private var playingID: UUID?
     @State private var clickedPlayhead: Date?
@@ -52,8 +52,12 @@ struct DayTimelineView: View {
 
     /// The audio that was read for the file that the recording has now.
     private var knownAudio: [UUID: StretchAudio] {
-        let paths = Dictionary(library.recordings.map { ($0.id, $0.mediaRelativePath) }, uniquingKeysWith: { first, _ in first })
-        return stretchAudio.filter { paths[$0.key] == $0.value.path }.mapValues(\.audio)
+        library.recordings.reduce(into: [:]) { if let known = stretchAudio[$1.id], known.isCurrent(for: $1) { $0[$1.id] = known.audio } }
+    }
+
+    /// Also from before the recording grew: the buttons stay on while the audio is read again.
+    private func usableAudio(_ blocks: [DayBlock]) -> [UUID: StretchAudio] {
+        blocks.reduce(into: [:]) { $0[$1.id] = stretchAudio[$1.id]?.audio(for: $1.recording) }
     }
 
     private func seconds(of recording: LibraryRecording, in audio: [UUID: StretchAudio]) -> TimeInterval? {
@@ -70,7 +74,7 @@ struct DayTimelineView: View {
     private func makeShown() -> Shown {
         let audio = knownAudio
         let blocks = DayBlock.blocks(of: library.recordings, in: dayInterval) { seconds(of: $0, in: audio) }
-        return Shown(blocks: blocks, selection: selection.map { DaySelection($0, blocks: blocks, audio: audio) { seconds(of: $0, in: audio) } }, playhead: playhead)
+        return Shown(blocks: blocks, selection: selection.map { DaySelection($0, blocks: blocks, audio: usableAudio(blocks), transcribing: library.transcribingID) { seconds(of: $0, in: audio) } }, playhead: playhead)
     }
 
     /// First sound to last sound of the day, with a little room at both ends.
@@ -347,9 +351,9 @@ struct DayTimelineView: View {
     private func deleteMessage(_ pending: DayDelete) -> String {
         switch pending {
         case .recordings(let list):
-            "\(list.count == 1 ? "Its" : "Their") audio, transcript, summary and tasks are removed permanently. This can't be undone."
+            "\(list.count == 1 ? "Its" : "Their") audio, transcript, summary, notes and tasks are removed permanently. This can't be undone."
                 + (list.count > 1 ? " Recordings only partly inside the selection are kept." : "")
-        case .stretch(_, let plan): plan.deleteMessage
+        case .stretch(let recording, let plan): plan.deleteMessage(for: recording)
         }
     }
 
@@ -413,12 +417,12 @@ struct DayTimelineView: View {
     /// Reads where the recordings of the day can be cut. One look at the vault does for all of them.
     private func loadStretchAudio(_ blocks: [DayBlock]) async {
         let missing = blocks.map(\.recording).filter { recording in
-            stretchAudio[recording.id].map { $0.path != recording.mediaRelativePath || $0.audio.problem != nil } ?? true
+            stretchAudio[recording.id].map { !$0.isCurrent(for: recording) || $0.audio.problem != nil } ?? true
         }
         guard !missing.isEmpty else { return }
         let found = await library.stretchAudio(of: missing, encounterGapMilliseconds: settings.encounterGapMilliseconds)
         for recording in missing {
-            if let path = recording.mediaRelativePath, let audio = found[recording.id] { stretchAudio[recording.id] = (path, audio) }
+            if let audio = found[recording.id] { stretchAudio[recording.id] = KnownStretchAudio(audio, of: recording) }
         }
     }
 

@@ -1,5 +1,30 @@
 import Foundation
 
+/// What was read of the audio of a recording, and for which of its files.
+public struct KnownStretchAudio: Equatable, Sendable {
+    let path: String?
+    let anchors: [ClockAnchor]
+    public let audio: StretchAudio
+
+    public init(_ audio: StretchAudio, of recording: LibraryRecording) {
+        path = recording.mediaRelativePath
+        anchors = recording.clockAnchors
+        self.audio = audio
+    }
+
+    public func isCurrent(for recording: LibraryRecording) -> Bool { recording.mediaRelativePath == path }
+
+    /// What was read, if it still tells where this recording can be cut. A Pendant recording that has only grown at its
+    /// end since keeps its page starts. The action reads the audio again and refuses a plan that is not true any more.
+    public func audio(for recording: LibraryRecording) -> StretchAudio? {
+        if isCurrent(for: recording) { return audio }
+        guard audio.problem == nil, audio.pageStarts != nil, ClockAnchor.extends(anchors, by: recording.clockAnchors) else { return nil }
+        var old = audio
+        old.hasGrown = true
+        return old
+    }
+}
+
 /// The audio that a plan is made for. The Day view and the action read it in the same way, so they get the same plan.
 public struct StretchAudio: Equatable, Sendable {
     public let seconds: TimeInterval
@@ -7,6 +32,8 @@ public struct StretchAudio: Equatable, Sendable {
     public let pageStarts: [TimeInterval]?
     /// Why the audio cannot be cut. Nil when it can.
     public let problem: String?
+    /// The recording is longer now than when this was read. It is good for a stretch that ends before its last page.
+    var hasGrown = false
 
     public init(seconds: TimeInterval, pageStarts: [TimeInterval]? = nil, problem: String? = nil) {
         self.seconds = seconds
@@ -60,13 +87,9 @@ public struct StretchPlan: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// The text of the question before a delete.
-    public var deleteMessage: String {
-        let first = isWhole
-            ? "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently."
-            : String(format: "%.1f s of sound, and the transcript lines in it, are removed permanently.", seconds)
-        return [first, difference, "This can't be undone.", isWhole ? nil : "What is left stays in the library."].compactMap { $0 }.joined(separator: " ")
-    }
+    /// The piece that goes is the recording itself, so its notes and tasks must first move to what is left. Not when all
+    /// of it goes: then the user confirmed that they go too.
+    public var leavesNotesBehind: Bool { cutStart == nil && !isWhole }
 }
 
 /// The plan for a selected stretch, or why there is none.
@@ -85,6 +108,7 @@ public enum StretchOutcome: Equatable, Sendable {
     case refused(Refusal)
 
     public static let lessThanOnePageProblem = "Select a longer stretch. It must have at least one Pendant page (about 1.5 seconds)."
+    public static let transcribingProblem = "Wait for the transcription to finish first"
     public static let mostlyOutsideProblem = "Most of the sound that would go is outside your selection. Select a longer stretch."
     public static let onePageProblem = "This recording has only one Pendant page with sound, and a page cannot be cut."
     public static let firstPageProblem = "A cut cannot fall inside the first Pendant page with sound. Move the edge of the stretch to the start of the recording, or to a later time."

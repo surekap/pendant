@@ -191,6 +191,38 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertNil(restored?.language)
     }
 
+    func testSeveralRecordingsChangeTogetherOrNotAtAll() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LocalLibraryStore(rootURL: root)
+        let a = LibraryRecording(title: "a", source: .imported, notes: "note"), b = LibraryRecording(title: "b", source: .imported)
+        for recording in [a, b] { try await store.create(recording) }
+        func saved() async throws -> [String] {
+            let fresh = try LocalLibraryStore(rootURL: root)
+            return await [store.recording(id: a.id), store.recording(id: b.id), fresh.recording(id: a.id), fresh.recording(id: b.id)].map { $0?.notes ?? "gone" }
+        }
+        func move(_ all: inout [LibraryRecording]) { (all[0].notes, all[1].notes) = (all[1].notes, all[0].notes) }
+
+        // The second one cannot be saved.
+        await XCTAssertThrowsErrorAsync(try await store.update(ids: [a.id, b.id]) { move(&$0); $0[1].mediaRelativePath = "../x" })
+        var now = try await saved()
+        XCTAssertEqual(now, ["note", "", "note", ""])
+        await XCTAssertThrowsErrorAsync(try await store.update(ids: [a.id, UUID()]) { $0[0].notes = "x" })
+        now = try await saved()
+        XCTAssertEqual(now, ["note", "", "note", ""])
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.path)
+        await XCTAssertThrowsErrorAsync(try await store.update(ids: [a.id, b.id], move))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        now = try await saved()
+        XCTAssertEqual(now, ["note", "", "note", ""])
+
+        try await store.update(ids: [a.id, b.id], move)
+        now = try await saved()
+        XCTAssertEqual(now, ["", "note", "", "note"])
+        let changed = await store.recording(id: b.id)
+        XCTAssertGreaterThan(try XCTUnwrap(changed).updatedAt, b.updatedAt)
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("LocalLibraryStoreTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

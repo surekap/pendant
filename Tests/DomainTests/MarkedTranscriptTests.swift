@@ -21,6 +21,92 @@ final class MarkedTranscriptTests: XCTestCase {
         XCTAssertEqual(pieces[1].lines.map(\.startTime), [1, 3])
     }
 
+    // MARK: - Lines at the edge of a cut
+
+    private func texts(_ lines: [TranscriptSegment], _ cuts: Double...) -> [[String]] {
+        lines.cut(at: cuts.map { TranscriptCut(time: $0, audioOffset: $0) }).map { $0.map(\.text) }
+    }
+
+    func testALineGoesWithMostOfItsSound() {
+        XCTAssertEqual(texts([line(10.4, 14)], 10.5, 13.5), [[], ["x"], []])
+        XCTAssertEqual(texts([line(20.3, 25)], 21), [[], ["x"]])
+        XCTAssertEqual(texts([line(20.3, 21.5)], 21), [["x"], []])
+        XCTAssertEqual(texts([line(20, 22)], 21), [["x"], []], "an exact half stays where it starts")
+        XCTAssertEqual(texts([line(0.1, 0.5)], 0.3), [["x"], []], "also with the rounding of numbers")
+        XCTAssertEqual(texts([line(21, 21), line(20, 20)], 21), [["x"], ["x"]], "a line without length")
+        XCTAssertEqual(texts([line(0, 30)], 2, 4), [[], [], ["x"]])
+    }
+
+    func testALineThatWasCutStaysInsideItsPiece() {
+        let pieces = [line(8, 10.6, "a"), line(20.3, 25, "b"), line(26, 27, "c")].cut(at: [TranscriptCut(time: 10.5, audioOffset: 10.5), TranscriptCut(time: 21, audioOffset: 21)])
+        XCTAssertEqual(pieces.map { $0.map(\.startTime) }, [[8], [], [0, 5]])
+        XCTAssertEqual(pieces.map { $0.map(\.endTime) }, [[10.5], [], [4, 6]])
+    }
+
+    /// A cut at a line falls at the start of its page, a little before the line.
+    func testACutAtALineStartsWithThatLine() {
+        let cut = TranscriptCut(time: 60, audioOffset: 58.9)
+        let pieces = [line(55, 59, "before"), line(59, 59.9, "yes"), line(60, 60.4, "chosen")].cut(at: [cut])
+        XCTAssertEqual(pieces.map { $0.map(\.text) }, [["before"], ["yes", "chosen"]], "the sound of the short line is in the second piece")
+    }
+
+    func testNoLineIsLostOrDoubled() {
+        var lines: [TranscriptSegment] = [], at = 0.0
+        for n in 0..<200 {
+            let length = Double(n % 7) * 0.9
+            lines.append(line(at, at + length, "\(n)"))
+            at += length + (n % 3 == 0 ? 0.4 : -0.1 * Double(n % 2))
+        }
+        for from in stride(from: 0.5, to: 500, by: 3.7) {
+            let cuts = [from, from + 1, from + 8.3].map { TranscriptCut(time: $0, audioOffset: $0) }
+            let pieces = lines.cut(at: cuts)
+            XCTAssertEqual(pieces.flatMap { $0 }.map(\.id), lines.map(\.id))
+            for (index, piece) in pieces.enumerated() where index < cuts.count {
+                let length = cuts[index].audioOffset - (index == 0 ? 0 : cuts[index - 1].audioOffset)
+                XCTAssertTrue(piece.allSatisfy { $0.endTime <= length + 0.0001 }, "\(from)")
+            }
+        }
+    }
+
+    func testTheEnglishLineAndTheMarksGoWithTheirLine() {
+        var lines = [line(0, 5, "eins", "Speaker 1"), line(20.3, 25, "zwei", "Speaker 2"), line(26, 27, "drei", "Speaker 2")]
+        lines[1].language = "de"
+        var recording = LibraryRecording(title: "r", source: .imported)
+        recording.transcriptSegments = lines
+        recording.hiddenSegmentIDs = [lines[1].id]
+        recording.speakerNames = ["Speaker 2": "Bo"]
+        recording.englishSegments = [("one", 0), ("two", 1)].map { text, index in
+            TranscriptSegment(id: lines[index].id, startTime: lines[index].startTime, endTime: lines[index].endTime, text: text, speaker: lines[index].speaker, language: "en")
+        }
+        let pieces = recording.text(cutAt: [TranscriptCut(time: 21, audioOffset: 21)])
+        XCTAssertEqual(pieces.map { $0.transcript.lines.map(\.text) }, [["eins"], ["zwei", "drei"]])
+        XCTAssertEqual(pieces.map { $0.english.map(\.text) }, [["one"], ["two"]])
+        guard let english = pieces[1].english.first else { return }
+        XCTAssertEqual([english.startTime, english.endTime], [0, 4])
+        XCTAssertEqual(english.id, lines[1].id)
+        XCTAssertEqual(english.language, "en")
+        XCTAssertEqual(english.speaker, "Speaker 2")
+        XCTAssertEqual(pieces[1].transcript.hidden, [lines[1].id])
+        XCTAssertEqual(pieces[1].transcript.names, ["Speaker 2": "Bo"])
+        XCTAssertEqual(pieces[1].transcript.lines[0].language, "de")
+    }
+
+    func testNotesAndTasksMoveToWhatIsLeft() {
+        let task = ActionItem(text: "Call", owner: "Bo", state: .completed, sourceSegmentID: UUID(), editedFrom: "call", sentToReminders: true)
+        var old = LibraryRecording(title: "Plan", source: .imported, notes: "note", tags: ["work"], actionItems: [task], decisions: ["yes"], openQuestions: ["when?"])
+        var left = LibraryRecording(title: "Pendant recording", source: .imported)
+        left.takeNotes(from: &old)
+        XCTAssertEqual(left.title, "Plan")
+        XCTAssertEqual(left.notes, "note")
+        XCTAssertEqual(left.tags, ["work"])
+        XCTAssertEqual(left.decisions, ["yes"])
+        XCTAssertEqual(left.openQuestions, ["when?"])
+        XCTAssertEqual(left.actionItems, [ActionItem(id: task.id, text: "Call", owner: "Bo", state: .completed, recordingID: left.id,
+                                                      sourceSegmentID: task.sourceSegmentID, editedFrom: "call", sentToReminders: true)])
+        XCTAssertEqual(old.notes + old.decisions.joined() + old.openQuestions.joined(), "", "they are not in the library twice")
+        XCTAssertEqual(old.actionItems, [])
+    }
+
     func testAMergeNeverSharesALabelByAccident() {
         let a = MarkedTranscript(lines: [line(0, 1, "a1", "Speaker 1"), line(1, 2, "a2", "Speaker 2")], names: ["Speaker 1": "Anna"], prints: ["Speaker 1": [1]])
         let b = MarkedTranscript(lines: [line(0, 1, "b1", "Speaker 1"), line(1, 2, "b2", "Speaker 2"), line(2, 3, "b3")],

@@ -206,14 +206,97 @@ final class StretchPlanTests: XCTestCase {
 
     func testTheDialogSaysWhatGoes() throws {
         let (recording, audio) = pendant([(40, 0)])
-        XCTAssertEqual(try plan(recording.plan(for: stretch(10.6, 20), audio: audio)).deleteMessage,
-                       "9.0 s of sound, and the transcript lines in it, are removed permanently. This takes 0.1 s of sound outside your selection. The last 0.5 s of your selection stay. This can't be undone. What is left stays in the library.")
+        XCTAssertEqual(try plan(recording.plan(for: stretch(10.6, 20), audio: audio)).deleteMessage(for: recording),
+                       "9.0 s of sound is removed permanently. This takes 0.1 s of sound outside your selection. The last 0.5 s of your selection stay. This can't be undone. What is left stays in the library.")
         let whole = recording.plan(for: stretch(0.7, 59.8), audio: audio)
-        XCTAssertEqual(try plan(whole).deleteMessage,
-                       "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently. This takes 0.9 s of sound outside your selection. This can't be undone.")
+        XCTAssertEqual(try plan(whole).deleteMessage(for: recording),
+                       "This is the whole recording. Its audio, transcript, summary, notes and tasks are removed permanently. This takes 0.9 s of sound outside your selection. This can't be undone.")
         XCTAssertEqual(whole.problem(for: .cut), "That is the whole recording")
         XCTAssertNil(whole.problem(for: .delete))
         XCTAssertNil(try plan(recording.plan(for: stretch(15, 30), audio: audio)).difference)
+    }
+
+    func testTheDialogCountsTheLinesAndNamesTheSummary() throws {
+        var (recording, audio) = pendant([(40, 0)])
+        func lines(_ times: (Double, Double)...) { recording.transcriptSegments = times.map { TranscriptSegment(startTime: $0.0, endTime: $0.1, text: "x") } }
+        func message(_ from: Double, _ to: Double) throws -> String { try plan(recording.plan(for: stretch(from, to), audio: audio)).deleteMessage(for: recording) }
+        let end = " This can't be undone. What is left stays in the library."
+
+        lines((0, 5), (10.5, 12), (12, 13.5), (20, 25))
+        XCTAssertEqual(try message(10.5, 13.5), "3.0 s of sound and 2 transcript lines are removed permanently." + end)
+        XCTAssertEqual(try message(6, 9), "3.0 s of sound is removed permanently. No transcript line goes." + end)
+        lines((10.4, 14), (20, 25))
+        XCTAssertEqual(try message(10.5, 13.5), "3.0 s of sound and 1 transcript line are removed permanently. 1 line that goes leaves part of its sound." + end)
+        lines((20.3, 25), (0, 3))
+        XCTAssertEqual(try message(0, 21), "21.0 s of sound and 1 transcript line are removed permanently. 1 line that stays loses part of its sound." + end)
+        lines((8, 11), (10.4, 13.5), (13, 18))
+        XCTAssertEqual(try message(10.5, 13.5), "3.0 s of sound and 1 transcript line are removed permanently. 2 lines that stay lose part of their sound, and 1 line that goes leaves part of its sound." + end)
+
+        lines((0, 5))
+        recording.generatedArtifacts = [LibraryGeneratedArtifact(kind: "clean text", text: "t"), LibraryGeneratedArtifact(kind: "summary", text: "s")]
+        XCTAssertEqual(try message(15, 18), "3.0 s of sound is removed permanently. No transcript line goes. The summary and the clean text are also removed, because they are about the whole recording." + end)
+        recording.generatedArtifacts.removeFirst()
+        XCTAssertEqual(try message(15, 18), "3.0 s of sound is removed permanently. No transcript line goes. The summary is also removed, because it is about the whole recording." + end)
+        XCTAssertEqual(try message(0, 60), "This is the whole recording. Its audio, transcript (1 line), summary, notes and tasks are removed permanently. This can't be undone.")
+    }
+
+    func testTheNotesMoveOnlyWhenTheFirstPieceGoes() throws {
+        let (recording, audio) = pendant([(40, 0)])
+        func moves(_ from: Double, _ to: Double) throws -> Bool { try plan(recording.plan(for: stretch(from, to), audio: audio)).leavesNotesBehind }
+        XCTAssertTrue(try moves(0, 15))
+        XCTAssertFalse(try moves(15, 30), "the first piece that is left has them already")
+        XCTAssertFalse(try moves(30, 60))
+        XCTAssertFalse(try moves(0, 60), "the user confirmed that the notes and tasks go")
+    }
+
+    // MARK: - A recording that grows while it is shown
+
+    func testOldPageStartsStayInUseWhileTheyFit() throws {
+        let (old, oldAudio) = pendant([(10, 0), (10, 3_600)])
+        var (new, newAudio) = pendant([(10, 0), (24, 3_600), (6, 9_000)])
+        new.mediaRelativePath = "y.wav"
+        let known = KnownStretchAudio(oldAudio, of: old)
+        XCTAssertEqual(known.audio(for: old), oldAudio)
+        let used = try XCTUnwrap(known.audio(for: new))
+        let blocks = DayBlock.blocks(of: [new], in: stretch(-1_000, 80_000)) { _ in newAudio.seconds }
+        func select(_ interval: DateInterval, _ audio: StretchAudio) -> StretchOutcome? { DaySelection(interval, blocks: blocks, audio: [new.id: audio]) { _ in newAudio.seconds }.outcome }
+        var same = 0
+        for from in stride(from: -0.7, to: 9_020, by: 0.7) where from < 20 || (3_590...3_650).contains(from) || from > 8_990 {
+            for length in [1.2, 3, 8, 20, 3_600] {
+                let wanted = select(stretch(from, from + length), newAudio), found = select(stretch(from, from + length), used)
+                if found == .refused(.notRead) || found == nil { continue }
+                XCTAssertEqual(found, wanted, "\(from) \(length)")
+                same += 1
+            }
+        }
+        XCTAssertGreaterThan(same, 60)
+        XCTAssertEqual(select(stretch(3_606, 3_700), used), .refused(.notRead), "it reaches the end that was read")
+        XCTAssertEqual(select(stretch(3_630, 3_634), used), .refused(.notRead), "it is all in the new part")
+
+        var moved = new
+        moved.clockAnchors = moved.clockAnchors.map { ClockAnchor(audioOffset: $0.audioOffset + 1.5, wallTime: $0.wallTime) }
+        XCTAssertNil(known.audio(for: moved), "a page came before the others")
+        XCTAssertNil(KnownStretchAudio(newAudio, of: new).audio(for: old), "it is shorter now")
+        var mac = capture()
+        let file = KnownStretchAudio(StretchAudio(seconds: 60), of: mac)
+        mac.mediaRelativePath = "other.m4a"
+        XCTAssertNil(file.audio(for: mac))
+        XCTAssertNil(KnownStretchAudio(StretchAudio(seconds: 0, problem: "no"), of: old).audio(for: new))
+    }
+
+    func testARunningTranscriptionIsAReasonBeforeTheDialog() {
+        let mac = capture(), other = capture(at: 100)
+        func select(_ interval: DateInterval, _ id: UUID?) -> DaySelection {
+            let blocks = DayBlock.blocks(of: [mac, other], in: stretch(-1_000, 80_000)) { _ in 60 }
+            return DaySelection(interval, blocks: blocks, audio: [mac.id: StretchAudio(seconds: 60), other.id: StretchAudio(seconds: 60)], transcribing: id) { _ in 60 }
+        }
+        for action in [StretchSound.Action.cut, .delete] {
+            XCTAssertEqual(select(stretch(10, 20), mac.id).problem(for: action), "Wait for the transcription to finish first")
+            XCTAssertNil(select(stretch(10, 20), other.id).problem(for: action))
+        }
+        XCTAssertNil(select(stretch(10, 20), mac.id).delete(whileCutting: false))
+        XCTAssertNotNil(select(stretch(10, 20), nil).delete(whileCutting: false))
+        XCTAssertEqual(select(stretch(-1, 61), mac.id).delete(whileCutting: false), .recordings([mac]), "a whole one can go, as before")
     }
 
     func testAPlanIsNotTrueOfOtherAudio() throws {
