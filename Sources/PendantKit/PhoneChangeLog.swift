@@ -177,7 +177,7 @@ public actor PhoneChangeLog {
         func same(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) < 0.0001 }
         var time = seen
         for step in stored.steps[recording.id.uuidString] ?? [] where same(step.before, time) { time = step.after }
-        return same(time, recording.updatedAt)
+        return recording.isVersion(of: time)
     }
 
     private static func field(of edit: PhoneEdit) -> PhoneMerge.Field? {

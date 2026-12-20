@@ -38,9 +38,9 @@ public enum PhoneMerge {
             if let lines = ownLines(after: old, in: current) { recording.notes = new + (new.isEmpty ? "" : "\n") + lines; return .applied }
             if blank(new) == nil { return .merged } // emptied on the iPhone, but written in on the Mac
             let added = "\(notesMark)\n\(new)"
-            if current.contains(added) { return .merged }
+            if block(new, in: current) != nil { return .merged }
             // The next version of text that already stands below the Mac's.
-            if blank(old) != nil, let place = current.range(of: "\(notesMark)\n\(old)", options: .backwards) {
+            if blank(old) != nil, let place = block(old, in: current) {
                 recording.notes.replaceSubrange(place, with: added)
             } else { recording.notes = "\(current)\n\n\(added)" }
             return .merged
@@ -84,7 +84,7 @@ public enum PhoneMerge {
         case .notes(_, let new):
             guard blank(new) != nil, recording.notes != new else { break }
             let added = "\(notesMark)\n\(new)"
-            if blank(recording.notes) == nil { recording.notes = new } else if !recording.notes.contains(added) { recording.notes += "\n\n\(added)" }
+            if blank(recording.notes) == nil { recording.notes = new } else if block(new, in: recording.notes) == nil { recording.notes += "\n\n\(added)" }
         case .tags(let added, _):
             for tag in added where !recording.tags.contains(tag) { recording.tags.append(tag) }
         case .task(let old, let new):
@@ -140,6 +140,17 @@ public enum PhoneMerge {
     private static func setName(_ name: String?, of label: String, in recording: inout LibraryRecording) {
         recording.speakerNames[label] = name
         recording.guessedSpeakerLabels.remove(label) // a typed name is no guess
+    }
+
+    /// The last block of the iPhone with exactly this text. A block that only begins with it is another one.
+    private static func block(_ text: String, in notes: String) -> Range<String.Index>? {
+        var end = notes.endIndex
+        while let place = notes.range(of: "\(notesMark)\n\(text)", options: .backwards, range: notes.startIndex..<end) {
+            let rest = notes[place.upperBound...]
+            if rest.hasPrefix("\n\n\(notesMark)\n") || ownLines(after: text, in: text + rest) != nil { return place }
+            end = place.upperBound > place.lowerBound ? notes.index(before: place.upperBound) : place.lowerBound
+        }
+        return nil
     }
 
     /// What comes after `text` when that is only lines of `addNote`, or nothing. Nil otherwise.

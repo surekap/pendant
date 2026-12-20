@@ -207,24 +207,30 @@ final class PhoneLinkController: ObservableObject {
         return try await audio.copy(of: source, for: recording)
     }
 
-    /// Returns false to try again later. After three failures it waits for the next new pages: an import of a vault
-    /// with a lasting problem reads all of it every time.
-    private func importPages() async -> Bool {
-        await library.waitForStartup()
-        let root = library.libraryFolder
-        let result = await sync.importFromPhone(library: library, settings: settings)
+    /// Takes the place of the time that was set before.
+    private func importAgain(at date: Date?) {
         nextLook?.cancel()
-        nextLook = result?.nextLook.map { date in
-            // Pages wait for missing ones before them. When the time is over, they are imported without them.
+        nextLook = date.map { date in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(max(1, date.timeIntervalSinceNow + 1)))
                 if !Task.isCancelled { self?.imports?.request() }
             }
         }
+    }
+
+    /// Returns false to try again later. After three failures it waits for an hour or the next new pages: an import of a
+    /// vault with a lasting problem reads all of it every time.
+    private func importPages() async -> Bool {
+        await library.waitForStartup()
+        let root = library.libraryFolder
+        let result = await sync.importFromPhone(library: library, settings: settings)
+        // Pages wait for missing ones before them. When the time is over, they are imported without them.
+        importAgain(at: result?.nextLook)
         guard let result, result.error == nil else {
             failedImports += 1
             guard failedImports >= 3 else { return false }
             failedImports = 0
+            importAgain(at: Date().addingTimeInterval(3_600)) // nobody may be at the Mac to do it
             return true
         }
         failedImports = 0

@@ -55,6 +55,12 @@ final class PhoneMergeTests: XCTestCase {
         for (old, new) in [("", "one"), ("one", "one two"), ("one two", "one two three")] { made = apply(.notes(old: old, new: new), to: made).0 }
         XCTAssertEqual(made.notes, "mac\n\n--- From the iPhone ---\none two three")
 
+        let mark = "mac\n\n--- From the iPhone ---\n"
+        made = apply(.notes(old: "one two", new: "one"), to: recording { $0.notes = mark + "one two" }).0
+        XCTAssertEqual(made.notes, mark + "one")
+        made = apply(.notes(old: "one", new: "six"), to: recording { $0.notes = mark + "one two" }).0
+        XCTAssertEqual(made.notes, mark + "one two\n\n--- From the iPhone ---\nsix", "another block that only begins with the old text")
+
         made = apply(.title(old: "Old", new: "Phone"), to: recording { $0.title = "Mac"; $0.notes = "n" }).0
         let (after, result) = apply(.notes(old: "n", new: "n more"), to: made)
         XCTAssertEqual(after.notes, "n more\nOther title: Mac"); XCTAssertEqual(result, .applied)
@@ -92,6 +98,15 @@ final class PhoneMergeTests: XCTestCase {
         moved.speaker = "Speaker 2"
         made.setTranscript(MarkedTranscript(lines: [moved, b]), heard: nil)
         XCTAssertNotNil(made.speakersChangedAt)
+    }
+
+    func testAVersionIsTheSameAfterAFile() throws {
+        for n in 0..<1_000 {
+            let date = Date(timeIntervalSinceReferenceDate: 800_000_000.123 + Double(n) * 0.7371)
+            let read = try PhoneLink.decoder.decode([Date].self, from: PhoneLink.encoder.encode([date]))[0]
+            XCTAssertTrue(recording { $0.updatedAt = date }.isVersion(of: read))
+        }
+        XCTAssertFalse(recording { $0.updatedAt = noon }.isVersion(of: noon.addingTimeInterval(0.01)))
     }
 
     func testTags() {

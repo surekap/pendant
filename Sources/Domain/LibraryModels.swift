@@ -284,6 +284,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         title == "Pendant recording" || title == "Mac audio capture" || title.hasSuffix(" capture")
     }
 
+    /// `date` is the `updatedAt` of this very version. Writing a date to a file and reading it again can change its last bit.
+    public func isVersion(of date: Date) -> Bool { abs(updatedAt.timeIntervalSince(date)) < 0.0001 }
+
     /// Nothing in it comes from a person: only what the import, the transcription and the automatic summary put there.
     /// When in doubt, false. `generatedTitle` is the title that a summary gave it.
     public func isAsImported(generatedTitle: String?) -> Bool {

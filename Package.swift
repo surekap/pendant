@@ -28,7 +28,7 @@ if forIOS {
         "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift",
         // The Mac's side of the link with the iPhone app.
         "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneLinkRouter.swift", "PhoneLinkSettings.swift", "PhonePageStore.swift", "PhoneChangeLog.swift",
-        "PhoneAudioCache.swift"
+        "LateLeftovers.swift", "PhoneAudioCache.swift"
     ]
 }
 

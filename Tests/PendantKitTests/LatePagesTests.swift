@@ -12,6 +12,7 @@ final class LatePagesTests: XCTestCase {
     private var log: PhoneChangeLog!
     private var packets: [Data] = []
     private var lastReport: PendantLibrarySyncReport!
+    private var leftoversWait = false
     private let now = Date()
     private let gap: UInt64 = 120_000
 
@@ -55,11 +56,13 @@ final class LatePagesTests: XCTestCase {
             switch session.target(in: await store.recordings(), startedAt: session.earliestTimestampMilliseconds.map(date)) {
             case .existing(let first, let leftovers):
                 if first.mediaRelativePath != path {
-                    try await store.update(id: first.id) { ($0.pendantEncounterKey, $0.mediaRelativePath, $0.clockAnchors) = (session.encounterKey, path, anchors) }
+                    try await store.update(id: first.id) {
+                        ($0.pendantEncounterKey, $0.mediaRelativePath, $0.clockAnchors, $0.processingState) = (session.encounterKey, path, anchors, .captured)
+                    }
                 }
                 let ids = MergedRecordings.unnoted(leftovers, into: first.id, entries: try merges.entries)
                 if !ids.isEmpty { try merges.addAll(ids, into: first.id) }
-                _ = await LateLeftovers(store: store, log: log).remove(leftovers, in: session, pages: context)
+                leftoversWait = await LateLeftovers(store: store, log: log).remove(leftovers, into: first.id, in: session, pages: context).waits
             case .nothingToDo: break
             case .new:
                 try await store.create(LibraryRecording(title: "Pendant recording", source: .pendant(deviceName: "Pendant"), mediaRelativePath: path,
@@ -111,6 +114,28 @@ final class LatePagesTests: XCTestCase {
         return two
     }
     private func arriveBetween() throws { for n in 2..<200 { try arrive(n, at: 40) } }
+    /// The import after the pages between them came, and the next one after the new transcription.
+    private func importAndTranscribe(_ id: UUID) async throws -> [LibraryRecording] {
+        try await importPages(at: 40)
+        try await store.update(id: id) { $0.processingState = .ready }
+        return try await importPages(at: 41)
+    }
+
+    /// Until the first row has its new text, the text of the second one is nowhere else.
+    func testALeftoverRowStaysUntilTheNewTextIsThere() async throws {
+        let two = try await makeTwoRows()
+        try arriveBetween()
+        let before = try await importPages(at: 40)
+        XCTAssertEqual(before.count, 2)
+        XCTAssertTrue(leftoversWait)
+        try await store.update(id: two[0].id) { $0.processingState = .failed }
+        let failed = try await importPages(at: 41)
+        XCTAssertEqual(failed.count, 2)
+        XCTAssertFalse(leftoversWait, "it is not tried again by itself")
+        try await store.update(id: two[0].id) { $0.processingState = .ready }
+        let after = try await importPages(at: 42)
+        XCTAssertEqual(after.map(\.id), [two[0].id])
+    }
 
     func testALeftoverRowThatNobodyChangedGoes() async throws {
         let two = try await makeTwoRows()
@@ -123,11 +148,11 @@ final class LatePagesTests: XCTestCase {
         }
         await log.noteGeneratedTitle("From the summary", of: two[1].id)
         try arriveBetween()
-        let one = try await importPages(at: 40)
+        let one = try await importAndTranscribe(two[0].id)
         XCTAssertEqual(one.map(\.id), [two[0].id])
         XCTAssertEqual(ledger.recordCount, 200, "no page goes")
         XCTAssertTrue(registry.pages.isEmpty)
-        let again = try await importPages(at: 41)
+        let again = try await importPages(at: 42)
         XCTAssertEqual(again.map(\.id), [two[0].id])
     }
 
@@ -149,7 +174,7 @@ final class LatePagesTests: XCTestCase {
         let two = try await makeTwoRows()
         try await store.update(id: two[1].id) { $0.notes = "Mine" }
         try arriveBetween()
-        let after = try await importPages(at: 40)
+        let after = try await importAndTranscribe(two[0].id)
         XCTAssertEqual(after.count, 2)
         XCTAssertEqual(after.first { $0.id == two[1].id }?.notes, "Mine")
         XCTAssertEqual(try merges.entries.map(\.id), [two[1].id])
@@ -159,7 +184,7 @@ final class LatePagesTests: XCTestCase {
         let two = try await makeTwoRows()
         await log.noteOtherMacEdit(of: two[1].id)
         try arriveBetween()
-        let after = try await importPages(at: 40)
+        let after = try await importAndTranscribe(two[0].id)
         XCTAssertEqual(after.count, 2)
     }
 
@@ -180,7 +205,8 @@ final class LatePagesTests: XCTestCase {
     func testChangesForARemovedRowGoToTheOther() async throws {
         let two = try await makeTwoRows()
         try arriveBetween()
-        try await importPages(at: 40)
+        let left = try await importAndTranscribe(two[0].id)
+        XCTAssertEqual(left.count, 1)
         try await store.update(id: two[0].id) { $0.title = "Kept"; $0.notes = "Old" }
         func change(_ edit: PhoneEdit) -> PhoneChange { PhoneChange(recordingID: two[1].id, madeAt: now, edit: edit) }
         let changes = [change(.title(old: "x", new: "Mine")), change(.notes(old: "", new: "My notes")), change(.tags(added: ["a"], removed: ["b"])),

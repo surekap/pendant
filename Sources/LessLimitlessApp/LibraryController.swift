@@ -164,7 +164,7 @@ final class LibraryController: ObservableObject {
     private func deleteForPhone(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async -> PhoneDeleteOutcome {
         // An import can take a while, and a person can write something in that time.
         await waitForPageWork(alsoCutting: true)
-        guard let now = await store?.recording(id: recording.id), now.updatedAt == recording.updatedAt else { return .changed }
+        guard let now = await store?.recording(id: recording.id), now.isVersion(of: recording.updatedAt) else { return .changed }
         let result = await delete([recording], part: .recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
         return PhoneDeleteOutcome(isDone: result.count == 1, message: result.message)
     }
@@ -506,12 +506,14 @@ final class LibraryController: ObservableObject {
         var nextLook = report.nextLook
         var removedLeftovers = false
         /// A row that exists only because pages before it came too late, and that nobody changed, goes.
-        func removeLeftovers(_ leftovers: [LibraryRecording], of session: PendantLibraryExportedSession) async {
+        func removeLeftovers(_ leftovers: [LibraryRecording], into holder: UUID, of session: PendantLibraryExportedSession) async {
             guard waits, importError == nil, let phoneChanges, !leftovers.isEmpty else { return }
             let free = leftovers.filter { recording in recording.mediaRelativePath.map { pathsInTranscription[$0] == nil } ?? true && !activities.contains { $0.recordingID == recording.id } }
             // One that is being transcribed now goes a little later.
             if free.count < leftovers.count { nextLook = min(nextLook ?? .distantFuture, Date().addingTimeInterval(600)) }
-            let gone = await LateLeftovers(store: store, log: phoneChanges).remove(free, in: session, pages: pages)
+            let result = await LateLeftovers(store: store, log: phoneChanges).remove(free, into: holder, in: session, pages: pages)
+            if result.waits { nextLook = min(nextLook ?? .distantFuture, Date().addingTimeInterval(1_800)) }
+            let gone = result.removed
             known.removeAll { gone.contains($0.id) }
             if !gone.isEmpty { removedLeftovers = true }
         }
@@ -536,7 +538,7 @@ final class LibraryController: ObservableObject {
                 let separated = MergedRecordings.isMergedAway(existing, entries: mergeEntries ?? [])
                 if !grew {
                     noteLeftovers(leftovers, into: existing.id)
-                    await removeLeftovers(leftovers, of: session)
+                    await removeLeftovers(leftovers, into: existing.id, of: session)
                 }
                 guard grew || separated || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
                 // Pages that can no longer be read (a changed or missing file) make the new export shorter than the
@@ -568,7 +570,7 @@ final class LibraryController: ObservableObject {
                     if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
                     if grew {
                         noteLeftovers(leftovers, into: existing.id)
-                        await removeLeftovers(leftovers, of: session)
+                        await removeLeftovers(leftovers, into: existing.id, of: session)
                         importedCount += 1
                         removeSupersededExport(existing.mediaRelativePath, keeping: known)
                     }
