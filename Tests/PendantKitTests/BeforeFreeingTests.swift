@@ -105,14 +105,14 @@ final class BeforeFreeingTests: XCTestCase {
 
     /// Pages 5 to 7 are stored, and the Pendant holds 5 to 8. `during` runs inside the flush.
     @MainActor
-    private func decide(connected: Bool = true, during: @escaping @MainActor (inout Link) throws -> Void = { _ in }) async -> (PageFreeing, flushes: Int) {
+    private func decide(connected: Bool = true, waiting: () throws -> Bool = { false }, during: @escaping @MainActor (inout Link) throws -> Void = { _ in }) async -> (PageFreeing, flushes: Int) {
         var coverage = PageCoverage()
         coverage.setRange(oldest: 5, newest: 8)
         var link = Link(connected: connected), flushes = 0
         for n in 5...7 { coverage.stored(n); link.tracker.recordStored(index: UInt64(n)) }
         let result = await BeforeFreeing.decide(
             coverage: coverage, tracker: { link.tracker }, isConnected: { link.connected }, isWanted: { link.wanted },
-            flush: { flushes += 1; await Task.yield(); try during(&link) })
+            pagesWait: waiting, flush: { flushes += 1; await Task.yield(); try during(&link) })
         return (result, flushes)
     }
 
@@ -142,12 +142,60 @@ final class BeforeFreeingTests: XCTestCase {
     }
 
     @MainActor
+    func testNothingIsFreedWhileAClashingPageWaits() async throws {
+        let ledger = try PendantPageLedger(rootURL: root)
+        XCTAssertFalse(try ledger.hasConflictingPages(), "no folder, no clash")
+        _ = try ledger.ingest(Data("first".utf8), for: id(6))
+        XCTAssertThrowsError(try ledger.ingest(Data("second".utf8), for: id(6)))
+
+        // After a restart, and with a tracker of a new read that saw no clash.
+        let next = try PendantPageLedger(rootURL: root)
+        let (result, flushes) = await decide(waiting: { try next.hasConflictingPages() })
+        XCTAssertEqual(result, .skip(reason: BeforeFreeing.clashWaits))
+        XCTAssertEqual(flushes, 0)
+        XCTAssertTrue(BeforeFreeing.clashWaits.contains("RawPageVault/conflicting-pages"))
+
+        // A person moves the page out. The log stays, and does not count.
+        for file in try files(in: next.conflictingPagesFolder) where file.pathExtension == "raw" {
+            try FileManager.default.moveItem(at: file, to: root.appendingPathComponent(file.lastPathComponent))
+        }
+        XCTAssertEqual(try files(in: next.conflictingPagesFolder).map(\.lastPathComponent), [PendantPageLedger.conflictLogName])
+        let (after, _) = await decide(waiting: { try next.hasConflictingPages() })
+        XCTAssertEqual(after, .free(through: 7, pages: 3))
+    }
+
+    @MainActor
+    func testAClashDuringTheFlushStopsTheFreeing() async throws {
+        let ledger = try PendantPageLedger(rootURL: root), page = id(6)
+        _ = try ledger.ingest(Data("first".utf8), for: page)
+        let (result, flushes) = await decide(waiting: { try ledger.hasConflictingPages() }) { _ in
+            _ = try? ledger.ingest(Data("second".utf8), for: page)
+        }
+        XCTAssertEqual(result, .skip(reason: BeforeFreeing.clashWaits))
+        XCTAssertEqual(flushes, 1)
+    }
+
+    @MainActor
+    func testAClashFolderThatCannotBeReadStopsTheFreeing() async throws {
+        let ledger = try PendantPageLedger(rootURL: root), folder = ledger.conflictingPagesFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        let (result, _) = await decide(waiting: { try ledger.hasConflictingPages() })
+        XCTAssertEqual(result, .skip(reason: BeforeFreeing.clashUnknown))
+    }
+
+    private func files(in folder: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    }
+
+    @MainActor
     func testNothingIsFlushedWhenNothingMayBeFreed() async {
         let (result, flushes) = await decide(connected: false)
         XCTAssertEqual(result, .skip(reason: "sync interrupted"))
         XCTAssertEqual(flushes, 0)
         let none = await BeforeFreeing.decide(coverage: PageCoverage(), tracker: { StoredPageAckTracker() }, isConnected: { true }, isWanted: { true },
-                                              flush: { XCTFail("there is nothing to free") })
+                                              pagesWait: { false }, flush: { XCTFail("there is nothing to free") })
         XCTAssertEqual(none, .skip(reason: "no eligible pages"))
     }
 

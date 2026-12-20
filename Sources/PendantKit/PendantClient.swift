@@ -539,7 +539,7 @@ public final class PendantClient: NSObject, ObservableObject {
         switch await BeforeFreeing.decide(
             coverage: coverage, tracker: { ackTracker },
             isConnected: { state == .ready && dataCharacteristic === source && !Task.isCancelled },
-            isWanted: isWanted, flush: { try await pageIngestor.flush() }
+            isWanted: isWanted, pagesWait: { try pageIngestor.hasConflictingPages() }, flush: { try await pageIngestor.flush() }
         ) {
         case .free(let through, let pages, let missing):
             (upper, pageCount, firstMissing) = (through, pages, missing)
@@ -1078,7 +1078,7 @@ extension PendantClient: CBPeripheralDelegate {
                     if let failedPage { self.notePage(.failed, index: failedPage.pageIndex) }
                 }
                 self.ackTracker.recordFailure(failure)
-                self.pageVaultError = failure.message(count: self.pageStoreFailureCount, current: self.pageVaultError)
+                self.pageVaultError = failure.message(count: self.pageStoreFailureCount)
                 self.lastEvent = self.pageVaultError ?? "Local page vault error"
             }
             self.onPayload?(payload)

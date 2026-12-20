@@ -92,6 +92,9 @@ public actor PendantPageIngestor {
         ledger.stillStored(records)
     }
 
+    /// See `PendantPageLedger.hasConflictingPages`.
+    nonisolated func hasConflictingPages() throws -> Bool { try ledger.hasConflictingPages() }
+
     public func recordCount() -> Int { ledger.recordCount }
 
     /// Makes the pages stored so far durable (see `PendantPageLedger.flush`).

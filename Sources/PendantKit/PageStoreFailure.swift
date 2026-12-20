@@ -2,7 +2,9 @@ import Foundation
 
 /// A page that arrived and could not be stored: what it does to freeing, and what the person sees.
 struct PageStoreFailure {
-    static let collisionMessage = "Two different pages from the Pendant have the same number. Both are kept, and nothing is erased from the Pendant."
+    private static let clashProblem = "Two different pages from the Pendant have the same number."
+    /// "More", because pages that were checked while they arrived can be freed earlier in the same sync.
+    static let collisionMessage = "\(clashProblem) Both are kept, and nothing more is erased from the Pendant."
     private static let idProblem = "Nothing is copied from the Pendant, because its ID is not certain."
 
     let error: Error
@@ -14,27 +16,31 @@ struct PageStoreFailure {
         self.index = index
     }
 
+    /// Also when the second page could not be kept: the numbers are just as doubtful then.
     var isCollision: Bool {
-        if case .payloadCollision = error as? PendantPageLedgerError { true } else { false }
+        if case .payloadCollision = error as? PendantPageLedgerError { return true }
+        return error is PendantConflictNotKept
     }
 
     static func idMessage(_ error: Error) -> String { "\(idProblem) \(String(describing: error))" }
     static func isIDMessage(_ message: String?) -> Bool { message?.hasPrefix(idProblem) ?? false }
 
-    /// `count` is the number of failures on this connection, `current` the message shown now.
-    func message(count: Int, current: String?) -> String {
+    /// `count` is the number of failures on this connection.
+    func message(count: Int) -> String {
         if error is PendantIDError { return Self.idMessage(error) }
+        if let clash = error as? PendantConflictNotKept {
+            return "\(Self.clashProblem) The second one could not be saved on this Mac, and nothing more is erased from the Pendant. "
+                + "Last error: \(String(describing: clash.writeError))"
+        }
         guard isCollision else {
             return "Could not store \(count) received pendant page(s). Last error: \(String(describing: error))"
         }
-        // An ID problem stops everything and needs the person, so it stays in view.
-        if let current, Self.isIDMessage(current) { return current }
         return Self.collisionMessage
     }
 
-    /// A page was saved, so the vault works. That says nothing about a collision: only a good sync clears it.
+    /// A page was saved, so the vault works. That says nothing about a clash: only a good sync clears it.
     static func messageAfterSavedPage(_ current: String?) -> String? {
-        current == collisionMessage ? current : nil
+        current?.hasPrefix(clashProblem) == true ? current : nil
     }
 }
 

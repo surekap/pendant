@@ -20,6 +20,24 @@ final class PageStoreFailureTests: XCTestCase {
         XCTAssertEqual(reason, "two different pages have the same number")
     }
 
+    /// Its write error must not look like any other failed page, after which earlier pages may be freed.
+    func testNothingIsFreedWhenTheSecondPageCouldNotBeKept() {
+        let identity = PendantPageIdentity(deviceID: "A", sessionID: "1", runID: "1", sequence: 12, pageIndex: 12)
+        let failure = PageStoreFailure(PendantConflictNotKept(identity: identity, writeError: CocoaError(.fileWriteOutOfSpace)), index: 12)
+        var coverage = PageCoverage()
+        coverage.setRange(oldest: 10, newest: 12)
+        var tracker = StoredPageAckTracker()
+        for index in 10...11 { coverage.stored(index); tracker.recordStored(index: UInt64(index)) }
+        tracker.recordFailure(failure)
+        guard case .skip = tracker.freeing(within: coverage) else { return XCTFail("freed pages") }
+
+        let message = failure.message(count: 1)
+        XCTAssertFalse(message.contains("Both are kept"))
+        XCTAssertTrue(message.contains("could not be saved"))
+        XCTAssertTrue(message.contains("nothing more is erased"))
+        XCTAssertEqual(PageStoreFailure.messageAfterSavedPage(message), message)
+    }
+
     func testAnotherFailureStillFreesThePagesBeforeIt() {
         var coverage = PageCoverage()
         coverage.setRange(oldest: 10, newest: 12)
@@ -30,17 +48,17 @@ final class PageStoreFailureTests: XCTestCase {
     }
 
     func testTheMessageNamesTheProblem() {
-        XCTAssertEqual(PageStoreFailure(collision, index: 12).message(count: 1, current: nil),
-                       "Two different pages from the Pendant have the same number. Both are kept, and nothing is erased from the Pendant.")
-        XCTAssertTrue(PageStoreFailure(CocoaError(.fileWriteOutOfSpace), index: 1).message(count: 3, current: nil)
+        XCTAssertEqual(PageStoreFailure(collision, index: 12).message(count: 1),
+                       "Two different pages from the Pendant have the same number. Both are kept, and nothing more is erased from the Pendant.")
+        XCTAssertTrue(PageStoreFailure(CocoaError(.fileWriteOutOfSpace), index: 1).message(count: 3)
             .hasPrefix("Could not store 3 received pendant page(s). Last error: "))
     }
 
-    func testACollisionDoesNotHideAnIDError() {
-        let idError = PageStoreFailure(PendantIDError.severalPendants(2), index: 1).message(count: 1, current: PageStoreFailure.collisionMessage)
+    func testAnIDErrorIsShownAsOne() {
+        let idError = PageStoreFailure(PendantIDError.severalPendants(2), index: 1).message(count: 1)
+        XCTAssertTrue(PageStoreFailure.isIDMessage(idError))
         XCTAssertEqual(idError, PageStoreFailure.idMessage(PendantIDError.severalPendants(2)))
         XCTAssertTrue(idError.contains(PendantIDError.severalPendants(2).description))
-        XCTAssertEqual(PageStoreFailure(collision, index: 12).message(count: 2, current: idError), idError)
     }
 
     /// The next page is stored at once. The collision stays in view until a sync succeeds.

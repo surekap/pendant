@@ -4,9 +4,13 @@ public enum PendantIDError: Error, Equatable, Sendable {
     case unreadableFile
     case severalPendants(Int)
     case unreadableDeletedPages
+    case savedIDNotInLibrary(String)
 }
 
 extension PendantIDError: CustomStringConvertible {
+    private static let whereTheIDsAre = "The IDs are the names of the folders in RawPageVault/raw-pages. "
+        + "Nothing stored is lost, and nothing is erased from the Pendant."
+
     /// Shown to the person, also as the last error of a page that could not be stored.
     public var description: String {
         switch self {
@@ -16,10 +20,12 @@ extension PendantIDError: CustomStringConvertible {
             "The pages in this library have \(count) different Pendant IDs, and the app does not guess which one to use. "
                 + "Write the file \(PendantIDStore.fileName) in the library folder with the ID to use: "
                 + #"{"version":1,"pendantID":"<ID>"}. "#
-                + "The IDs are the names of the folders in RawPageVault/raw-pages. "
-                + "Nothing stored is lost, and nothing is erased from the Pendant."
+                + Self.whereTheIDsAre
+        case .savedIDNotInLibrary(let id):
+            "The ID in the file \(PendantIDStore.fileName) in the library folder is \(id), but no page in this library has that ID. "
+                + "Correct the ID in the file. " + Self.whereTheIDsAre
         case .unreadableDeletedPages:
-            "The list of deleted recordings in the library folder could not be read. Open the app again."
+            "The list of deleted recordings, \(DeletedEncounterRegistry.fileName) in the library folder, could not be read. Open the app again."
         }
     }
 }
@@ -50,10 +56,16 @@ public struct PendantIDStore: Sendable {
     }
 
     /// The saved ID; else the one ID in the vault; else the one ID of the deleted pages, which must not come back under
-    /// another name; else `connected`. Saves the result before it returns. `vaultIDs` is read only without a saved ID.
-    public func resolve(vaultIDs: @autoclosure () throws -> Set<String>, connected: String) throws -> String {
-        if let saved = try saved() { return saved }
-        var known = try vaultIDs()
+    /// another name; else `connected`. Saves the result before it returns. A person can write the file, so a saved ID that no
+    /// stored or deleted page has is taken for a mistake.
+    public func resolve(vaultIDs: Set<String>, connected: String) throws -> String {
+        if let saved = try saved() {
+            guard try vaultIDs.isEmpty || vaultIDs.contains(saved) || deletedIDs().contains(saved) else {
+                throw PendantIDError.savedIDNotInLibrary(saved)
+            }
+            return saved
+        }
+        var known = vaultIDs
         if known.isEmpty { known = try deletedIDs() }
         guard known.count <= 1 else { throw PendantIDError.severalPendants(known.count) }
         let id = known.first ?? connected

@@ -82,13 +82,42 @@ final class PendantIDStoreTests: XCTestCase {
         XCTAssertThrowsError(try PendantIDStore(folder: blocker).resolve(vaultIDs: [], connected: "A"))
     }
 
-    func testTheVaultIsLookedAtOnlyWithoutAnIDFile() throws {
-        let store = PendantIDStore(folder: try makeFolder())
-        var looks = 0
-        func vault() -> Set<String> { looks += 1; return ["A"] }
-        _ = try store.resolve(vaultIDs: vault(), connected: "B")
-        XCTAssertEqual(try store.resolve(vaultIDs: vault(), connected: "B"), "A")
-        XCTAssertEqual(looks, 1)
+    func testASavedIDThatNoPageHasStops() throws {
+        let folder = try makeFolder()
+        let store = PendantIDStore(folder: folder)
+        _ = try store.resolve(vaultIDs: [], connected: "TYPO")
+        XCTAssertThrowsError(try store.resolve(vaultIDs: ["A", "B"], connected: "A")) {
+            XCTAssertEqual($0 as? PendantIDError, .savedIDNotInLibrary("TYPO"))
+            XCTAssertTrue("\($0)".contains("TYPO"))
+            XCTAssertTrue("\($0)".contains(PendantIDStore.fileName))
+        }
+        XCTAssertEqual(try store.saved(), "TYPO")
+        XCTAssertEqual(try store.resolve(vaultIDs: [], connected: "A"), "TYPO", "an empty vault says nothing")
+        // The pages of this ID were all deleted: it is no mistake, and they must stay deleted.
+        try delete(["TYPO"], in: folder)
+        XCTAssertEqual(try store.resolve(vaultIDs: ["A"], connected: "A"), "TYPO")
+    }
+
+    func testAMistypedIDDoesNotMakeEachPageScanTheRecords() async throws {
+        let folder = try makeFolder()
+        _ = try await PendantPageIngestor(rootURL: vault(folder)).ingest(PendantStorageBufferTests.makePendantAllMessage(), deviceID: "A")
+        try Data(#"{"version":1,"pendantID":"TYPO"}"#.utf8).write(to: folder.appendingPathComponent(PendantIDStore.fileName))
+        let ingestor = try ingestor(folder)
+        for index in UInt64(10)...14 {
+            do {
+                _ = try await ingestor.ingest(PendantStorageBufferTests.makePendantAllMessage(sequence: index, pageIndex: index), deviceID: "A")
+                XCTFail("Expected an error")
+            } catch {
+                XCTAssertEqual(error as? PendantIDError, .savedIDNotInLibrary("TYPO"))
+            }
+        }
+        let ledger = try PendantPageLedger.shared(rootURL: vault(folder))
+        XCTAssertEqual(ledger.recordCount, 1)
+        XCTAssertEqual(ledger.deviceIDScans, 1)
+    }
+
+    func testTheMessageForADamagedListNamesTheFile() {
+        XCTAssertTrue(PendantIDError.unreadableDeletedPages.description.contains("deleted-pendant-encounters.json"))
     }
 
     func testTheMessageForSeveralPendantsSaysWhatToDo() {

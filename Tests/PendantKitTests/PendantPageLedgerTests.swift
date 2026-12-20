@@ -155,7 +155,7 @@ final class PendantPageLedgerTests: XCTestCase {
                 guard case .payloadCollision = $0 as? PendantPageLedgerError else { return XCTFail("\($0)") }
             }
         }
-        let files = try FileManager.default.contentsOfDirectory(at: ledger.conflictingPagesFolder, includingPropertiesForKeys: nil)
+        let files = try conflictingPages(ledger)
         XCTAssertEqual(files.map(\.lastPathComponent), ["\(id.stableKey)-\(PendantPageLedger.sha256Hex(second).prefix(12)).raw"])
         XCTAssertEqual(try Data(contentsOf: files[0]), second)
         XCTAssertEqual(try Data(contentsOf: ledger.rawPageURL(for: id)), first)
@@ -164,8 +164,7 @@ final class PendantPageLedgerTests: XCTestCase {
         // A third page with the number, and a copy that was damaged since: each page ends up whole.
         try Data("sec".utf8).write(to: files[0])
         for page in [second, Data("third".utf8)] { XCTAssertThrowsError(try ledger.ingest(page, for: id)) }
-        let kept = try FileManager.default.contentsOfDirectory(at: ledger.conflictingPagesFolder, includingPropertiesForKeys: nil)
-        XCTAssertEqual(Set(try kept.map { try Data(contentsOf: $0) }), [second, Data("third".utf8)])
+        XCTAssertEqual(Set(try conflictingPages(ledger).map { try Data(contentsOf: $0) }), [second, Data("third".utf8)])
     }
 
     func testASecondPageThatCannotBeKeptGivesTheWriteError() throws {
@@ -173,10 +172,100 @@ final class PendantPageLedgerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let ledger = try PendantPageLedger(rootURL: root)
         _ = try ledger.ingest(Data("first".utf8), for: pageIdentity())
-        try Data().write(to: ledger.conflictingPagesFolder) // a file where the folder must be
+        let folder = ledger.conflictingPagesFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
         XCTAssertThrowsError(try ledger.ingest(Data("second".utf8), for: pageIdentity())) {
-            XCTAssertNil($0 as? PendantPageLedgerError, "\($0)")
+            let error = $0 as? PendantConflictNotKept
+            XCTAssertEqual(error?.identity, pageIdentity(), "\($0)")
+            XCTAssertEqual((error?.writeError as? CocoaError)?.code, .fileWriteNoPermission)
         }
+        XCTAssertFalse(try ledger.hasConflictingPages())
+    }
+
+    func testTheLogTellsWhichPagesClashedAndDoesNotGrow() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let id = PendantPageIdentity(deviceID: "A", sessionID: "21", runID: "31", sequence: 41, pageIndex: 51)
+        let first = Data("first".utf8), second = Data("second".utf8)
+        _ = try ledger.ingest(first, for: id)
+        XCTAssertThrowsError(try ledger.ingest(second, for: id, receivedAt: Date(timeIntervalSince1970: 0)))
+        let log = ledger.conflictingPagesFolder.appendingPathComponent(PendantPageLedger.conflictLogName)
+        let file = try XCTUnwrap(conflictingPages(ledger).first)
+        let line = try String(contentsOf: log, encoding: .utf8)
+        for part in ["1970-01-01T00:00:00Z", file.lastPathComponent, "device=A", "session=21", "run=31", "sequence=41", "index=51",
+                     "stored=\(PendantPageLedger.sha256Hex(first))", "kept=\(PendantPageLedger.sha256Hex(second))"] {
+            XCTAssertTrue(line.contains(part), part)
+        }
+        XCTAssertEqual(line.filter { $0 == "\n" }.count, 1)
+
+        XCTAssertThrowsError(try PendantPageLedger(rootURL: root).ingest(second, for: id))
+        // Also when a person moved the page out and the Pendant sends it again.
+        try FileManager.default.removeItem(at: file)
+        XCTAssertThrowsError(try ledger.ingest(second, for: id))
+        XCTAssertEqual(try conflictingPages(ledger).count, 1)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), line)
+
+        XCTAssertThrowsError(try ledger.ingest(Data("third".utf8), for: id))
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8).filter { $0 == "\n" }.count, 2)
+    }
+
+    /// For example the file of a page that the user deleted, when only its record could be removed.
+    func testAPageIsKeptWhenItsNameIsTakenByAFileWithoutARecord() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let url = try ledger.rawPageURL(for: pageIdentity())
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let other = Data("another page".utf8), page = Data("the page".utf8)
+        try other.write(to: url)
+        XCTAssertThrowsError(try ledger.ingest(page, for: pageIdentity())) {
+            XCTAssertEqual($0 as? PendantPageLedgerError, .payloadCollision(
+                identity: pageIdentity(), existingHash: PendantPageLedger.sha256Hex(other), incomingHash: PendantPageLedger.sha256Hex(page)))
+        }
+        XCTAssertEqual(try conflictingPages(ledger).map { try Data(contentsOf: $0) }, [page])
+        XCTAssertEqual(try Data(contentsOf: url), other)
+    }
+
+    /// Both are the same page, so there is no second page to keep.
+    func testADamagedCopyOfTheSamePageIsNotAClash() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let page = Data("the page".utf8), url = try ledger.rawPageURL(for: pageIdentity())
+        func expectCorrupt(_ line: UInt = #line) {
+            XCTAssertThrowsError(try ledger.ingest(page, for: pageIdentity()), line: line) {
+                XCTAssertEqual($0 as? PendantPageLedgerError, .corruptRawPage(pageIdentity()), line: line)
+            }
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for length in [0, 3] { // without a record: cut short
+            try page.prefix(length).write(to: url)
+            expectCorrupt()
+        }
+        try FileManager.default.removeItem(at: url)
+        _ = try ledger.ingest(page, for: pageIdentity())
+        try Data("xxx".utf8).write(to: url) // the record has the hash of the page that arrives
+        expectCorrupt()
+        XCTAssertFalse(try ledger.hasConflictingPages())
+    }
+
+    func testTheIDsOfThePagesAreCollectedOnlyAfterAChange() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        func id(_ device: String) -> PendantPageIdentity { PendantPageIdentity(deviceID: device, sessionID: "1", runID: "1", sequence: 0, pageIndex: 0) }
+        for device in ["A", "B"] { _ = try ledger.ingest(Data("x".utf8), for: id(device)) }
+        for _ in 0..<5 { XCTAssertEqual(ledger.deviceIDs, ["A", "B"]) }
+        XCTAssertEqual(ledger.deviceIDScans, 1)
+        try ledger.remove([id("A")])
+        XCTAssertEqual(ledger.deviceIDs, ["B"])
+    }
+
+    private func conflictingPages(_ ledger: PendantPageLedger) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: ledger.conflictingPagesFolder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "raw" }
     }
 
     func testVerificationRequiresMatchingRawAndAudioHashBeforeCleanup() throws {
