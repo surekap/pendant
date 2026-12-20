@@ -10,6 +10,7 @@ final class Journal: ObservableObject {
     private var hidden: Set<String> = []
 
     func hide(_ word: String?) { if let word { hidden.insert(word) } }
+    func hide(name: String?) { if let name, LogText.isPrivate(name) { hide(name) } }
 
     func note(_ event: String, at date: Date = .now) {
         let text = LogText.clean(event, hiding: hidden.sorted { $0.count > $1.count })
@@ -19,14 +20,17 @@ final class Journal: ObservableObject {
     }
 
     func open(folder: URL) {
+        guard log == nil else { return }
         do {
-            log = try EventLog(folder: folder)
+            log = try EventLog.open(in: folder)
         } catch {
             return note("the log could not be opened: \(ErrorKind.name(error))")
         }
+        let last = log?.lines.last?.text.split(separator: " ").dropFirst().first
+        if let reason = log?.note { note(reason) }
         let waiting = early
         early = []
-        if let last = log?.lines.last?.text.split(separator: " ").dropFirst().first { note("last event of the run before: \(last)") }
+        if let last { note("last event of the run before: \(last)") }
         for event in waiting { note(event.text, at: event.date) }
     }
 

@@ -1,5 +1,6 @@
 import Domain
 import Foundation
+import Network
 import PendantKit
 import UIKit
 
@@ -46,9 +47,40 @@ final class ExtraTime {
     }
 }
 
+/// The network of the iPhone, and each change of it.
+@MainActor
+final class NetworkWatch {
+    private(set) var facts: NetworkFacts?
+    private let monitor = NWPathMonitor()
+
+    func start(changed: @escaping @MainActor (NetworkFacts) -> Void) {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let facts = NetworkFacts(isConnected: path.status == .satisfied, usesWiFi: path.usesInterfaceType(.wifi),
+                                     usesMobile: path.usesInterfaceType(.cellular), isExpensive: path.isExpensive, isConstrained: path.isConstrained)
+            MainActor.assumeIsolated {
+                guard let self, facts != self.facts else { return }
+                self.facts = facts
+                changed(facts)
+            }
+        }
+        monitor.start(queue: .main)
+    }
+}
+
 /// Battery, power and space, for the log.
 @MainActor
 enum DeviceFacts {
+    /// The time asleep counts too.
+    static var secondsSincePhoneStarted: Int { Int(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000_000) }
+
+    /// From the moment when iOS made the process, so also the time before the first line of this app.
+    static var millisecondsSinceAppStarted: Int {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return -1 }
+        let start = info.kp_proc.p_starttime
+        return Int((Date.now.timeIntervalSince1970 - Double(start.tv_sec) - Double(start.tv_usec) / 1_000_000) * 1_000)
+    }
+
     static func line() -> String {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true

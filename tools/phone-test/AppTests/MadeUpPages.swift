@@ -13,8 +13,12 @@ final class MadeUpPages {
 
     @discardableResult
     func page(_ index: Int, bytes: String? = nil, at time: TimeInterval = 0) throws -> PendantPageRecord {
+        try page(index, data: Data((bytes ?? "page \(index)").utf8), at: time)
+    }
+
+    func page(_ index: Int, data: Data, at time: TimeInterval) throws -> PendantPageRecord {
         let identity = PendantPageIdentity(deviceID: "test-pendant-id", sessionID: "1", runID: "2", sequence: index, pageIndex: index)
-        switch try ledger.ingest(Data((bytes ?? "page \(index)").utf8), for: identity, receivedAt: Date(timeIntervalSince1970: time + Double(index))) {
+        switch try ledger.ingest(data, for: identity, receivedAt: Date(timeIntervalSince1970: time + Double(index))) {
         case .stored(let record), .duplicate(let record): return record
         }
     }

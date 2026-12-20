@@ -79,6 +79,29 @@ final class EventLogTests: XCTestCase {
         XCTAssertEqual(try EventLog(folder: made.folder).lines.last?.text.hasSuffix(" b"), true)
     }
 
+    func testALogThatCannotBeOpenedGetsANewFileBesideIt() throws {
+        var log = try EventLog.open(in: made.folder)
+        log.add("a", at: noon)
+        XCTAssertNil(log.note)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: made.file("events.log").path)
+        var second = try EventLog.open(in: made.folder)
+        XCTAssertTrue(try XCTUnwrap(second.note).hasPrefix("events.log could not be opened ("), second.note ?? "")
+        second.add("b", at: noon)
+        XCTAssertEqual(second.lines.map(\.number), [1_000_001], "no number is used two times")
+        second.sent(through: 1_000_001)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: made.file("events.log").path)
+        let later = try EventLog.open(in: made.folder)
+        XCTAssertNil(later.note)
+        XCTAssertEqual(later.lines, second.lines, "a new start goes on with the newest file")
+        XCTAssertNil(later.batch())
+    }
+
+    func testOnlyNamesThatSayWhoseItIsAreHidden() {
+        for name in ["Pendant", "pendant", "Limitless Pendant", "Limitless"] { XCTAssertFalse(LogText.isPrivate(name), name) }
+        for name in ["Somebody's Pendant", "Pendant of Somebody", "Kitchen"] { XCTAssertTrue(LogText.isPrivate(name), name) }
+        XCTAssertFalse(LogText.isPrivate(""))
+    }
+
     func testPrivateWordsDoNotGetIntoTheText() {
         let id = UUID()
         let text = LogText.clean("Lost My Pendant \(id) at 100.101.102.103:8765 key \(String(repeating: "ab", count: 32)) page 12 of 2410",

@@ -19,26 +19,41 @@ final class AppModel: ObservableObject {
     @Published private(set) var step = WakePlan.Step.waitForFirstUnlock
     /// A problem of the app itself, in plain words.
     @Published var problem: String?
+    /// The files or the stored pages could not be opened. The app tries again at each wake.
+    @Published var openingProblem: String?
     @Published var askingTheMac = false
 
-    private var isPrepared = false
+    let launchedAt = Date.now
+    private var isStarted = false
+    var isOpening = false
+    private var mustReadIDAgain = false
+    private var wasEnabled = false
+    private var lastFailure: (text: String, date: Date)?
     private var isWaitingForUnlock = false
-    private var group = PageGroup()
-    private var ledgerChange: Int?
-    private var willLook = false
+    var group = PageGroup()
+    var ledgerChange: Int?
+    var willLook = false
+    var isLooking = false
+    var lastLook: Date?
+    var awake: ExtraTime?
+    var lastEvent = Date.distantPast
+    var lastWrite: Date?
     private var clock = AwakeClock(.now)
     private var lastDeviceLine = Date.distantPast
-    private var wentAway: Date?
-    private var wasOpened = false
+    var wentAway: Date?
+    var wasOpened = false
     private var watching: [any NSObjectProtocol] = []
+    private let network = NetworkWatch()
 
     // MARK: Starts
 
     /// At the launch, the state of the app is always "background", so the line "opened by the person" tells who started it.
     func launched(forBluetooth: Bool) {
-        journal.note("start reason=\(forBluetooth ? "bluetooth" : "other")")
+        journal.note("start reason=\(forBluetooth ? "bluetooth" : "other") phone-up-seconds=\(DeviceFacts.secondsSincePhoneStarted)")
+        uploader.changed = { [weak self] in self?.objectWillChange.send() }
+        uploader.somethingCame = { [weak self] in self?.stayAwake() }
+        start()
         watchTheSystem()
-        prepare()
         Task { await look() }
         Task {
             try? await Task.sleep(for: .seconds(4))
@@ -48,10 +63,10 @@ final class AppModel: ObservableObject {
 
     func systemHasUploadEvents(_ done: @escaping () -> Void) {
         journal.note("iOS has upload events for the app")
-        prepare()
-        // Before the first unlock there is no session that could take the events.
-        guard isPrepared else { return done() }
-        uploader.systemWaits = done
+        // The session that takes the events is made when the stored pages are open. Until then iOS keeps them.
+        uploader.systemWaits.append(done)
+        start()
+        if !isStarted { uploader.tellTheSystem() }
     }
 
     func opened() {
@@ -59,8 +74,8 @@ final class AppModel: ObservableObject {
         wentAway = nil
         wasOpened = true
         journal.note("opened by the person\(away)")
-        prepare()
-        guard isPrepared else { return }
+        start()
+        guard isStarted else { return }
         if uploader.receiver == nil { loadReceiver() }
         collector?.wake()
         noteDevice()
@@ -71,39 +86,43 @@ final class AppModel: ObservableObject {
     func wentToBackground() {
         guard wasOpened else { return } // a start in the background
         wentAway = .now
+        writeNotes()
         journal.note("in the background")
         refresh()
         uploader.sendLog(now: true)
     }
 
-    /// Opens what is on the disk and starts. Does nothing when that was done before.
-    private func prepare() {
-        guard !isPrepared else { return }
-        guard FirstUnlock.isOver(mark: Storage.unlockMark) else { return waitForUnlock() }
-        do {
-            try Storage.prepare()
+    /// First what is quick: the saved ID and the Bluetooth client, because iOS gives a start in the background only a few
+    /// seconds. Then the stored pages, which can be many. Called at each wake, and does only what is not done yet.
+    private func start() {
+        if !isStarted {
+            guard FirstUnlock.isOver(mark: Storage.unlockMark) else { return waitForUnlock() }
+            do {
+                try Storage.prepare()
+            } catch {
+                openingProblem = "The app cannot open its files (\(ErrorKind.name(error))). It tries again."
+                return noteFailure("the files could not be opened: \(ErrorKind.name(error))")
+            }
+            isStarted = true
+            openingProblem = nil
             journal.open(folder: Storage.notes)
-            let ledger = try PendantPageLedger.shared(rootURL: Storage.vault)
-            let queue = try UploadQueue(file: Storage.confirmedPages)
-            isPrepared = true
-            problem = nil
-            self.ledger = ledger
-            loadReceiver()
-            uploader.changed = { [weak self] in self?.objectWillChange.send() }
             uploader.isAllowed = !UserDefaults.standard.bool(forKey: Self.differsKey)
-            ledgerChange = ledger.changeCount
-            uploader.start(ledger: ledger, queue: queue)
-            let newest = ledger.records.max { ($0.receivedAt, $0.identity.pageIndex) < ($1.receivedAt, $1.identity.pageIndex) }
-            journal.note("pages stored=\(ledger.recordCount) waiting=\(uploader.waiting)"
-                + (newest.map { " newest=\($0.identity.pageIndex) stored-seconds-ago=\(Int(-$0.receivedAt.timeIntervalSinceNow))" } ?? ""))
-        } catch {
-            problem = "The app cannot open its files (\(ErrorKind.name(error)))."
-            journal.note("the files could not be opened: \(ErrorKind.name(error))")
-            return
+            collect()
+            loadReceiver()
+            noteDevice()
+            refresh()
+        } else if mustReadIDAgain {
+            collect()
         }
-        collect()
-        noteDevice()
-        refresh()
+        journal.open(folder: Storage.notes) // when that was not possible before
+        openPages()
+    }
+
+    /// The same failure comes again at each try, so it gives a line only now and then.
+    func noteFailure(_ text: String) {
+        if let lastFailure, lastFailure.text == text, lastFailure.date.timeIntervalSinceNow > -300 { return }
+        lastFailure = (text, .now)
+        journal.note(text)
     }
 
     private func waitForUnlock() {
@@ -115,15 +134,17 @@ final class AppModel: ObservableObject {
 
     /// Decides the step, and starts the Bluetooth client when the Pendant ID is saved.
     func collect() {
-        guard isPrepared else { return }
+        guard isStarted else { return }
+        if mustReadIDAgain { openingProblem = nil }
+        mustReadIDAgain = false
         let store = PendantIDStore(folder: Storage.library)
         let saved: String?
         do {
             saved = try store.saved()
         } catch {
-            problem = "The saved Pendant ID cannot be read. Nothing is collected."
-            journal.note("the saved Pendant ID could not be read")
-            return
+            mustReadIDAgain = true
+            openingProblem = "The saved Pendant ID cannot be read. Nothing is collected. The app tries again."
+            return noteFailure("the saved Pendant ID could not be read: \(ErrorKind.name(error))")
         }
         journal.hide(saved)
         let differs = UserDefaults.standard.bool(forKey: Self.differsKey)
@@ -134,6 +155,8 @@ final class AppModel: ObservableObject {
         switch step {
         case .collect:
             collector?.client.enableIfRemembered()
+            if !wasEnabled { journal.note("bluetooth client ready after-ms=\(DeviceFacts.millisecondsSinceAppStarted)") }
+            wasEnabled = true
             picker.start()
         case .addPendant:
             picker.start()
@@ -148,7 +171,10 @@ final class AppModel: ObservableObject {
         let collector = Collector(journal: journal)
         self.collector = collector
         collector.changed = { [weak self] in self?.refresh() }
-        collector.pagesMayHaveArrived = { [weak self] in self?.lookForPagesSoon() }
+        collector.pagesMayHaveArrived = { [weak self] in
+            self?.lookForPagesSoon()
+            self?.stayAwake() // or iOS may suspend the app before the look
+        }
         picker.added = { [weak self] in self?.adopt($0) }
         picker.ready = { [weak self] known in
             // The accessory was added, but the app ended before it could remember it.
@@ -183,17 +209,18 @@ final class AppModel: ObservableObject {
             })
         }
         watch(UIApplication.protectedDataDidBecomeAvailableNotification) { model in
-            if !model.isPrepared { model.journal.note("the iPhone was unlocked") }
-            model.prepare()
+            if !model.isStarted { model.journal.note("the iPhone was unlocked") }
+            model.start()
         }
         watch(.NSProcessInfoPowerStateDidChange) { $0.noteDevice() }
         watch(UIDevice.batteryStateDidChangeNotification) { $0.noteDevice() }
         watch(UIApplication.backgroundRefreshStatusDidChangeNotification) { $0.noteDevice() }
+        network.start { [weak self] in self?.journal.note("network changed: \($0.text)") }
     }
 
     func noteDevice() {
         lastDeviceLine = .now
-        journal.note(DeviceFacts.line())
+        journal.note("\(DeviceFacts.line()) \(network.facts?.text ?? "network=unknown")")
     }
 
     /// Runs only while iOS lets the app run. A long gap between two looks is written in the log.
@@ -205,12 +232,13 @@ final class AppModel: ObservableObject {
                 journal.note("awake again after seconds=\(gap)")
                 collector?.wake()
             }
-            prepare()
-            guard isPrepared else { continue }
+            start()
+            guard isStarted else { continue }
             if now.timeIntervalSince(lastDeviceLine) >= Self.deviceLineEvery { noteDevice() }
-            lookForPages()
+            lookForPagesSoon()
             collector?.syncIfNeeded()
-            if group.isQuiet(at: now), let line = group.finish() { journal.note(line) }
+            if group.isDue(at: now), let line = group.finish(at: now) { journal.note(line) }
+            uploader.noteWhatIsDue()
             if uploader.receiver == nil { loadReceiver() }
             uploader.send()
             uploader.sendLog()
@@ -219,31 +247,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// One look for all the packets of a second. A look goes through the list of all pages.
-    private func lookForPagesSoon() {
-        guard !willLook else { return }
-        willLook = true
-        Task {
-            try? await Task.sleep(for: .seconds(1))
-            willLook = false
-            lookForPages()
-        }
-    }
-
-    /// Asks the ledger only when something was stored since the last look.
-    func lookForPages() {
-        guard let ledger, ledger.changeCount != ledgerChange else { return }
-        ledgerChange = ledger.changeCount
-        let new = uploader.add(ledger.records)
-        guard !new.isEmpty else { return }
-        if let line = group.add(new.map(\.identity.pageIndex), at: .now) { journal.note(line) }
-        uploader.send()
-    }
-
     /// The screen, and the notifications for problems that only the person can solve.
     func refresh() {
         objectWillChange.send()
-        guard isPrepared else { return }
+        guard isStarted else { return }
         let change = notifier.update(problems)
         for notice in change.give.sorted(by: { $0.rawValue < $1.rawValue }) { journal.note("notice given=\(notice.rawValue)") }
         for notice in change.take.sorted(by: { $0.rawValue < $1.rawValue }) { journal.note("notice over=\(notice.rawValue)") }

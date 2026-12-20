@@ -62,21 +62,54 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(plan.begin(now))
     }
 
-    func testASyncThatEndedEarlyWaitsLongerEachTime() {
+    func testAfterAFewFailedSyncsOnOneConnectionTheAppStops() {
         var plan = SyncPlan(), time = now, pauses: [TimeInterval] = []
         plan.becameReady()
-        for _ in 0..<6 {
+        while true {
             XCTAssertTrue(plan.begin(time))
             plan.ended(complete: false, at: time)
             XCTAssertFalse(plan.begin(time), "no tight loop")
-            let next = plan.nextTry!
+            guard let next = plan.nextTry else { break }
+            XCTAssertFalse(plan.hasStopped)
             pauses.append(next.timeIntervalSince(time))
             time = next
         }
-        XCTAssertEqual(pauses, [60, 120, 300, 900, 900, 900])
-        XCTAssertTrue(plan.begin(time))
-        plan.ended(complete: true, at: time)
-        XCTAssertNil(plan.nextTry)
+        XCTAssertEqual(pauses, [60, 120, 300])
+        XCTAssertTrue(plan.hasStopped)
+        XCTAssertFalse(plan.begin(time.addingTimeInterval(86_400)))
+    }
+
+    func testANewConnectionOrThePersonStartsTheSyncsAgain() {
+        func stopped() -> SyncPlan {
+            var plan = SyncPlan()
+            plan.becameReady()
+            while !plan.hasStopped { XCTAssertTrue(plan.begin(plan.nextTry ?? now)); plan.ended(complete: false, at: now) }
+            XCTAssertTrue(plan.hasStopped)
+            return plan
+        }
+        var plan = stopped()
+        plan.becameReady()
+        XCTAssertFalse(plan.hasStopped)
+        XCTAssertTrue(plan.begin(now))
+        plan.ended(complete: false, at: now)
+        XCTAssertEqual(plan.nextTry, now.addingTimeInterval(60), "the count begins again")
+        plan = stopped()
+        XCTAssertTrue(plan.begin(now, asked: true))
+        plan.ended(complete: false, at: now)
+        XCTAssertEqual(plan.nextTry, now.addingTimeInterval(60))
+    }
+
+    func testTheFirstNewPageOfASyncIsSeenAfterTheCountersWereReset() {
+        var first = FirstNewPage(received: 900, new: 5)
+        first.see(received: 900, new: 5, at: now) // still the numbers of the sync before
+        XCTAssertNil(first.date)
+        first.see(received: 0, new: 0, at: now)
+        first.see(received: 40, new: 0, at: now.addingTimeInterval(1))
+        XCTAssertNil(first.date)
+        first.see(received: 41, new: 1, at: now.addingTimeInterval(2))
+        first.see(received: 60, new: 9, at: now.addingTimeInterval(3))
+        XCTAssertEqual(first.date, now.addingTimeInterval(2))
+        XCTAssertEqual(first.readBefore, 40)
     }
 
     func testANewConnectionDuringASyncIsNotForgotten() {
@@ -115,31 +148,6 @@ final class PlanTests: XCTestCase {
 
     // MARK: Groups
 
-    func testAGroupOfPagesGivesOneLine() {
-        var group = PageGroup()
-        XCTAssertNil(group.add([7, 5], at: now))
-        XCTAssertNil(group.add([6], at: now.addingTimeInterval(10)))
-        let line = group.add([20], at: now.addingTimeInterval(200)) // after a quiet time
-        XCTAssertEqual(line, "pages new=3 first=5 last=7 seconds=10")
-        XCTAssertEqual(group.finish(), "pages new=1 first=20 last=20 seconds=0")
-        XCTAssertNil(group.finish())
-    }
-
-    func testALongGroupIsWrittenInParts() {
-        var group = PageGroup(), lines = 0
-        for n in 0..<200 where group.add([n], at: now.addingTimeInterval(Double(n) * 10)) != nil { lines += 1 }
-        XCTAssertGreaterThanOrEqual(lines, 2)
-        XCTAssertLessThan(lines, 10)
-    }
-
-    func testTheTallyCountsEachKind() {
-        var tally = UploadTally()
-        XCTAssertNil(tally.finish())
-        tally.note("confirmed", page: 3); tally.note("confirmed", page: 9); tally.note("no-connection", page: 4)
-        XCTAssertEqual(tally.finish(), "uploads confirmed=2 no-connection=1 first=3 last=9")
-        XCTAssertNil(tally.finish())
-    }
-
     func testUploadsWithoutAnAnswerGiveALineNowAndThen() {
         var watch = SilenceWatch()
         func seconds(_ after: TimeInterval, open: Int = 3) -> Int? { watch.check(open: open, at: now.addingTimeInterval(after)) }
@@ -161,6 +169,33 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(LogPace.maySend(onScreen: false, last: now, at: now.addingTimeInterval(900)))
         XCTAssertTrue(LogPace.maySend(onScreen: true, last: now, at: now.addingTimeInterval(1)))
         XCTAssertTrue(LogPace.maySend(onScreen: false, last: now, at: now.addingTimeInterval(-60)), "the clock was set back")
+    }
+
+    // MARK: Before iOS suspends the app
+
+    func testTheNotesAreWrittenWhenItIsQuietOrTheTimeEnds() {
+        func write(_ after: TimeInterval, busy: Bool = false, remaining: TimeInterval = 25) -> Bool {
+            BeforeSleep.isOver(lastEvent: now, isBusy: busy, remaining: remaining, at: now.addingTimeInterval(after))
+        }
+        XCTAssertFalse(write(1))
+        XCTAssertTrue(write(BeforeSleep.quiet))
+        XCTAssertFalse(write(BeforeSleep.quiet, busy: true), "pages are still looked up")
+        XCTAssertTrue(write(1, busy: true, remaining: 5))
+        XCTAssertTrue(BeforeSleep.mayWrite(last: nil, at: now))
+        XCTAssertFalse(BeforeSleep.mayWrite(last: now, at: now.addingTimeInterval(59)), "many short wakes do not fill the log")
+        XCTAssertTrue(BeforeSleep.mayWrite(last: now, at: now.addingTimeInterval(60)))
+    }
+
+    // MARK: The network
+
+    func testTheNetworkInTheLog() {
+        func text(_ ok: Bool = true, wifi: Bool = false, mobile: Bool = false, expensive: Bool = false, constrained: Bool = false) -> String {
+            NetworkFacts(isConnected: ok, usesWiFi: wifi, usesMobile: mobile, isExpensive: expensive, isConstrained: constrained).text
+        }
+        XCTAssertEqual(text(wifi: true), "network=wifi expensive=no constrained=no")
+        XCTAssertEqual(text(mobile: true, expensive: true, constrained: true), "network=mobile expensive=yes constrained=yes")
+        XCTAssertEqual(text(), "network=other expensive=no constrained=no")
+        XCTAssertEqual(text(false, wifi: true), "network=none")
     }
 
     // MARK: Time asleep

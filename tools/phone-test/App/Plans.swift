@@ -26,70 +26,80 @@ enum PendantIdentity {
     }
 }
 
-/// When to read the stored pages: one time after each new connection. A read that ended early is tried again after the next
-/// connection, or after a pause that grows.
+/// When to read the stored pages: one time after each new connection. A read that ended early is tried again after a pause
+/// that grows. After a few of them the app waits for the next connection or for the person.
 struct SyncPlan {
-    static let pauses: [TimeInterval] = [60, 120, 300, 900]
+    static let pauses: [TimeInterval] = [60, 120, 300]
     private var running = false
     private var newConnection = false
     private var early = 0
     private(set) var nextTry: Date?
+    private(set) var hasStopped = false
 
-    mutating func becameReady() { newConnection = true }
+    mutating func becameReady() { (newConnection, early, hasStopped) = (true, 0, false) }
 
     /// True when a sync must begin now. Then call `ended`.
     mutating func begin(_ now: Date, asked: Bool = false) -> Bool {
         guard !running, asked || newConnection || nextTry.map({ now >= $0 }) ?? false else { return false }
-        (running, newConnection, nextTry) = (true, false, nil)
+        if asked { early = 0 }
+        (running, newConnection, nextTry, hasStopped) = (true, false, nil, false)
         return true
     }
 
     mutating func ended(complete: Bool, at now: Date) {
         running = false
         guard !complete else { early = 0; return }
-        nextTry = now.addingTimeInterval(Self.pauses[min(early, Self.pauses.count - 1)])
-        early += 1
+        if early < Self.pauses.count {
+            nextTry = now.addingTimeInterval(Self.pauses[early])
+            early += 1
+        } else {
+            hasStopped = !newConnection
+        }
     }
 }
 
-/// Pages that arrive one after the other give one line in the log.
-struct PageGroup {
-    static let quiet: TimeInterval = 60, longest: TimeInterval = 600
-    private var count = 0, first = 0, last = 0
-    private var began = Date.distantPast, ended = Date.distantPast
+/// When the first new page of a sync arrived, and how many pages had to be read before it. The Pendant sends all its pages
+/// after each connection, so this is the part of the delay that comes from the pages that are known already.
+struct FirstNewPage {
+    private(set) var date: Date?
+    private(set) var readBefore = 0
+    private let start: (received: Int, new: Int)
+    private var wasReset: Bool
 
-    /// Gives the line of the group before, when these pages begin a new one.
-    mutating func add(_ numbers: [Int], at now: Date) -> String? {
-        guard let low = numbers.min(), let high = numbers.max() else { return nil }
-        let line = now.timeIntervalSince(ended) > Self.quiet || now.timeIntervalSince(began) > Self.longest ? finish() : nil
-        if count == 0 { (began, first, last) = (now, low, high) }
-        (count, first, last, ended) = (count + numbers.count, min(first, low), max(last, high), now)
-        return line
+    /// With the counters of the sync before: the client sets them to 0 a moment after the start.
+    init(received: Int, new: Int) {
+        start = (received, new)
+        wasReset = received == 0 && new == 0
     }
 
-    func isQuiet(at now: Date) -> Bool { now.timeIntervalSince(ended) > Self.quiet }
-
-    mutating func finish() -> String? {
-        guard count > 0 else { return nil }
-        defer { self = PageGroup() }
-        return "pages new=\(count) first=\(first) last=\(last) seconds=\(Int(ended.timeIntervalSince(began)))"
+    mutating func see(received: Int, new: Int, at now: Date) {
+        if received < start.received || new < start.new { wasReset = true }
+        guard wasReset, date == nil else { return }
+        if new > 0 { date = now } else { readBefore = received }
     }
 }
 
-/// The answers to many uploads give one line: how many of each kind, and the first and last page number of them.
-struct UploadTally {
-    private var kinds: [String: Int] = [:]
-    private var first = Int.max, last = Int.min
+/// In the background, iOS can suspend or end the app at any time. Notes that are only in memory must be in the log before.
+/// Short wakes can follow each other the whole day, so they write at most one time a minute: what stays in memory then is
+/// written at a later wake, with its own times, and only the notes of that minute are lost if iOS ends the app.
+enum BeforeSleep {
+    static let quiet: TimeInterval = 5, margin: TimeInterval = 8, pause: TimeInterval = 60
 
-    mutating func note(_ kind: String, page: Int) {
-        kinds[kind, default: 0] += 1
-        (first, last) = (min(first, page), max(last, page))
+    static func mayWrite(last: Date?, at now: Date) -> Bool { last.map { abs(now.timeIntervalSince($0)) >= pause } ?? true }
+
+    /// True when the app has nothing more to do, or no more time.
+    static func isOver(lastEvent: Date, isBusy: Bool, remaining: TimeInterval, at now: Date) -> Bool {
+        remaining < margin || (!isBusy && now.timeIntervalSince(lastEvent) >= quiet)
     }
+}
 
-    mutating func finish() -> String? {
-        guard !kinds.isEmpty else { return nil }
-        defer { self = UploadTally() }
-        return "uploads \(kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")) first=\(first) last=\(last)"
+/// What the iPhone uses to reach the Mac.
+struct NetworkFacts: Equatable {
+    var isConnected: Bool, usesWiFi: Bool, usesMobile: Bool, isExpensive: Bool, isConstrained: Bool
+
+    var text: String {
+        guard isConnected else { return "network=none" }
+        return "network=\(usesWiFi ? "wifi" : usesMobile ? "mobile" : "other") expensive=\(isExpensive ? "yes" : "no") constrained=\(isConstrained ? "yes" : "no")"
     }
 }
 

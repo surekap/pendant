@@ -28,7 +28,8 @@ struct UploadQueue {
     private var confirmed: [String: String] = [:]
     private var pages: [String: PendantPageRecord] = [:]
     private var order: [String] = []
-    private var seen: [PendantPageIdentity: String] = [:]
+    /// The hash of each page that `add` saw.
+    private(set) var known: [PendantPageIdentity: String] = [:]
     /// Refused since this start. They still count as waiting. The next start tries them one more time.
     private var refusedKeys: Set<String> = []
     private var endsInsideALine = false
@@ -52,8 +53,8 @@ struct UploadQueue {
     @discardableResult
     mutating func add(_ records: [PendantPageRecord]) -> [PendantPageRecord] {
         var new: [PendantPageRecord] = []
-        for record in records where seen[record.identity] != record.rawPageHash {
-            seen[record.identity] = record.rawPageHash
+        for record in records where known[record.identity] != record.rawPageHash {
+            known[record.identity] = record.rawPageHash
             new.append(record)
             let key = record.identity.stableKey
             refusedKeys.remove(key)

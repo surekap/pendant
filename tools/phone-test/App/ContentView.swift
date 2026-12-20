@@ -16,7 +16,7 @@ struct ContentView: View {
                 }
                 Section {
                     LabeledContent("Pendant", value: pendant)
-                    LabeledContent("Pages", value: "\(model.storedPages.formatted()) stored, \(model.uploader.waiting.formatted()) waiting for the Mac")
+                    LabeledContent("Pages", value: model.ledger == nil ? "opening" : "\(model.storedPages.formatted()) stored, \(model.uploader.waiting.formatted()) waiting for the Mac")
                     LabeledContent("Last page", value: time(model.lastPage))
                     LabeledContent("Last answer from the Mac", value: time(model.uploader.lastAnswer))
                 } footer: {
@@ -71,6 +71,7 @@ struct ContentView: View {
 
     private var errors: [String] {
         var all = Notice.allCases.filter(model.problems.contains).map(\.text)
+        if let problem = model.openingProblem { all.append(problem) }
         if let problem = model.problem { all.append(problem) }
         if let network = model.uploader.networkProblem, model.problem == nil { all.append("The last upload did not reach the Mac (\(network)). The app tries again.") }
         if model.uploader.refused > 0 { all.append("Pages that the Mac refused: \(model.uploader.refused). They stay on this iPhone. The log says why.") }

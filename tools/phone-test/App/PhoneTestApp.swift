@@ -32,5 +32,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         model.systemHasUploadEvents(completionHandler)
     }
 
-    func applicationWillTerminate(_ application: UIApplication) { model.journal.note("the app is ending") }
+    func applicationWillTerminate(_ application: UIApplication) {
+        model.writeNotes()
+        model.journal.note("the app is ending")
+    }
 }

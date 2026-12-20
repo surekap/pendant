@@ -27,8 +27,10 @@ final class Uploader: NSObject {
     /// False while the Pendant IDs differ.
     var isAllowed = false
     var receiver: (address: ReceiverAddress, key: String)?
-    /// Given by iOS when it started the app for this session. Called when all its events were handled.
-    var systemWaits: (() -> Void)?
+    /// Given by iOS when it has events for this session. Called when all of them were handled and the next uploads were given.
+    var systemWaits: [() -> Void] = []
+    /// Something came that must get into the log before iOS suspends the app.
+    var somethingCame: () -> Void = {}
 
     private let journal: Journal
     private let logFile = Storage.notes.appendingPathComponent("log-on-its-way.txt")
@@ -37,6 +39,7 @@ final class Uploader: NSObject {
     private var session: URLSession?
     /// Uploads of the run before are known only after this. Nothing may be sent earlier, or a page goes two times.
     private var isMatched = false
+    private var hasAllEvents = false
     private var inFlight: Set<String> = []
     /// Ended after the system made its list of open uploads, and before `match` read the list.
     private var endedEarly: Set<String> = []
@@ -44,19 +47,21 @@ final class Uploader: NSObject {
     private var bodies: [Int: Data] = [:]
     private var pause = RetryPause()
     private var tally = UploadTally()
+    private var groups = UploadGroups()
     private var silence = SilenceWatch()
 
     init(journal: Journal) { self.journal = journal }
 
     var waiting: Int { queue?.waiting ?? 0 }
     var refused: Int { queue?.refused ?? 0 }
+    var known: [PendantPageIdentity: String] { queue?.known ?? [:] }
 
-    /// The queue comes first, because the answers of uploads that ended meanwhile arrive as soon as the session exists.
-    func start(ledger: PendantPageLedger, queue: UploadQueue) {
+    /// `queue` has all stored pages already. It comes first, because the answers of uploads that ended meanwhile arrive as soon as the session exists.
+    func start(ledger: PendantPageLedger, queue: UploadQueue, newestPage: Date?) {
         guard session == nil else { return }
-        (self.ledger, self.queue) = (ledger, queue)
-        _ = add(ledger.records)
+        (self.ledger, self.queue, self.newestPage) = (ledger, queue, newestPage)
         let settings = URLSessionConfiguration.background(withIdentifier: Self.identifier)
+        // Counts only for uploads that are made in the foreground. iOS decides when it starts those made in the background.
         settings.isDiscretionary = false
         settings.sessionSendsLaunchEvents = true
         settings.waitsForConnectivity = true
@@ -76,12 +81,19 @@ final class Uploader: NSObject {
     }
 
     private func match(_ open: [String]) {
-        for name in open where !endedEarly.contains(name) { if name.hasPrefix(Self.logPrefix) { logInFlight = true } else { inFlight.insert(name) } }
+        for text in open where !endedEarly.contains(text) {
+            guard !text.hasPrefix(Self.logPrefix) else { logInFlight = true; continue }
+            let name = UploadName(text: text)
+            inFlight.insert(name.key)
+            groups.found(name.group)
+        }
         isMatched = true
         endedEarly = []
         noteTally() // answers to uploads of the run before
         journal.note("uploads still with iOS=\(open.count) waiting=\(waiting)")
+        if !isAllowed { cancelAll() }
         send()
+        if hasAllEvents { allEventsHandled() }
     }
 
     /// Gives back the pages that are new.
@@ -102,13 +114,17 @@ final class Uploader: NSObject {
             let key = page.identity.stableKey
             guard let file = try? ledger.rawPageURL(for: page.identity), FileManager.default.isReadableFile(atPath: file.path) else {
                 self.queue?.setAside(key)
-                tally.note("file-not-readable", page: page.identity.pageIndex)
+                tally.note("file-not-readable", page: page.identity.pageIndex, group: nil, at: .now)
+                somethingCame()
                 continue
             }
             var request = request(receiver.address.page(page.identity), "PUT", receiver.key)
             request.setValue(page.rawPageHash, forHTTPHeaderField: "X-SHA256")
-            start(session.uploadTask(with: request, fromFile: file), name: key)
+            let group = groups.group(at: .now, inBackground: UIApplication.shared.applicationState == .background)
+            start(session.uploadTask(with: request, fromFile: file), name: UploadName(key: key, group: group).text)
             inFlight.insert(key)
+            groups.handedOver(group)
+            somethingCame()
         }
     }
 
@@ -168,15 +184,22 @@ final class Uploader: NSObject {
         journal.note("uploads without an answer for seconds=\(seconds) with-ios=\(inFlight.count) waiting=\(waiting)")
     }
 
-    func noteTally() { if let line = tally.finish() { journal.note("\(line) waiting=\(waiting) refused=\(refused)") } }
+    func noteTally() {
+        groups.lines(at: .now).forEach { journal.note($0) }
+        for line in tally.finish(at: .now, open: groups.open) { journal.note("\(line) waiting=\(waiting) refused=\(refused)") }
+    }
 
-    private func ended(_ name: String, status: Int?, body: Data?, error: (any Error)?, usedKey: String?) {
-        let isLog = name.hasPrefix(Self.logPrefix)
-        let page = isLog ? nil : queue?.record(name)
-        if !isMatched { endedEarly.insert(name) }
-        if isLog { logInFlight = false } else { inFlight.remove(name) }
+    func noteWhatIsDue() { if tally.isDue(at: .now) || groups.isDue(at: .now) { noteTally() } }
+
+    private func ended(_ text: String, status: Int?, body: Data?, error: (any Error)?, usedKey: String?) {
+        let isLog = text.hasPrefix(Self.logPrefix)
+        let name = UploadName(text: text)
+        let page = isLog ? nil : queue?.record(name.key)
+        if isLog { logInFlight = false } else { inFlight.remove(name.key) }
+        if !isMatched { endedEarly.insert(text) } else if !isLog { groups.ended(name.group) }
+        somethingCame()
         func note(_ kind: String) {
-            if isLog { if kind != "confirmed" { journal.note("log not sent: \(kind)") } } else { tally.note(kind, page: page?.identity.pageIndex ?? 0) }
+            if isLog { if kind != "confirmed" { journal.note("log not sent: \(kind)") } } else { tally.note(kind, page: page?.identity.pageIndex ?? 0, group: name.group, at: .now) }
         }
 
         if let status {
@@ -184,11 +207,11 @@ final class Uploader: NSObject {
             let answer: UploadAnswer
             if isLog {
                 answer = UploadAnswer(status: status, sameHash: true)
-                if answer == .confirmed, let last = Int(name.dropFirst(Self.logPrefix.count)) { journal.sent(through: last) }
+                if answer == .confirmed, let last = Int(text.dropFirst(Self.logPrefix.count)) { journal.sent(through: last) }
             } else {
                 let hash = body.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }?["sha256"]
                 do {
-                    answer = try queue?.answered(key: name, status: status, sha256: hash) ?? .tryAgain
+                    answer = try queue?.answered(key: name.key, status: status, sha256: hash) ?? .tryAgain
                 } catch {
                     journal.note("the list of confirmed pages could not be written: \(ErrorKind.name(error))")
                     answer = .tryAgain
@@ -212,7 +235,6 @@ final class Uploader: NSObject {
                 pause.failed(at: .now)
             }
         }
-        if isMatched, inFlight.isEmpty { noteTally() }
         send()
         if isLog { // a log that was cancelled, or the rest of a long one
             let isLong = journal.log?.batch().map { $0.text.utf8.count > EventLog.batchLimit / 2 } ?? false
@@ -227,17 +249,34 @@ final class Uploader: NSObject {
         UserDefaults.standard.set(lastAnswer, forKey: Self.lastAnswerKey)
     }
 
-    /// After an answer to `/hello`.
+    /// After a good answer to `/hello`: the Mac took the key.
     func macAnswered() {
+        if wrongKey { journal.note("the Mac accepts the key again") }
+        wrongKey = false
         answerCame()
         pause.reset()
     }
 
+    /// iOS may suspend the app as soon as it is told, so the next uploads come first.
     private func eventsFinished() {
+        hasAllEvents = true
+        if isMatched { allEventsHandled() }
+    }
+
+    private func allEventsHandled() {
+        hasAllEvents = false
+        send()
+        sendLog()
         noteTally()
         journal.note("iOS gave all upload events")
-        systemWaits?()
-        systemWaits = nil
+        tellTheSystem()
+    }
+
+    /// Also when the pages cannot be opened now: iOS keeps the events until there is a session.
+    func tellTheSystem() {
+        let waiting = systemWaits
+        systemWaits = []
+        waiting.forEach { $0() }
     }
 }
 

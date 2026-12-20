@@ -17,7 +17,7 @@ extension AppModel {
         journal.note("the person pressed Sync now")
         collector?.client.reconnectIfNeeded()
         collector?.syncIfNeeded(asked: true)
-        lookForPages()
+        lookForPagesSoon()
         uploader.startAgain()
     }
 
@@ -60,7 +60,8 @@ extension AppModel {
         }
     }
 
-    /// Reads the Pendant ID of the Mac. This comes before everything else.
+    /// Reads the Pendant ID of the Mac. This comes before everything else. While the stored pages are not open yet, their
+    /// ID is not known: then this is called again when they are.
     func askTheMac() async {
         guard !askingTheMac, let ledger, let receiver = uploader.receiver else { return }
         askingTheMac = true
@@ -80,8 +81,9 @@ extension AppModel {
             journal.hide(id)
             uploader.macAnswered()
             problem = nil
+            let pageIDs = await Task.detached { Set(ledger.records.map(\.identity.deviceID)) }.value
             do {
-                let result = try PendantIdentity.settle(PendantIDStore(folder: Storage.library), pageIDs: Set(ledger.records.map(\.identity.deviceID)), fromMac: id)
+                let result = try PendantIdentity.settle(PendantIDStore(folder: Storage.library), pageIDs: pageIDs, fromMac: id)
                 journal.note("hello ok pendant-id=\(result)")
                 let before = step
                 UserDefaults.standard.set(result == .differs, forKey: Self.differsKey)
@@ -93,7 +95,7 @@ extension AppModel {
             }
             #if targetEnvironment(simulator)
             MadeUpPagesForTheSimulator.store(in: ledger, pendantID: id)
-            lookForPages()
+            lookForPagesSoon()
             #endif
             uploader.send()
             uploader.sendLog()

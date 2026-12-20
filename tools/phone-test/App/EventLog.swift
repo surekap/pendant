@@ -27,9 +27,32 @@ struct EventLog {
     /// The file does not hold what `lines` holds, for example because the disk was full.
     private var mustRewrite = false
 
-    init(folder: URL, limit: Int = 1_000_000, timeZone: TimeZone = .current) throws {
-        file = folder.appendingPathComponent(Self.fileName)
-        sentFile = folder.appendingPathComponent(Self.sentFileName)
+    /// Why this file is not the first one. For the first line.
+    private(set) var note: String?
+    /// The numbers of a second file begin far above those of the first, so that no number comes two times.
+    private let before: Int
+    private static let files = 9, numbersOfOneFile = 1_000_000
+
+    /// Opens the newest file. If that cannot be done, a new file is started beside it, so that the test day has a log.
+    static func open(in folder: URL) throws -> EventLog {
+        func exists(_ file: Int) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(name(file)).path) }
+        let newest = (1...files).last(where: exists) ?? 1
+        do {
+            return try EventLog(folder: folder, file: newest)
+        } catch {
+            guard newest < files else { throw error }
+            var log = try EventLog(folder: folder, file: newest + 1)
+            log.note = "\(name(newest)) could not be opened (\(ErrorKind.name(error))): this is the new file \(name(newest + 1))"
+            return log
+        }
+    }
+
+    private static func name(_ file: Int) -> String { file == 1 ? fileName : "events-\(file).log" }
+
+    init(folder: URL, file number: Int = 1, limit: Int = 1_000_000, timeZone: TimeZone = .current) throws {
+        file = folder.appendingPathComponent(Self.name(number))
+        sentFile = folder.appendingPathComponent(number == 1 ? Self.sentFileName : "\(Self.sentFileName)-\(number)")
+        before = (number - 1) * Self.numbersOfOneFile
         self.limit = limit
         style = Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .omitted)
         if FileManager.default.fileExists(atPath: file.path) {
@@ -48,7 +71,7 @@ struct EventLog {
     }
 
     mutating func add(_ event: String, at date: Date) {
-        let number = max(lines.last?.number ?? 0, sentThrough) + 1
+        let number = max(lines.last?.number ?? before, sentThrough) + 1
         let oneLine = event.components(separatedBy: .newlines).joined(separator: " ")
         let line = Line(number: number, text: "\(number) \(date.formatted(style)) \(oneLine)")
         lines.append(line)
@@ -104,6 +127,11 @@ struct EventLog {
 
 /// Texts of the system can hold names, IDs and addresses. The log leaves the phone, so they are taken out.
 enum LogText {
+    /// A name like "Pendant" says nothing about the person, and hiding it would spoil most lines.
+    static func isPrivate(_ name: String) -> Bool {
+        !name.lowercased().split(separator: " ").allSatisfy { ["pendant", "limitless"].contains($0) }
+    }
+
     static func clean(_ text: String, hiding names: some Sequence<String>) -> String {
         var text = text
         for name in names where !name.isEmpty { text = text.replacingOccurrences(of: name, with: "<name>") }
