@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 import XCTest
 @testable import PendantKit
@@ -18,8 +19,8 @@ final class ConnectionPlanTests: XCTestCase {
     func testThePhoneNeverScans() {
         XCTAssertEqual(mac.automaticStep(remembered: true, known: false, stopped: false), .scan)
         XCTAssertEqual(mac.automaticStep(remembered: false, known: false, stopped: false), .nothing)
-        XCTAssertEqual(phone.automaticStep(remembered: true, known: false, stopped: false), .askToAdd)
-        XCTAssertEqual(phone.automaticStep(remembered: false, known: false, stopped: false), .askToAdd)
+        XCTAssertEqual(phone.automaticStep(remembered: true, known: false, stopped: false), .askToAdd(again: true))
+        XCTAssertEqual(phone.automaticStep(remembered: false, known: false, stopped: false), .askToAdd(again: false))
     }
 
     func testNothingHappensAfterAStop() {
@@ -49,10 +50,73 @@ final class ConnectionPlanTests: XCTestCase {
         XCTAssertEqual(policy.handle(.linkLost), .doNothing)
     }
 
-    func testAPhoneThatRefusesTheDelayStillGetsARequest() {
+    func testADelayedRequestThatFailsTooEarlyIsARefusalWhateverTheErrorIs() {
+        for error in [CBError(.invalidParameters), CBError(.connectionLimitReached), CBError(.unknown), CocoaError(.fileNoSuchFile), nil] as [Error?] {
+            var plan = phone
+            plan.requestEnded(.failed(error), delay: 5, after: .milliseconds(20))
+            XCTAssertEqual(plan.retry(after: 30), .pause(ConnectionPlan.shortestPause), "\(String(describing: error))")
+        }
+    }
+
+    func testAFailureAfterTheDelayIsNoRefusal() {
         var plan = phone
-        plan.systemDelayRefused = true
-        XCTAssertEqual(plan.retry(after: 300), .request(startDelay: nil))
+        plan.requestEnded(.failed(nil), delay: 5, after: .seconds(6))
+        plan.requestEnded(.failed(nil), delay: nil, after: .milliseconds(20)) // had no delay to refuse
+        XCTAssertEqual(plan.retry(after: 30), .request(startDelay: 30))
+    }
+
+    func testALateDisconnectOfTheOldLinkIsNoRefusalButASecondOneIs() {
+        var plan = phone
+        plan.requestEnded(.disconnected, delay: 5, after: .milliseconds(20))
+        XCTAssertEqual(plan.retry(after: 30), .request(startDelay: 30))
+        plan.linkOpened()
+        plan.requestEnded(.disconnected, delay: 5, after: .milliseconds(20))
+        XCTAssertEqual(plan.retry(after: 30), .request(startDelay: 30))
+        plan.requestEnded(.disconnected, delay: 30, after: .milliseconds(20))
+        XCTAssertEqual(plan.retry(after: 120), .pause(ConnectionPlan.shortestPause))
+    }
+
+    func testRequestsThatAlwaysFailAtOnceNeverRunWithoutAWait() {
+        var policy = ReconnectPolicy(), plan = phone, delay: TimeInterval?, waits = 0
+        _ = policy.handle(.ready)
+        for _ in 0..<50 {
+            plan.requestEnded(.failed(CBError(.connectionLimitReached)), delay: delay, after: .milliseconds(5))
+            guard case .connect(let after) = policy.handle(.connectFailed) else { return XCTFail("no new request") }
+            switch plan.retry(after: after) {
+            case .request(let startDelay): delay = startDelay
+            case .pause: (delay, waits) = (nil, waits + 1)
+            case .timer: XCTFail("a timer alone does not run while suspended")
+            }
+        }
+        // At most one request at once after the link, and one with a delay that is refused.
+        XCTAssertGreaterThanOrEqual(waits, 48)
+    }
+
+    func testAReadyLinkLetsTheSystemWaitAgain() {
+        var plan = phone
+        plan.requestEnded(.failed(nil), delay: 5, after: .zero)
+        plan.becameReady()
+        XCTAssertEqual(plan.retry(after: 5), .request(startDelay: 5))
+    }
+
+    func testNothingOfThisChangesTheMac() {
+        var plan = mac
+        plan.requestEnded(.failed(CBError(.invalidParameters)), delay: 5, after: .zero)
+        XCTAssertEqual(plan.retry(after: 30), .timer(30))
+        XCTAssertFalse(plan.isStalled(openFor: .seconds(3600)))
+    }
+
+    func testOnlyThePhoneStartsAnOldAttemptAgain() {
+        XCTAssertTrue(phone.isStalled(openFor: ReconnectPolicy.readyTimeLimit))
+        XCTAssertFalse(phone.isStalled(openFor: .seconds(119)))
+        XCTAssertFalse(phone.isStalled(openFor: nil))
+    }
+
+    func testOnlyAnUnknownStateKeepsWhatWasRestored() {
+        XCTAssertTrue(ConnectionPlan.keepsRestored(in: .unknown))
+        for state in [CBManagerState.resetting, .poweredOff, .unauthorized, .unsupported, .poweredOn] {
+            XCTAssertFalse(ConnectionPlan.keepsRestored(in: state))
+        }
     }
 
     func testTheTimeLimitCountsOnlyTimeInWhichThePhoneAppRuns() {
