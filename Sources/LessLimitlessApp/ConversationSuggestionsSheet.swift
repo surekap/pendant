@@ -91,7 +91,7 @@ struct ConversationSuggestionsSheet: View {
     private func find() async {
         phase = .searching
         do {
-            let result = try await ConversationSplitter(backend: backend).suggest(segments: recording.transcriptSegments, language: recording.language)
+            let result = try await ConversationSplitter(backend: backend).suggest(segments: recording.transcriptSegments, languages: recording.languages(of: recording.transcriptSegments))
             rows = result.suggestions.map { Row(suggestion: $0, title: $0.title ?? "") }
             phase = .found(disposition: result.disposition)
         } catch {

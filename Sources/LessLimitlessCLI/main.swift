@@ -128,6 +128,8 @@ struct Segment: Encodable {
     let end: String
     let text: String
     let speaker: String?
+    /// The language of the line ("hi").
+    let language: String?
 
     /// The speaker is the name the user gave the label ("Anna"), or the label itself ("Speaker 1").
     init(_ segment: TranscriptSegment, in recording: LibraryRecording) {
@@ -136,6 +138,7 @@ struct Segment: Encodable {
         end = clock(segment.endTime)
         text = segment.text
         speaker = segment.speaker.map(recording.speakerName)
+        language = segment.language ?? recording.language
     }
 }
 
@@ -171,7 +174,9 @@ struct Artifact: Encodable { let kind: String; let text: String }
 struct Detail: Encodable {
     let summary: Summary
     let notes: String
+    /// The language with the most speech, and every language, that one first.
     let language: String?
+    let languages: [String]
     let hasTranscript: Bool
     let transcriptSegments: Int
     let decisions: [String]
@@ -186,6 +191,7 @@ struct Detail: Encodable {
         summary = Summary(recording, previewLimit: 0)
         notes = recording.notes
         language = recording.language
+        languages = recording.languages
         hasTranscript = !recording.transcriptSegments.isEmpty
         transcriptSegments = recording.visibleSegments.count
         decisions = recording.decisions

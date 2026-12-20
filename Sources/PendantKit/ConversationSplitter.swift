@@ -40,23 +40,22 @@ public struct ConversationSplitter {
     Be conservative: add a boundary only when the people, the place or the subject clearly change (a greeting, a goodbye, a change of topic or of who is talking). Never cut in the middle of a thought. Do not add a boundary at the very first line. If the transcript is one conversation, reply {"boundaries": []}.
     """
 
-    static func systemPrompt(language: String?) -> String {
-        let directive = language
-            .flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) }
-            .map { "The transcript is in \($0). Write \"title\" in \($0)." }
+    static func systemPrompt(languages: [String]) -> String {
+        let directive = SpokenLanguages.prompt(languages)
+            .map { "\($0) Write \"title\" in \(SpokenLanguages.name(languages[0]))." }
             ?? "Write \"title\" in the same language as the transcript."
         return basePrompt + "\n" + directive
     }
 
     public func suggest(
-        segments: [TranscriptSegment], language: String?
+        segments: [TranscriptSegment], languages: [String]
     ) async throws -> (suggestions: [ConversationSuggestion], disposition: String) {
         let lines = segments.enumerated().map { "[\($0.offset)] \(Self.clock($0.element.startTime)) \($0.element.text)" }
         var found: [Int: String?] = [:]
         var disposition = ""
         for range in Self.chunks(of: lines, maximumCharacters: maximumChunkCharacters, overlap: overlapLines) {
             let completion = try await backend.complete(
-                system: Self.systemPrompt(language: language),
+                system: Self.systemPrompt(languages: languages),
                 transcript: lines[range].joined(separator: "\n")
             )
             disposition = completion.disposition

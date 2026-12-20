@@ -1,0 +1,279 @@
+import Domain
+import Foundation
+import XCTest
+@testable import PendantKit
+
+final class MixedLanguageTranscriptionTests: XCTestCase {
+    private var folder: URL!
+    private var audio: URL!
+    private var executable: URL!
+    private var temporary: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-\(UUID().uuidString)")
+        temporary = folder.appendingPathComponent("tmp")
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        audio = folder.appendingPathComponent("whole.wav")
+        executable = folder.appendingPathComponent("whisper-cli")
+        try Data("#!/bin/sh\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func job(_ language: String = "auto", spoken: [String] = SpokenLanguages.defaults, model: String = "/m/model.bin", timeout: TimeInterval = 300) -> LocalTranscriptionJob {
+        var job = LocalTranscriptionJob.whisperCPP(executableURL: executable, modelURL: URL(fileURLWithPath: model), audioURL: audio,
+                                                   additionalArguments: ["-l", language, "-pp"], timeout: timeout)
+        job.spokenLanguages = spoken
+        return job
+    }
+
+    private func engine(_ runner: FakeWhisper) -> LocalTranscriptionEngine { LocalTranscriptionEngine(runner: runner, temporaryFolder: temporary) }
+
+    private func write(_ parts: [TestSpeech.Part]) throws { try TestSpeech.wav(parts).write(to: audio) }
+
+    /// English, Hindi, Telugu that is heard as Tamil, English.
+    private func writeMixed() throws {
+        try write([.tone(5, FakeWhisper.en), .silence(0.6), .tone(4, FakeWhisper.hi), .silence(0.6), .tone(4, FakeWhisper.te), .silence(0.6), .tone(5, FakeWhisper.en)])
+    }
+
+    func testEachRunIsWrittenInItsOwnLanguageOnTheTimeOfTheWholeFile() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        let result = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(result.segments.map(\.language), ["en", "hi", "te", "en"])
+        XCTAssertEqual(result.segments.map(\.text), ["Good morning", "नमस्ते", "నమస్కారం", "Good morning"])
+        for (line, start) in zip(result.segments, [0, 5.6, 10.2, 14.8]) { XCTAssertEqual(line.startTime, start, accuracy: 0.011) }
+        for (line, end) in zip(result.segments, [5, 9.6, 14.2, 19.8]) { XCTAssertEqual(line.endTime, end, accuracy: 0.011) }
+        XCTAssertEqual(result.language, "en", "most of the speech")
+    }
+
+    func testOneProcessChecksAllPiecesAndEachLanguageIsLoadedOnce() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.filter { $0.contains("-dl") }.map { $0.filter { $0 == "-f" }.count }, [4])
+        let compared = runner.calls.filter { $0.contains("-ojf") }
+        XCTAssertEqual(compared.map { FakeWhisper.value("-l", $0) }, ["en", "hi", "ta", "te", "fr", "de"])
+        XCTAssertTrue(compared.allSatisfy { $0.filter { $0 == "-f" }.count == 1 }, "only the Telugu piece is unsure")
+        let written = runner.calls.filter { $0.contains("-oj") }
+        XCTAssertEqual(written.map { FakeWhisper.value("-l", $0) }, ["en", "hi", "te"])
+        XCTAssertEqual(written.map { $0.filter { $0 == "-f" }.count }, [2, 1, 1])
+        XCTAssertTrue(runner.calls.allSatisfy { !$0.contains("--vad") })
+    }
+
+    func testARecordingInOneLanguageRunsOnceOverTheWholeFileWithTheSameArgumentsAsBefore() throws {
+        try write([.silence(2), .tone(5, FakeWhisper.hi), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(40), .tone(6, FakeWhisper.hi)])
+        let runner = FakeWhisper()
+        let result = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.filter { !$0.contains("-dl") }, [["-m", "/m/model.bin", "-f", audio.path, "-oj", "-l", "hi", "-pp"]])
+        XCTAssertEqual(Set(result.segments.map(\.language)), ["hi"])
+        XCTAssertEqual(result.language, "hi")
+    }
+
+    func testAFixedLanguageIsNotChecked() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        let result = try engine(runner).transcribeByLanguage(job("sv"), from: 3)
+        XCTAssertEqual(runner.calls, [["-m", "/m/model.bin", "-f", audio.path, "-oj", "-l", "sv", "-pp", "-ot", "3000"]])
+        XCTAssertEqual(Set(result.segments.map(\.language)), ["sv"])
+    }
+
+    func testAnEnglishOnlyModelIsNotAskedForOtherLanguages() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job(model: "/m/ggml-base.en.bin"))
+        XCTAssertEqual(runner.calls.map { FakeWhisper.value("-l", $0) }, ["en"])
+    }
+
+    func testSilenceIsLeftToWhisper() throws {
+        try write([.silence(20)])
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.map { FakeWhisper.value("-l", $0) }, ["auto"])
+    }
+
+    /// Steady noise: whisper invents text for it in every language, so it has no say, and is written with its neighbour.
+    func testNoiseDoesNotSplitARecordingInOneLanguage() throws {
+        try write([.tone(6, FakeWhisper.hi), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(15), .noise(27, FakeWhisper.noise), .silence(15), .tone(5, FakeWhisper.hi)])
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"])
+    }
+
+    func testTheNewPartOfARecordingIsCheckedForItsOwnLanguage() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        let one = try engine(runner).transcribeByLanguage(job(), from: 14.5)
+        XCTAssertEqual(runner.calls.last, ["-m", "/m/model.bin", "-f", audio.path, "-oj", "-l", "en", "-pp", "-ot", "14500"])
+        XCTAssertEqual(one.segments.map(\.language), ["en"])
+        let mixed = try engine(FakeWhisper()).transcribeByLanguage(job(), from: 10)
+        XCTAssertEqual(mixed.segments.map(\.language), ["te", "en"])
+        XCTAssertEqual(mixed.segments[0].startTime, 10.2, accuracy: 0.011)
+    }
+
+    func testTheFiltersUseTheLanguageOfEachRun() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        // In every run whisper also writes a line in Cyrillic, which no run here is in.
+        runner.extraLine = "Привет"
+        XCTAssertEqual(try engine(runner).transcribeByLanguage(job()).segments.map(\.text), ["Good morning", "नमस्ते", "నమస్కారం", "Good morning"])
+    }
+
+    func testALineNeverLeavesItsRun() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        runner.overrun = 20 // whisper pads a short file to 30 s, and can end a line in the padding
+        let lines = try engine(runner).transcribeByLanguage(job()).segments
+        XCTAssertEqual(lines.count, 4)
+        for (line, next) in zip(lines, lines.dropFirst()) { XCTAssertLessThanOrEqual(line.endTime, next.startTime + 0.5) }
+        XCTAssertLessThanOrEqual(lines[3].endTime, 19.8 + 0.001)
+    }
+
+    // MARK: failures
+
+    private var leftovers: [String] { (try? FileManager.default.contentsOfDirectory(atPath: temporary.path)) ?? ["?"] }
+
+    func testAFailedPieceFailsTheWholeTranscriptionAndLeavesNoFiles() throws {
+        try writeMixed()
+        for flag in ["-dl", "-ojf", "-oj"] {
+            for failure in [FakeWhisper.Failure.exit, .noAnswer] {
+                let runner = FakeWhisper()
+                runner.failing = (flag, failure)
+                XCTAssertThrowsError(try engine(runner).transcribeByLanguage(job()), "\(flag) \(failure)")
+                XCTAssertEqual(leftovers, [])
+            }
+        }
+        XCTAssertNoThrow(try engine(FakeWhisper()).transcribeByLanguage(job()))
+        XCTAssertEqual(leftovers, [])
+    }
+
+    func testCancelStopsBeforeTheNextProcess() throws {
+        try writeMixed()
+        for after in 1...8 {
+            let runner = FakeWhisper()
+            XCTAssertThrowsError(try engine(runner).transcribeByLanguage(job(), isCancelled: { runner.calls.count >= after })) {
+                XCTAssertEqual($0 as? LocalTranscriptionError, .cancelled)
+            }
+            XCTAssertEqual(runner.calls.count, after)
+            XCTAssertEqual(leftovers, [])
+        }
+    }
+
+    func testTheTimeLimitIsForAllProcessesTogether() throws {
+        try writeMixed()
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job(timeout: 300))
+        let writing = zip(runner.calls, runner.timeouts).filter { $0.0.contains("-oj") }.map(\.1)
+        XCTAssertEqual(writing.count, 3)
+        XCTAssertTrue(writing.allSatisfy { $0 <= 300 })
+        XCTAssertEqual(writing, writing.sorted(by: >), "each process gets what the ones before it left")
+        XCTAssertLessThan(writing[2], writing[0])
+
+        let slow = FakeWhisper()
+        slow.delay = 0.03
+        XCTAssertThrowsError(try engine(slow).transcribeByLanguage(job(timeout: 0.05))) { XCTAssertEqual($0 as? LocalTranscriptionError, .timedOut) }
+        XCTAssertEqual(leftovers, [])
+    }
+
+    func testProgressGoesUpOverAllProcesses() throws {
+        try writeMixed()
+        let box = Steps()
+        _ = try engine(FakeWhisper()).transcribeByLanguage(job(), onProgress: { box.add($0) })
+        let seen = box.values
+        let detecting = seen.compactMap { if case .detecting(let value) = $0 { value } else { nil } }
+        let writing = seen.compactMap { if case .transcribing(let value) = $0 { value } else { nil } }
+        for values in [detecting, writing] {
+            XCTAssertGreaterThan(values.count, 2)
+            XCTAssertEqual(values, values.sorted())
+            XCTAssertEqual(try XCTUnwrap(values.last), 1, accuracy: 0.001)
+        }
+    }
+}
+
+private final class Steps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [TranscriptionProgress] = []
+    var values: [TranscriptionProgress] { lock.lock(); defer { lock.unlock() }; return stored }
+    func add(_ value: TranscriptionProgress) { lock.lock(); stored.append(value); lock.unlock() }
+}
+
+final class WhisperFileProgressTests: XCTestCase {
+    func testProgressOfSeveralFilesIsWeightedByTheirLength() {
+        let box = Box()
+        let scanner = WhisperProgressScanner(weights: [30, 10]) { box.add($0) }
+        scanner.feed(Data("main: processing 'a.wav' (1 samples)\nprogress =  50%\nprogress = 100%\nmain: proc".utf8))
+        scanner.feed(Data("essing 'b.wav' (1 samples)\nprogress =  50%\nprogress = 100%\n".utf8))
+        XCTAssertEqual(box.values, [0.375, 0.75, 0.875, 1])
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Double] = []
+        var values: [Double] { lock.lock(); defer { lock.unlock() }; return stored }
+        func add(_ value: Double) { lock.lock(); stored.append(value); lock.unlock() }
+    }
+}
+
+/// Stands in for whisper-cli: the loudness of the tones in a file says which language was spoken.
+private final class FakeWhisper: LocalTranscriptionProcessRunning {
+    static let en: Int16 = 3_000, hi: Int16 = 4_000, te: Int16 = 5_000, noise: Int16 = 900
+    enum Failure { case exit, noAnswer }
+
+    var calls: [[String]] = []
+    var timeouts: [TimeInterval] = []
+    var extraLine: String?
+    var overrun: TimeInterval = 0
+    var delay: TimeInterval = 0
+    var failing: (flag: String, how: Failure)?
+
+    static func value(_ flag: String, _ arguments: [String]) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
+
+    func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+        try run(executableURL: executableURL, arguments: arguments, timeout: timeout, maximumOutputBytes: maximumOutputBytes, onStandardError: nil, isCancelled: isCancelled)
+    }
+
+    func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, onStandardError: (@Sendable (Data) -> Void)?, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+        calls.append(arguments)
+        timeouts.append(timeout)
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        let files = arguments.indices.filter { arguments[$0] == "-f" }.map { URL(fileURLWithPath: arguments[$0 + 1]) }
+        let fails = failing.map { arguments.contains($0.flag) } ?? false
+        var log = ""
+        for (index, file) in files.enumerated() {
+            log += "main: processing '\(file.path)' (1 samples)\n"
+            if fails, index == files.count - 1 { break } // the last file is the one that goes wrong
+            let tones = try TestSpeech.tones(in: file)
+            if arguments.contains("-dl") {
+                let (code, p) = switch Int16(tones.max { $0.end - $0.start < $1.end - $1.start }?.amplitude ?? 0) {
+                case Self.en: ("en", 0.99)
+                case Self.hi: ("hi", 0.97)
+                case Self.te: ("ta", 0.81)
+                default: ("en", 0.5)
+                }
+                log += "whisper_full_with_state: auto-detected language: \(code) (p = \(p))\n"
+                continue
+            }
+            log += "whisper_print_progress_callback: progress = 100%\n"
+            let language = Self.value("-l", arguments)!
+            if arguments.contains("-ojf") {
+                let p = ["te": 0.94, "ta": 0.82][language] ?? 0.5
+                try write(["transcription": [["text": " a", "tokens": [["text": "[_BEG_]", "p": 0.1], ["text": " word", "p": p]]]]], for: file)
+                continue
+            }
+            let offset = Self.value("-ot", arguments).flatMap(Double.init).map { $0 / 1000 } ?? 0
+            let text = ["hi": "नमस्ते", "te": "నమస్కారం"][language] ?? "Good morning"
+            var lines: [[String: Any]] = tones.filter { $0.end > offset && $0.amplitude > 1_000 }
+                .map { ["start": max(offset, $0.start), "end": $0.end + overrun, "text": text] }
+            if let extraLine { lines.append(["start": offset, "end": offset + 0.1, "text": extraLine]) }
+            try write(["result": ["language": language == "auto" ? "en" : language], "transcription": lines], for: file)
+        }
+        onStandardError?(Data(log.utf8))
+        let failed = fails && failing!.how == .exit
+        return .init(exitStatus: failed ? 11 : 0, stdout: Data(), stderr: Data(log.utf8))
+    }
+
+    private func write(_ object: [String: Any], for file: URL) throws {
+        try JSONSerialization.data(withJSONObject: object).write(to: file.appendingPathExtension("json"))
+    }
+}

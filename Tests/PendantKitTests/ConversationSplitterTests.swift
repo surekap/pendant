@@ -27,7 +27,7 @@ final class ConversationSplitterTests: XCTestCase {
     func testSuggestDropsOutOfRangeFirstLineAndCloseBoundaries() async throws {
         let segments = (0..<8).map { TranscriptSegment(startTime: Double($0) * 40, endTime: Double($0) * 40 + 30, text: "line \($0)") }
         let reply = #"{"boundaries": [{"segment": 0}, {"segment": 3, "title": "Standup"}, {"segment": 4, "title": "Too close"}, {"segment": 6}, {"segment": 99}]}"#
-        let result = try await ConversationSplitter(backend: FixedBackend(reply: reply)).suggest(segments: segments, language: nil)
+        let result = try await ConversationSplitter(backend: FixedBackend(reply: reply)).suggest(segments: segments, languages: [])
         XCTAssertEqual(result.suggestions.map(\.segmentIndex), [3, 6]) // 0 and 99 are invalid; 4 is only 40 s after 3
         XCTAssertEqual(result.suggestions[0].title, "Standup")
         XCTAssertEqual(result.suggestions[0].time, 120)
@@ -40,7 +40,7 @@ final class ConversationSplitterTests: XCTestCase {
         let segments = (0..<6).map { TranscriptSegment(startTime: Double($0) * 100, endTime: Double($0) * 100 + 10, text: "t\($0)") }
         let backend = ChunkBackend()
         let splitter = ConversationSplitter(backend: backend, maximumChunkCharacters: 40, overlapLines: 1, minimumGapSeconds: 0)
-        let result = try await splitter.suggest(segments: segments, language: "sv")
+        let result = try await splitter.suggest(segments: segments, languages: ["sv"])
         XCTAssertTrue(backend.systems.allSatisfy { $0.contains("Swedish") })
         XCTAssertTrue(backend.transcripts[0].hasPrefix("[0] 0:00:00 t0"))
         XCTAssertGreaterThan(backend.transcripts.count, 1)

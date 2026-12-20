@@ -11,7 +11,7 @@ final class TranscriptTranslatorTests: XCTestCase {
     func testTranslatesARangeAndSendsNumberedLinesWithTheSourceLanguage() async throws {
         let backend = Recording(reply: #"{"lines": [{"n": 1, "text": "Hello"}, {"n": 2, "text": "How are you?"}, {"n": 9, "text": "stray"}]}"#)
         let source = segments(["ignored", "Hej", "Hur mår du?"])
-        let result = try await TranscriptTranslator(backend: backend).translate(source, in: 1..<3, language: "sv")
+        let result = try await TranscriptTranslator(backend: backend).translate(source, in: 1..<3, languages: ["sv"])
         XCTAssertEqual(result.texts, [1: "Hello", 2: "How are you?"], "lines outside the asked range are dropped")
         XCTAssertEqual(backend.lastTranscript, "[1] Hej\n[2] Hur mår du?")
         XCTAssertTrue(backend.lastSystem?.contains("Swedish") ?? false)
@@ -24,6 +24,21 @@ final class TranscriptTranslatorTests: XCTestCase {
         XCTAssertEqual(result.missing, 1)
         XCTAssertEqual(result.segments.map(\.startTime), source.map(\.startTime))
         XCTAssertEqual(result.segments.map(\.id), source.map(\.id))
+    }
+
+    func testTranslatedLinesAreEnglishAndAnEnglishLineThatIsNotSentBackIsNotMissing() {
+        let source = [TranscriptSegment(startTime: 0, endTime: 1, text: "Good morning", language: "en"),
+                      TranscriptSegment(startTime: 1, endTime: 2, text: "नमस्ते", language: "hi"),
+                      TranscriptSegment(startTime: 2, endTime: 3, text: "நாளை", language: "ta")]
+        let result = TranscriptTranslator.assemble(original: source, translations: [1: "Hello"])
+        XCTAssertEqual(result.segments.map(\.text), ["Good morning", "Hello", "நாளை"])
+        XCTAssertEqual(result.segments.map(\.language), ["en", "en", "ta"])
+        XCTAssertEqual(result.missing, 1, "only the Tamil line")
+    }
+
+    func testThePromptNamesEveryLanguage() {
+        let prompt = TranscriptTranslator.systemPrompt(languages: ["hi", "en", "ta"])
+        for name in ["Hindi", "English", "Tamil"] { XCTAssertTrue(prompt.contains(name)) }
     }
 
     func testParseToleratesFencesAndBadReplies() {

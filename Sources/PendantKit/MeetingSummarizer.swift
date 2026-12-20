@@ -47,16 +47,15 @@ public struct MeetingSummarizer {
     The input is not a transcript. It is the notes on consecutive parts of one long recording, in order. Merge them into one summary of the whole recording in the same shape: join and deduplicate decisions, action items and open questions (drop an open question a later part resolved), and write one title and one summary. Keep what matters for the recording as a whole and drop the minor points. The summary covers the whole recording in a few sentences, it is not the parts one after another.
     """
 
-    /// `language` is the BCP-47-ish code whisper reported (e.g. "sv"), or nil
-    /// for recordings transcribed before language tracking existed.
+    /// `languages` are the codes of the languages in the transcript (e.g. "sv"), the one with the most speech first: the
+    /// summary is written in that one. Empty for recordings transcribed before language tracking existed.
     /// `notes` are the user's own notes on the recording (who is speaking, spellings, corrections); they are
     /// taken as true where they disagree with a guess from the transcript.
     /// `recordedOn` lets the model turn "next Friday" into a date.
-    static func systemPrompt(language: String?, notes: String? = nil, recordedOn: Date? = nil, merging: Bool = false) -> String {
+    static func systemPrompt(languages: [String], notes: String? = nil, recordedOn: Date? = nil, merging: Bool = false) -> String {
         let fields = "\"title\", \"summary\", \"decisions\", \"actionItems\", and \"openQuestions\""
-        let directive = language
-            .flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) }
-            .map { "The transcript is in \($0). Write \(fields) in \($0)." }
+        let directive = SpokenLanguages.prompt(languages)
+            .map { "\($0) Write \(fields) in \(SpokenLanguages.name(languages[0]))." }
             ?? "Write \(fields) in the same language as the transcript."
         var prompt = basePrompt + "\n" + directive
         if let recordedOn {
@@ -97,8 +96,8 @@ public struct MeetingSummarizer {
         return result
     }
 
-    public func summarize(transcript: String, language: String? = nil, notes: String? = nil, recordedOn: Date? = nil) async throws -> (summary: RecordingSummary, disposition: String) {
-        let system = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn)
+    public func summarize(transcript: String, languages: [String] = [], notes: String? = nil, recordedOn: Date? = nil) async throws -> (summary: RecordingSummary, disposition: String) {
+        let system = Self.systemPrompt(languages: languages, notes: notes, recordedOn: recordedOn)
         let limit = min(Self.maximumSinglePassCharacters, backend.maximumInputCharacters)
         let parts = Self.chunks(of: transcript, limit: limit)
         guard parts.count > 1 else {
@@ -110,7 +109,7 @@ public struct MeetingSummarizer {
             let completion = try await backend.completeSummary(system: system, transcript: part)
             partials.append("Part \(index + 1) of \(parts.count):\n\(Self.notes(try Self.parse(completion.text)))")
         }
-        let mergeSystem = Self.systemPrompt(language: language, notes: notes, recordedOn: recordedOn, merging: true)
+        let mergeSystem = Self.systemPrompt(languages: languages, notes: notes, recordedOn: recordedOn, merging: true)
         // Merge in groups that fit the backend, and the merged groups again, until one call can take what is left.
         // When groups cannot get smaller (each part alone fills one), the last call takes them all.
         while true {

@@ -5,10 +5,17 @@ import Domain
 
 final class TranscriptCleanerTests: XCTestCase {
     func testPromptNamesTheLanguageAndPassesTheNotes() {
-        let prompt = TranscriptCleaner.systemPrompt(language: "sv", notes: "Erik heter Lindberg.")
+        let prompt = TranscriptCleaner.systemPrompt(languages: ["sv"], notes: "Erik heter Lindberg.")
         XCTAssertTrue(prompt.contains("correct Swedish"))
         XCTAssertTrue(prompt.contains("Erik heter Lindberg."))
-        XCTAssertFalse(TranscriptCleaner.systemPrompt(language: nil, notes: "  ").contains("user wrote these notes"))
+        XCTAssertFalse(TranscriptCleaner.systemPrompt(languages: [], notes: "  ").contains("user wrote these notes"))
+    }
+
+    func testAMixedTranscriptKeepsEachTurnInItsOwnLanguage() {
+        let prompt = TranscriptCleaner.systemPrompt(languages: ["hi", "en"], notes: "")
+        XCTAssertTrue(prompt.contains("Hindi and English"))
+        XCTAssertTrue(prompt.contains("in the language it was spoken in"))
+        XCTAssertFalse(prompt.contains("in correct Hindi"))
     }
 
     func testParseReadsTheFieldsOrFallsBackToTheWholeReply() {
@@ -32,7 +39,7 @@ final class TranscriptCleanerTests: XCTestCase {
         let line = String(repeating: "x", count: 1_000)
         let transcript = (0..<30).map { "[00:\(String(format: "%02d", $0))] \(line)" }.joined(separator: "\n") // ~31k characters
         var progress: [Int] = []
-        let result = try await TranscriptCleaner(backend: backend).clean(transcript: transcript, language: "sv", notes: nil) { done, total in
+        let result = try await TranscriptCleaner(backend: backend).clean(transcript: transcript, languages: ["sv"], notes: nil) { done, total in
             XCTAssertEqual(total, 3)
             progress.append(done)
         }

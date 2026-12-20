@@ -814,6 +814,25 @@ struct SettingsView: View {
         }
     }
 
+    private var spokenLanguagePicker: some View {
+        DisclosureGroup {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 6) {
+                ForEach(SpokenLanguages.choices, id: \.self) { code in
+                    Toggle(SpokenLanguages.name(code), isOn: Binding(
+                        get: { settings.spokenLanguages.contains(code) },
+                        set: { settings.spokenLanguages = SpokenLanguages.setting(code, $0, in: settings.spokenLanguages) }
+                    ))
+                    .toggleStyle(.checkbox)
+                }
+            }
+            .padding(.top, 6)
+            Text("When a part could be more than one language, it is compared in each of these. Every extra language takes more time. Speech that is clearly in another language is still written in that language.")
+                .font(.caption).foregroundStyle(.secondary)
+        } label: {
+            LabeledContent("Languages you speak", value: SpokenLanguages.list(settings.spokenLanguages))
+        }
+    }
+
     @ViewBuilder
     private func providerFields(_ kind: SummaryProviderKind) -> some View {
         switch kind {
@@ -848,8 +867,9 @@ struct SettingsView: View {
                 Picker("Spoken language", selection: $settings.transcriptionLanguage) {
                     ForEach(TranscriptionLanguage.allCases) { language in Text(language.label).tag(language) }
                 }
-                Text("Transcripts are written in the language spoken. Auto-detect listens across the whole recording; pick a language if it ever guesses wrong. For an English version of a recording, use Actions > Translate to English.")
+                Text("Transcripts are written in the language spoken. Auto-detect finds the language of every part, also when a recording has several; pick a language if it ever guesses wrong. For an English version of a recording, use Actions > Translate to English.")
                     .font(.caption).foregroundStyle(.secondary)
+                if settings.transcriptionLanguage == .auto { spokenLanguagePicker }
                 WhisperModelPicker()
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Re-transcribe All Recordings…") { confirmingRetranscribeAll = true }

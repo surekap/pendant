@@ -154,7 +154,7 @@ final class LibraryController: ObservableObject {
         private let lock = NSLock()
         private var lastStage: String?
         /// Sets the stage text once per change; progress reports come many times a second.
-        func stage(_ text: String) {
+        func stage(_ text: String?) {
             lock.lock(); defer { lock.unlock() }
             guard lastStage != text else { return }
             lastStage = text
@@ -664,9 +664,9 @@ final class LibraryController: ObservableObject {
             let transcribed: (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?)
             switch choice {
             case .local(let job):
-                transcribed = try await transcribeLocally(job: job, mediaURL: mediaURL, recording: recording, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
-            case .online(let backend):
-                transcribed = try await transcribeOnline(backend, mediaURL: mediaURL, recording: recording, tailStart: tailStart, activity: activity)
+                transcribed = try await transcribeLocally(job: job, mediaURL: mediaURL, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
+            case .online(let backend, let spokenLanguages):
+                transcribed = try await transcribeOnline(backend, spokenLanguages: spokenLanguages, mediaURL: mediaURL, tailStart: tailStart, activity: activity)
             }
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
@@ -710,16 +710,17 @@ final class LibraryController: ObservableObject {
                 func prints(of lines: [TranscriptSegment]) -> [String: [Float]] {
                     lines.labels(for: localSpans).reduce(into: [:]) { result, pair in result[pair.value] = printOfSpan[pair.key] }
                 }
+                let transcript: MarkedTranscript
                 if let tailStart {
-                    latest.marked = latest.marked.adding(newLines, from: tailStart, spans: spans)
+                    transcript = latest.marked.adding(newLines, from: tailStart, spans: spans)
                 } else {
                     let labelled = spans.map(newLines.assigningSpeakers) ?? newLines
                     // "Transcribe Again" starts clean. When the app does it by itself, the user's marks stay.
-                    latest.marked = incremental ? latest.marked.replaced(by: labelled, prints: prints(of: labelled)) : MarkedTranscript(lines: labelled)
+                    transcript = incremental ? latest.marked.replaced(by: labelled, prints: prints(of: labelled)) : MarkedTranscript(lines: labelled)
                 }
+                latest.setTranscript(transcript, heard: transcribed.language)
                 latest.marked.recognise(prints: prints(of: latest.transcriptSegments), people: known)
                 latest.englishSegments = [] // a translation of the old transcript no longer fits
-                latest.language = transcribed.language ?? latest.language
                 latest.transcribedThrough = audioSeconds
                 // Only the part that was transcribed is done; the grown recording goes through the queue again.
                 latest.processingState = decision == .save ? .ready : .captured
@@ -736,69 +737,56 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    /// Runs whisper.cpp on this Mac, after finding the language of a recording set to "auto".
+    /// Runs whisper.cpp on this Mac. With "Auto-detect" every part is written in the language spoken there, also in the new
+    /// part of a recording that grew.
     private func transcribeLocally(
-        job: LocalTranscriptionJob, mediaURL: URL, recording: LibraryRecording, tailStart: TimeInterval?,
-        audioSeconds: TimeInterval?, activity: UUID
+        job: LocalTranscriptionJob, mediaURL: URL, tailStart: TimeInterval?, audioSeconds: TimeInterval?, activity: UUID
     ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
-        // "Auto" language: whisper's own guess uses only the first 30 seconds, and a recording that starts with
-        // noise or a few words gets called English and then written out as English. Listen across the whole
-        // recording instead, and tell whisper the answer.
-        var arguments = job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 }
-        if let tailStart {
-            // The language is known from the first transcript. whisper keeps its timestamps relative to the whole file.
-            if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
-               let language = recording.language { arguments[flag + 1] = language }
-            arguments += ["-ot", String(Int(tailStart * 1000))]
-        } else if let flag = arguments.firstIndex(of: "-l"), arguments.indices.contains(flag + 1), arguments[flag + 1] == "auto",
-           let modelFlag = arguments.firstIndex(of: "-m"), arguments.indices.contains(modelFlag + 1) {
-            setStage("Detecting the language", for: activity)
-            let executable = job.executableURL, model = URL(fileURLWithPath: arguments[modelFlag + 1])
-            let code = await Task.detached(priority: .utility) { () -> String? in
-                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("language-sample-\(UUID().uuidString).wav")
-                defer { try? FileManager.default.removeItem(at: sample) }
-                guard (try? WhisperLanguageDetector.writeSpeechSample(from: mediaURL, to: sample)) == true else { return nil }
-                return WhisperLanguageDetector.choose(from: try? WhisperLanguageDetector.detect(executableURL: executable, modelURL: model, sampleURL: sample))
-            }.value
-            if let code { arguments[flag + 1] = code }
-            setStage(nil, for: activity)
-        }
-        let configuredJob = LocalTranscriptionJob(
+        var configuredJob = LocalTranscriptionJob(
             executableURL: job.executableURL,
             audioURL: mediaURL,
-            arguments: arguments,
+            arguments: job.arguments.map { $0 == job.audioURL.path ? mediaURL.path : $0 },
             // A whole day of audio needs more than the usual limit: allow a quarter of its length, plus a margin.
             timeout: max(job.timeout, (audioSeconds ?? 0) / 4 + 300),
             maximumOutputBytes: job.maximumOutputBytes,
             expectsTimestampedJSON: job.expectsTimestampedJSON
         )
-        let relay = ProgressRelay(self, activity: activity)
-        let result = try await Task.detached(priority: .utility) {
-            let runner = FoundationLocalTranscriptionProcessRunner { relay.report($0) }
-            return try LocalTranscriptionEngine(runner: runner).transcribe(configuredJob)
-        }.value
+        configuredJob.spokenLanguages = job.spokenLanguages
+        let finalJob = configuredJob, relay = ProgressRelay(self, activity: activity)
+        let work = Task.detached(priority: .utility) {
+            try LocalTranscriptionEngine().transcribeByLanguage(finalJob, from: tailStart ?? 0, onProgress: { step in
+                switch step {
+                case .detecting(let value): relay.stage("Detecting the languages"); relay.report(value)
+                case .transcribing(let value): relay.stage(nil); relay.report(value)
+                }
+            }, isCancelled: { Task.isCancelled })
+        }
+        let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        setStage(nil, for: activity)
         return (result.segments, result.language, nil)
     }
 
     /// Sends the audio to an online service (the user agreed to that in Settings). The same clean-up of invented
     /// text applies as for whisper.cpp output; speaker labels come with the answer when the service gives them.
     private func transcribeOnline(
-        _ backend: any RemoteTranscriber, mediaURL: URL, recording: LibraryRecording, tailStart: TimeInterval?, activity: UUID
+        _ backend: any RemoteTranscriber, spokenLanguages: [String], mediaURL: URL, tailStart: TimeInterval?, activity: UUID
     ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
         setStage("Uploading the audio", for: activity)
         let relay = ProgressRelay(self, activity: activity)
-        let known = recording.language
+        // No language is given, so the service listens for it: the language of an earlier transcript would be forced on all speech.
         // The upload reports real progress. After it, the service works on the whole file and answers once, with
         // nothing to report until then, so the bar stays at 90% and the stage says what is going on.
-        let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: known, progress: {
+        let result = try await backend.transcribe(wav: mediaURL, from: tailStart ?? 0, language: nil, progress: {
             relay.report($0)
             if $0 >= 0.89 { relay.stage("Waiting for the transcription service") }
         })
-        let language = result.language ?? known
-        Self.log.info("online transcription: \(result.segments.count) lines, \(result.speakers?.count ?? -1) speaker spans, \(Set((result.speakers ?? []).map(\.id)).count) voices, language \(language ?? "none", privacy: .public)")
-        let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
+        Self.log.info("online transcription: \(result.segments.count) lines, \(result.speakers?.count ?? -1) speaker spans, \(Set((result.speakers ?? []).map(\.id)).count) voices, language \(result.language ?? "none", privacy: .public)")
+        // The service names one language for all of it, so a line in the script of another language the user speaks is right too.
+        let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations()
+            .droppingWrongScriptGibberish(languages: result.language.map { [$0] + spokenLanguages } ?? [])
+            .labelled(heard: result.language, spoken: spokenLanguages)
         setStage(nil, for: activity)
-        return (segments, language, result.speakers)
+        return (segments, result.language, result.speakers)
     }
 
     /// Adds an English version of the transcript, translated by the summary provider. The original transcript is
@@ -814,7 +802,7 @@ final class LibraryController: ObservableObject {
         var translations: [Int: String] = [:]
         do {
             for (index, range) in ranges.enumerated() {
-                translations.merge(try await translator.translate(source, in: range, language: recording.language).texts) { first, _ in first }
+                translations.merge(try await translator.translate(source, in: range, languages: recording.languages(of: source)).texts) { first, _ in first }
                 setProgress(Double(index + 1) / Double(ranges.count), for: activity)
             }
             let result = TranscriptTranslator.assemble(original: source, translations: translations)
@@ -838,7 +826,7 @@ final class LibraryController: ObservableObject {
         let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames) { recording.clockText(atOffset: $0, seconds: false) }
         do {
             let result = try await TranscriptCleaner(backend: backend).clean(
-                transcript: transcript, language: recording.language, notes: recording.notes
+                transcript: transcript, languages: recording.languages, notes: recording.notes
             ) { done, total in self.setProgress(Double(done) / Double(total), for: activity) }
             guard !result.text.isEmpty else { errorMessage = "Writing cleanly returned nothing"; return }
             let artifact = LibraryGeneratedArtifact(kind: "clean text · \(result.disposition)", text: result.text)
@@ -1079,7 +1067,7 @@ final class LibraryController: ObservableObject {
         let activity = begin(.summarizing, recording: recording.id)
         defer { end(activity) }
         do {
-            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, language: recording.language, notes: recording.notes, recordedOn: recording.startedAt)
+            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, languages: recording.languages, notes: recording.notes, recordedOn: recording.startedAt)
             let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: parsed.summary)
             try await store.update(id: recording.id) { latest in
                 latest.generatedArtifacts.append(artifact)
@@ -1485,9 +1473,8 @@ extension LibraryController {
                 try await store.update(id: id) { latest in
                     latest.audioChangedAt = changedAt
                     if !current.transcriptSegments.isEmpty || hadTranscript {
-                        latest.marked = pieces[index]
+                        latest.setTranscript(pieces[index], heard: current.language)
                         latest.englishSegments = []
-                        latest.language = current.language
                     }
                     if let transcript = transcripts?[index] {
                         latest.transcribedThrough = transcript.through
@@ -1692,7 +1679,7 @@ extension LibraryController {
             try await store.update(id: first.id) { latest in
                 latest.audioChangedAt = changedAt // joined audio and text: the text export waits for it to settle
                 latest.englishSegments = []
-                latest.marked = transcript
+                latest.setTranscript(transcript, heard: nil)
                 if allTranscribed {
                     switch fit {
                     case .same(let seconds): (latest.transcribedThrough, latest.processingState) = (seconds, .ready)

@@ -186,7 +186,7 @@ struct LibraryDetailView: View {
                         Button("Write Cleanly…") { confirmingClean = true }
                             .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
                         Button("Translate to English…") { confirmingTranslate = true }
-                            .disabled(draft.transcriptSegments.isEmpty || !draft.englishSegments.isEmpty || draft.language == "en"
+                            .disabled(!draft.hasLinesToTranslate || !draft.englishSegments.isEmpty
                                       || settings.rewriteBackend == nil || isWorking)
                         Button("Transcribe Again") { transcribe() }
                             .disabled(settings.transcriptionChoice == nil || draft.mediaRelativePath == nil || isWorking)
@@ -357,7 +357,7 @@ struct LibraryDetailView: View {
         var parts = [draft.source.displayName]
         if let duration = draft.duration { parts.append(duration.formattedDuration) }
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
-        if let language = draft.language, let name = Locale(identifier: "en").localizedString(forLanguageCode: language) { parts.append(name) }
+        if !draft.languages.isEmpty { parts.append(SpokenLanguages.list(draft.languages)) }
         if draft.mediaRelativePath == nil { parts.append("Audio deleted") }
         // No page times (the pendant's clock was never set, or its pages are gone): times of day count from the sync.
         if case .pendant = draft.source, draft.mediaRelativePath != nil, draft.clockAnchors.isEmpty { parts.append("Time of day approximate") }
@@ -662,9 +662,10 @@ struct LibraryDetailView: View {
 
     private enum LineSide { case before, after }
 
-    /// "Swedish" for the original-language side of the transcript switch.
+    /// "Swedish" for the original-language side of the transcript switch. "Original" when there are several.
     private var originalLanguageName: String {
-        draft.language.flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0) } ?? "Original"
+        let languages = draft.languages
+        return languages.count == 1 ? SpokenLanguages.name(languages[0]) : "Original"
     }
 
     private var transcriptEmptyState: String {

@@ -30,30 +30,37 @@ final class MeetingSummarizerTests: XCTestCase {
 
     func testSystemPromptNamesTheSpokenLanguage() async throws {
         let backend = CapturingSummaryBackend()
-        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", language: "sv")
+        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", languages: ["sv"])
         XCTAssertTrue(backend.capturedSystem?.contains("Swedish") ?? false)
     }
 
+    func testAMixedTranscriptIsSummarizedInItsMainLanguage() {
+        let prompt = MeetingSummarizer.systemPrompt(languages: ["hi", "en"])
+        XCTAssertTrue(prompt.contains("several languages: Hindi and English"))
+        XCTAssertTrue(prompt.contains(" in Hindi."))
+        XCTAssertFalse(prompt.contains(" in English."))
+    }
+
     func testSystemPromptTellsModelToSayWhenTranscriptIsNotRealSpeech() {
-        let prompt = MeetingSummarizer.systemPrompt(language: nil)
+        let prompt = MeetingSummarizer.systemPrompt(languages: [])
         XCTAssertTrue(prompt.contains("do not invent a topic"))
         XCTAssertTrue(prompt.contains("leave the arrays empty"))
     }
 
     func testPromptAvoidsGuessingGenderAndPassesTheUsersNotes() async throws {
-        XCTAssertTrue(MeetingSummarizer.systemPrompt(language: "sv").contains("Do not assume the gender"))
-        XCTAssertFalse(MeetingSummarizer.systemPrompt(language: "sv").contains("user wrote these notes"))
-        XCTAssertFalse(MeetingSummarizer.systemPrompt(language: "sv", notes: "  \n ").contains("user wrote these notes"))
+        XCTAssertTrue(MeetingSummarizer.systemPrompt(languages: ["sv"]).contains("Do not assume the gender"))
+        XCTAssertFalse(MeetingSummarizer.systemPrompt(languages: ["sv"]).contains("user wrote these notes"))
+        XCTAssertFalse(MeetingSummarizer.systemPrompt(languages: ["sv"], notes: "  \n ").contains("user wrote these notes"))
 
         let backend = CapturingSummaryBackend()
-        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", language: "sv", notes: "The speaker is a man called Erik.")
+        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hej", languages: ["sv"], notes: "The speaker is a man called Erik.")
         XCTAssertTrue(backend.capturedSystem?.contains("The speaker is a man called Erik.") ?? false)
         XCTAssertTrue(backend.capturedSystem?.contains("Treat them as correct") ?? false)
     }
 
     func testSystemPromptFallsBackToTranscriptLanguageWhenUnknown() async throws {
         let backend = CapturingSummaryBackend()
-        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hello", language: nil)
+        _ = try await MeetingSummarizer(backend: backend).summarize(transcript: "hello", languages: [])
         XCTAssertTrue(backend.capturedSystem?.contains("same language as the transcript") ?? false)
     }
 }

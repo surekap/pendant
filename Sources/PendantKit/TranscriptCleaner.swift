@@ -23,10 +23,11 @@ public struct TranscriptCleaner {
     "notes" are short sentences saying what you fixed or were unsure about (for example a mis-heard name you corrected, or how a name is spelled); use one spelling for each name. "notesLabel" is the word for "Notes" in the transcript's language, for example "Anmärkningar". Leave "notes" empty when there is nothing to say.
     """
 
-    static func systemPrompt(language: String?, notes: String?) -> String {
+    static func systemPrompt(languages: [String], notes: String?) -> String {
         var prompt = basePrompt
-        if let name = language.flatMap({ Locale(identifier: "en").localizedString(forLanguageCode: $0) }) {
-            prompt += "\nThe transcript is in \(name). Write the clean text in correct \(name)."
+        if let spoken = SpokenLanguages.prompt(languages) {
+            prompt += "\n\(spoken) " + (languages.count == 1 ? "Write the clean text in correct \(SpokenLanguages.name(languages[0]))."
+                : "Write every turn in the language it was spoken in, and do not translate. Write the notes in \(SpokenLanguages.name(languages[0])).")
         }
         if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             prompt += "\nThe user wrote these notes about the recording. Treat them as correct, and use them to settle who is speaking and how names are spelled:\n\"\"\"\n\(notes)\n\"\"\""
@@ -44,11 +45,11 @@ public struct TranscriptCleaner {
     /// The clean text of `transcript` (lines from `MeetingSummarizer.transcriptText`), piece by piece, laid out as
     /// notes, a rule, then the turns. `onPiece` reports, on the main actor, how many pieces are done out of the total.
     public func clean(
-        transcript: String, language: String?, notes: String?, onPiece: @MainActor (Int, Int) -> Void = { _, _ in }
+        transcript: String, languages: [String], notes: String?, onPiece: @MainActor (Int, Int) -> Void = { _, _ in }
     ) async throws -> (text: String, disposition: String) {
         // The clean text is as long as its input, so a small-window backend gets half its limit for the input.
         let pieces = MeetingSummarizer.chunks(of: transcript, limit: min(Self.maximumPieceCharacters, backend.maximumInputCharacters / 2))
-        let system = Self.systemPrompt(language: language, notes: notes)
+        let system = Self.systemPrompt(languages: languages, notes: notes)
         var replies: [Piece] = []
         var disposition = ""
         for (index, piece) in pieces.enumerated() {

@@ -85,24 +85,30 @@ public struct URLSessionUploadTransport: UploadTransport {
     }
 }
 
-/// The part of a mono 16-bit WAV from a given time on, as a file of its own.
+/// A part of a mono 16-bit WAV as a file of its own.
 enum WAVSlicer {
     /// Writes `source` from `start` seconds to the end into `destination`. Returns false when there is nothing there.
     static func writeTail(of source: URL, from start: TimeInterval, to destination: URL) throws -> Bool {
+        try write(source, from: start, to: .infinity, into: destination)
+    }
+
+    /// Writes `source` from `start` to `end` seconds into `destination`. Returns false when there is nothing there.
+    static func write(_ source: URL, from start: TimeInterval, to end: TimeInterval, into destination: URL) throws -> Bool {
         let file = try Data(contentsOf: source, options: .alwaysMapped)
         guard let layout = WhisperLanguageDetector.pcm16Layout(of: file) else { throw RemoteTranscriptionError.unreadableAudio }
         let first = min(layout.sampleCount, max(0, Int(start * Double(layout.sampleRate))))
-        let bytes = (layout.sampleCount - first) * 2
+        let last = end * Double(layout.sampleRate) < Double(layout.sampleCount) ? Int(end * Double(layout.sampleRate)) : layout.sampleCount
+        let bytes = (last - first) * 2
         guard bytes > 0 else { return false }
         FileManager.default.createFile(atPath: destination.path, contents: nil)
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
         try handle.write(contentsOf: WhisperLanguageDetector.wavHeader(byteCount: bytes, sampleRate: layout.sampleRate))
         var offset = layout.dataOffset + first * 2
-        let end = offset + bytes
+        let endOffset = offset + bytes
         let step = 4 * 1_024 * 1_024
-        while offset < end {
-            let next = min(end, offset + step)
+        while offset < endOffset {
+            let next = min(endOffset, offset + step)
             try handle.write(contentsOf: file[offset..<next])
             offset = next
         }

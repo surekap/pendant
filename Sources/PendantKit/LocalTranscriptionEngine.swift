@@ -32,6 +32,25 @@ public protocol LocalTranscriptionProcessRunning {
         maximumOutputBytes: Int,
         isCancelled: @escaping () -> Bool
     ) throws -> LocalTranscriptionProcessOutput
+
+    /// The same, and `onStandardError` gets what the process writes there as it arrives, to follow its progress.
+    func run(
+        executableURL: URL,
+        arguments: [String],
+        timeout: TimeInterval,
+        maximumOutputBytes: Int,
+        onStandardError: (@Sendable (Data) -> Void)?,
+        isCancelled: @escaping () -> Bool
+    ) throws -> LocalTranscriptionProcessOutput
+}
+
+public extension LocalTranscriptionProcessRunning {
+    func run(
+        executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int,
+        onStandardError: (@Sendable (Data) -> Void)?, isCancelled: @escaping () -> Bool
+    ) throws -> LocalTranscriptionProcessOutput {
+        try run(executableURL: executableURL, arguments: arguments, timeout: timeout, maximumOutputBytes: maximumOutputBytes, isCancelled: isCancelled)
+    }
 }
 
 public enum LocalTranscriptionError: Error, Equatable, Sendable {
@@ -45,31 +64,51 @@ public enum LocalTranscriptionError: Error, Equatable, Sendable {
     case launchFailed(String)
 }
 
+/// How far a transcription is, 0...1 in each step.
+public enum TranscriptionProgress: Equatable, Sendable {
+    case detecting(Double)
+    case transcribing(Double)
+}
+
 public final class LocalTranscriptionEngine {
     private let runner: any LocalTranscriptionProcessRunning
+    private let temporaryFolder: URL
 
-    public init(runner: any LocalTranscriptionProcessRunning = FoundationLocalTranscriptionProcessRunner()) {
+    public init(runner: any LocalTranscriptionProcessRunning = FoundationLocalTranscriptionProcessRunner(),
+                temporaryFolder: URL = FileManager.default.temporaryDirectory) {
         self.runner = runner
+        self.temporaryFolder = temporaryFolder
     }
 
-    public func transcribe(_ job: LocalTranscriptionJob, isCancelled: @escaping () -> Bool = { false }) throws -> LocalTranscriptionResult {
-        try validate(job)
-        if isCancelled() { throw LocalTranscriptionError.cancelled }
-        let output = try run(job, arguments: job.arguments, isCancelled: isCancelled)
+    /// What every process of one transcription shares.
+    struct Session {
+        let executable: URL
+        let maximumOutputBytes: Int
+        /// The time the next process may take. Throws when there is none left.
+        let timeLeft: () throws -> TimeInterval
+        let isCancelled: () -> Bool
+    }
 
-        let provenance = LocalTranscriptionProvenance(
-            executableURL: job.executableURL.standardizedFileURL,
-            audioURL: job.audioURL.standardizedFileURL,
-            arguments: job.arguments,
-            exitStatus: output.exitStatus,
-            stdoutWasTruncated: output.stdoutWasTruncated,
-            stderrWasTruncated: output.stderrWasTruncated
-        )
+    /// Runs `job` as it is: one file, one language.
+    public func transcribe(
+        _ job: LocalTranscriptionJob, onProgress: (@Sendable (Double) -> Void)? = nil, isCancelled: @escaping () -> Bool = { false }
+    ) throws -> LocalTranscriptionResult {
+        try validate(job)
+        let session = Session(executable: job.executableURL.standardizedFileURL, maximumOutputBytes: job.maximumOutputBytes,
+                              timeLeft: { job.timeout }, isCancelled: isCancelled)
+        let output = try run(job.arguments, in: session, onStandardError: onProgress.map { WhisperProgressScanner(report: $0).feed })
         if !job.expectsTimestampedJSON {
-            return LocalTranscriptionResult(text: String(decoding: output.stdout, as: UTF8.self), segments: [], language: nil, provenance: provenance)
+            return LocalTranscriptionResult(text: String(decoding: output.stdout, as: UTF8.self), segments: [], language: nil, provenance: job.provenance(output))
         }
-        let parsed = try Self.readSidecar(of: job)
-        let requested = job.arguments.firstIndex(of: "-l").flatMap { job.arguments.indices.contains($0 + 1) ? job.arguments[$0 + 1] : nil }
+        let written = try lines(of: job.audioURL.standardizedFileURL, arguments: job.arguments, in: session)
+        return LocalTranscriptionResult(text: written.text, segments: written.segments, language: written.language, provenance: job.provenance(output))
+    }
+
+    /// Reads what whisper just wrote for `audio`, cleans it up, and does the stretches where it got stuck again.
+    /// `arguments` are those of a run over that one file.
+    func lines(of audio: URL, arguments: [String], in session: Session) throws -> (text: String, segments: [TranscriptSegment], language: String?) {
+        let parsed = try Self.readSidecar(of: audio)
+        let requested = arguments.value(of: "-l")
         let language = parsed.language ?? (requested == "auto" ? nil : requested)
         func clean(_ raw: [TranscriptSegment]) -> [TranscriptSegment] {
             raw.collapsingHallucinatedRepeats().droppingKnownHallucinations().droppingWrongScriptGibberish(language: language)
@@ -77,30 +116,31 @@ public final class LocalTranscriptionEngine {
         var segments = clean(parsed.segments)
         // A repeat loop is primed by whisper's own earlier text, so those stretches are done again without context.
         for range in parsed.segments.stuckRanges(cleaned: segments) {
-            var arguments = job.arguments
-            for flag in ["-ot", "-d", "-mc"] {
-                if let index = arguments.firstIndex(of: flag) { arguments.removeSubrange(index..<Swift.min(index + 2, arguments.count)) }
-            }
+            var arguments = arguments
+            for flag in ["-ot", "-d", "-mc"] { arguments.remove(flag) }
             arguments += ["-mc", "0", "-ot", String(Int(range.lowerBound * 1000)), "-d", String(Int((range.upperBound - range.lowerBound) * 1000))]
-            _ = try run(job, arguments: arguments, isCancelled: isCancelled)
-            let redone = clean(try Self.readSidecar(of: job).segments).filter { range.contains($0.startTime) }
+            _ = try run(arguments, in: session)
+            let redone = clean(try Self.readSidecar(of: audio).segments).filter { range.contains($0.startTime) }
             guard !redone.isEmpty else { continue }
             segments.removeAll { range.contains($0.startTime) }
             segments += redone
             segments.sort { $0.startTime < $1.startTime }
         }
-        return LocalTranscriptionResult(text: parsed.text, segments: segments, language: parsed.language, provenance: provenance)
+        for index in segments.indices { segments[index].language = language }
+        return (parsed.text, segments, parsed.language)
     }
 
-    private func run(_ job: LocalTranscriptionJob, arguments: [String], isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+    func run(_ arguments: [String], in session: Session, onStandardError: (@Sendable (Data) -> Void)? = nil) throws -> LocalTranscriptionProcessOutput {
+        if session.isCancelled() { throw LocalTranscriptionError.cancelled }
         let output = try runner.run(
-            executableURL: job.executableURL.standardizedFileURL,
+            executableURL: session.executable,
             arguments: arguments,
-            timeout: job.timeout,
-            maximumOutputBytes: job.maximumOutputBytes,
-            isCancelled: isCancelled
+            timeout: try session.timeLeft(),
+            maximumOutputBytes: session.maximumOutputBytes,
+            onStandardError: onStandardError,
+            isCancelled: session.isCancelled
         )
-        if isCancelled() { throw LocalTranscriptionError.cancelled }
+        if session.isCancelled() { throw LocalTranscriptionError.cancelled }
         guard output.exitStatus == 0 else {
             throw LocalTranscriptionError.processFailed(
                 exitStatus: output.exitStatus,
@@ -110,18 +150,28 @@ public final class LocalTranscriptionEngine {
         return output
     }
 
-    private static func readSidecar(of job: LocalTranscriptionJob) throws -> (text: String, segments: [TranscriptSegment], language: String?) {
-        // whisper.cpp's -oj flag writes JSON to a "<audio path>.json" sidecar file
-        // next to the input rather than printing it to stdout.
-        let sidecarURL = job.audioURL.standardizedFileURL.appendingPathExtension("json")
-        guard let sidecarData = try? Data(contentsOf: sidecarURL) else {
-            throw LocalTranscriptionError.malformedTranscript
-        }
+    /// whisper.cpp's -oj flag writes JSON to a "<audio path>.json" sidecar file next to the input rather than printing
+    /// it to stdout. It is read once and removed, so an old answer can never stand in for a missing one.
+    static func takeSidecar(of audio: URL) throws -> Data {
+        let sidecarURL = audio.appendingPathExtension("json")
+        guard let data = try? Data(contentsOf: sidecarURL) else { throw LocalTranscriptionError.malformedTranscript }
         try? FileManager.default.removeItem(at: sidecarURL)
-        return try parseTimestampedJSON(sidecarData)
+        return data
     }
 
-    private func validate(_ job: LocalTranscriptionJob) throws {
+    private static func readSidecar(of audio: URL) throws -> (text: String, segments: [TranscriptSegment], language: String?) {
+        try parseTimestampedJSON(takeSidecar(of: audio).repairedUTF8)
+    }
+
+    /// `body` gets an empty folder of its own, which is gone afterwards whatever happens.
+    func withTemporaryFolder<T>(_ body: (URL) throws -> T) throws -> T {
+        let folder = temporaryFolder.appendingPathComponent("pendant-pieces-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        return try body(folder)
+    }
+
+    func validate(_ job: LocalTranscriptionJob) throws {
         guard job.timeout > 0, job.maximumOutputBytes > 0 else { throw LocalTranscriptionError.invalidConfiguration }
         try validateRegularFile(job.executableURL, executable: true, error: .invalidExecutable(job.executableURL))
         try validateRegularFile(job.audioURL, executable: false, error: .invalidAudio(job.audioURL))
@@ -173,25 +223,23 @@ public final class LocalTranscriptionEngine {
 }
 
 public final class FoundationLocalTranscriptionProcessRunner: LocalTranscriptionProcessRunning {
-    private let onProgress: (@Sendable (Double) -> Void)?
-
-    /// `onProgress` receives 0...1 as whisper.cpp prints its progress (needs its `-pp` flag).
-    public init(onProgress: (@Sendable (Double) -> Void)? = nil) {
-        self.onProgress = onProgress
-    }
+    public init() {}
 
     public func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+        try run(executableURL: executableURL, arguments: arguments, timeout: timeout, maximumOutputBytes: maximumOutputBytes, onStandardError: nil, isCancelled: isCancelled)
+    }
+
+    public func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, onStandardError: (@Sendable (Data) -> Void)?, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
         let process = Process()
         let stdout = Pipe()
         let stderr = Pipe()
         let capturedStdout = BoundedData(limit: maximumOutputBytes)
         let capturedStderr = BoundedData(limit: maximumOutputBytes)
         stdout.fileHandleForReading.readabilityHandler = { capturedStdout.append($0.availableData) }
-        let progress = onProgress.map { WhisperProgressScanner(report: $0) }
         stderr.fileHandleForReading.readabilityHandler = {
             let chunk = $0.availableData
             capturedStderr.append(chunk)
-            progress?.feed(chunk)
+            onStandardError?(chunk)
         }
         process.executableURL = executableURL
         process.arguments = arguments
@@ -228,24 +276,33 @@ public final class FoundationLocalTranscriptionProcessRunner: LocalTranscription
     }
 }
 
-/// Reads whisper.cpp's "progress =  45%" lines out of its stderr as they arrive, and reports each rise once.
+/// Reads whisper.cpp's "progress =  45%" lines (it prints them with `-pp`) out of its stderr as they arrive, and reports
+/// each rise once. With several files in one process, each counts for its weight: the seconds of audio in it.
 final class WhisperProgressScanner: @unchecked Sendable {
     private let report: @Sendable (Double) -> Void
+    private let weights: [Double]
     private let lock = NSLock()
-    private var tail = ""
-    private var last = -1.0
+    private var lines = LineBuffer()
+    private var file = -1
+    private var last = 0.0
 
-    init(report: @escaping @Sendable (Double) -> Void) { self.report = report }
+    init(weights: [Double] = [1], report: @escaping @Sendable (Double) -> Void) {
+        self.weights = weights
+        self.report = report
+    }
 
-    func feed(_ data: Data) {
+    @Sendable func feed(_ data: Data) {
         lock.lock()
-        // A line can arrive split across chunks, so keep the end of what came before.
-        tail = String((tail + String(decoding: data, as: UTF8.self)).suffix(400))
-        let value = Self.percent(in: tail)
-        let isNew = value.map { $0 > last } ?? false
-        if let value, isNew { last = value }
+        var rises: [Double] = []
+        for line in lines.add(data) {
+            if line.contains(": processing '") { file += 1 }
+            guard let percent = Self.percent(in: line) else { continue }
+            let current = min(max(0, file), weights.count - 1)
+            let value = (weights[..<current].reduce(0, +) + weights[current] * percent) / max(weights.reduce(0, +), .leastNonzeroMagnitude)
+            if value > last { last = value; rises.append(value) }
+        }
         lock.unlock()
-        if let value, isNew { report(value) }
+        rises.forEach(report)
     }
 
     /// The highest percentage in `text`, as 0...1 (progress only goes up).
@@ -256,6 +313,40 @@ final class WhisperProgressScanner: @unchecked Sendable {
             Range(match.range(at: 1), in: text).flatMap { Double(text[$0]) }
         }
         return values.max().map { min(100, $0) / 100 }
+    }
+}
+
+/// Puts lines together that arrive in chunks.
+struct LineBuffer {
+    private var rest = Data()
+
+    mutating func add(_ chunk: Data) -> [String] {
+        var parts = (rest + chunk).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        rest = parts.popLast().map { Data($0) } ?? Data()
+        return parts.map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+extension Array where Element == String {
+    /// The argument after `flag`.
+    func value(of flag: String) -> String? {
+        firstIndex(of: flag).flatMap { indices.contains($0 + 1) ? self[$0 + 1] : nil }
+    }
+
+    /// Takes `flag` and its value out.
+    mutating func remove(_ flag: String) {
+        if let index = firstIndex(of: flag) { removeSubrange(index..<Swift.min(index + 2, count)) }
+    }
+
+    mutating func set(_ flag: String, to value: String) {
+        if let index = firstIndex(of: flag), indices.contains(index + 1) { self[index + 1] = value } else { self += [flag, value] }
+    }
+}
+
+extension LocalTranscriptionJob {
+    func provenance(_ output: LocalTranscriptionProcessOutput) -> LocalTranscriptionProvenance {
+        LocalTranscriptionProvenance(executableURL: executableURL.standardizedFileURL, audioURL: audioURL.standardizedFileURL, arguments: arguments,
+                                     exitStatus: output.exitStatus, stdoutWasTruncated: output.stdoutWasTruncated, stderrWasTruncated: output.stderrWasTruncated)
     }
 }
 

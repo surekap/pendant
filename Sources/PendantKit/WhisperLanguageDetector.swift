@@ -1,9 +1,7 @@
 import Foundation
 
-/// Picks the spoken language of a long recording. whisper.cpp's own "auto" looks only at the first 30
-/// seconds, and a pendant recording often starts with noise or a few words, so it can call a Swedish
-/// conversation English and then write the whole thing as English. This listens to the loudest stretches
-/// across the recording instead, and the caller passes the answer to whisper with `-l`.
+/// Reads whisper.cpp's answers to "which language is this?" (`-dl`), and the WAV files it listens to. Its own "auto" looks
+/// only at the first 30 seconds, so `LocalTranscriptionEngine.transcribeByLanguage` asks for every part of a recording.
 public enum WhisperLanguageDetector {
     public struct Detection: Equatable, Sendable {
         public let code: String
@@ -15,72 +13,23 @@ public enum WhisperLanguageDetector {
         }
     }
 
-    /// Reads "auto-detected language: sv (p = 0.918846)" from whisper's output.
-    public static func parseDetection(_ output: String) -> Detection? {
-        guard let regex = try? NSRegularExpression(pattern: #"auto-detected language:\s*([a-z]{2,3})\s*\(p\s*=\s*([0-9.]+)\)"#),
-              let match = regex.matches(in: output, range: NSRange(output.startIndex..., in: output)).last,
-              let code = Range(match.range(at: 1), in: output), let probability = Range(match.range(at: 2), in: output),
-              let value = Double(output[probability]) else { return nil }
-        return Detection(code: String(output[code]), probability: value)
+    /// Reads every "auto-detected language: sv (p = 0.918846)" in whisper's output: one for each file, in their order.
+    public static func parseDetections(_ output: String) -> [Detection] {
+        guard let regex = try? NSRegularExpression(pattern: #"auto-detected language:\s*([a-z]{2,3})\s*\(p\s*=\s*([0-9.]+)\)"#) else { return [] }
+        return regex.matches(in: output, range: NSRange(output.startIndex..., in: output)).compactMap { match in
+            guard let code = Range(match.range(at: 1), in: output), let probability = Range(match.range(at: 2), in: output),
+                  let value = Double(output[probability]) else { return nil }
+            return Detection(code: String(output[code]), probability: value)
+        }
     }
+
+    public static func parseDetection(_ output: String) -> Detection? { parseDetections(output).last }
 
     /// The language to give whisper, or nil to leave it on "auto". Any language whisper knows counts, but the
     /// answer has to be confident: a vague one is no better than whisper's own guess.
     public static func choose(from detection: Detection?, minimumProbability: Double = 0.6) -> String? {
         guard let detection, detection.probability >= minimumProbability else { return nil }
         return detection.code
-    }
-
-    /// Writes a short WAV made of the loudest `blocks` stretches of `wavURL` (16-bit mono PCM), in time order.
-    /// Speech is louder than silence and room noise, so this is mostly speech. A recording with `blocks * 2` whole
-    /// blocks or more gives `blocks` of them. A shorter one gives half of its whole blocks, and at least one, because
-    /// whisper's own detection listens only to the first 30 seconds and a short clip can start with quiet.
-    /// Returns false when there is no whole block or the audio is silent.
-    @discardableResult
-    public static func writeSpeechSample(from wavURL: URL, to outputURL: URL, blockSeconds: Int = 5, blocks: Int = 6) throws -> Bool {
-        let file = try Data(contentsOf: wavURL, options: .mappedIfSafe)
-        guard let layout = pcm16Layout(of: file), layout.sampleRate > 0 else { return false }
-        let samplesPerBlock = layout.sampleRate * blockSeconds
-        let blockCount = layout.sampleCount / samplesPerBlock
-        guard blockCount >= 1 else { return false }
-        let wanted = blockCount >= blocks * 2 ? blocks : max(1, blockCount / 2)
-
-        var energies: [(energy: Double, index: Int)] = []
-        file.withUnsafeBytes { raw in
-            let samples = raw.baseAddress!.advanced(by: layout.dataOffset).assumingMemoryBound(to: Int16.self)
-            for block in 0..<blockCount {
-                var sum = 0.0
-                let start = block * samplesPerBlock
-                for i in start..<(start + samplesPerBlock) {
-                    let value = Double(Int16(littleEndian: samples[i]))
-                    sum += value * value
-                }
-                energies.append((sum / Double(samplesPerBlock), block))
-            }
-        }
-        let loudest = energies.sorted { $0.energy > $1.energy }.prefix(wanted)
-        guard let top = loudest.first, top.energy > 100 else { return false } // below ~10 on a 32768 scale: silence
-        let picked = loudest.map(\.index).sorted()
-
-        var pcm = Data()
-        for block in picked {
-            let start = layout.dataOffset + block * samplesPerBlock * 2
-            pcm.append(file[start..<(start + samplesPerBlock * 2)])
-        }
-        try wavFile(pcm16: pcm, sampleRate: layout.sampleRate).write(to: outputURL, options: .atomic)
-        return true
-    }
-
-    /// Runs whisper's language detection over a sample. Loads the model, so it takes a second or two.
-    public static func detect(executableURL: URL, modelURL: URL, sampleURL: URL, timeout: TimeInterval = 120) throws -> Detection? {
-        let output = try FoundationLocalTranscriptionProcessRunner().run(
-            executableURL: executableURL,
-            arguments: ["-m", modelURL.path, "-f", sampleURL.path, "-dl"],
-            timeout: timeout,
-            maximumOutputBytes: 1_048_576,
-            isCancelled: { false }
-        )
-        return parseDetection(String(decoding: output.stderr, as: UTF8.self) + String(decoding: output.stdout, as: UTF8.self))
     }
 
     // MARK: WAV

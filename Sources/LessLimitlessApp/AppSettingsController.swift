@@ -31,7 +31,7 @@ enum TranscriptionMode: String, CaseIterable, Identifiable {
 /// How one transcription runs: whisper.cpp on this Mac, or an online service the user agreed to send audio to.
 enum TranscriptionChoice {
     case local(LocalTranscriptionJob)
-    case online(any RemoteTranscriber)
+    case online(any RemoteTranscriber, spokenLanguages: [String])
 }
 
 @MainActor
@@ -39,6 +39,8 @@ final class AppSettingsController: ObservableObject {
     @Published var whisperExecutablePath: String { didSet { defaults.set(whisperExecutablePath, forKey: Keys.whisperExecutable) } }
     @Published var whisperModelPath: String { didSet { defaults.set(whisperModelPath, forKey: Keys.whisperModel) } }
     @Published var transcriptionLanguage: TranscriptionLanguage { didSet { defaults.set(transcriptionLanguage.rawValue, forKey: Keys.transcriptionLanguage) } }
+    /// The languages to choose from when whisper is not sure of one. Used with Auto-detect.
+    @Published var spokenLanguages: [String] { didSet { defaults.set(spokenLanguages, forKey: Keys.spokenLanguages) } }
     /// Minutes of silence after which the next pendant audio starts a new recording.
     @Published var encounterGapMinutes: Double { didSet { defaults.set(encounterGapMinutes, forKey: Keys.encounterGapMinutes) } }
     /// After a sync, tell the pendant to free the pages that are safely stored here.
@@ -87,6 +89,7 @@ final class AppSettingsController: ObservableObject {
         static let whisperExecutable = "LessLimitless.whisperExecutable"
         static let whisperModel = "LessLimitless.whisperModel"
         static let transcriptionLanguage = "LessLimitless.transcriptionLanguage"
+        static let spokenLanguages = "Pendant.spokenLanguages"
         static let encounterGapMinutes = "LessLimitless.encounterGapMinutes"
         static let freePendantStorage = "LessLimitless.freePendantStorageAfterSync"
         static let autoSyncPendant = "LessLimitless.autoSyncPendant"
@@ -121,6 +124,7 @@ final class AppSettingsController: ObservableObject {
             .flatMap { FileManager.default.isReadableFile(atPath: $0) ? $0 : nil }
         whisperModelPath = savedModel ?? Self.modelStore.bestInstalled().map { Self.modelStore.url(for: $0).path } ?? ""
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
+        spokenLanguages = SpokenLanguages.valid(defaults.stringArray(forKey: Keys.spokenLanguages))
         let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)
@@ -208,7 +212,7 @@ final class AppSettingsController: ObservableObject {
         case .online:
             let key = onlineKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard onlineAudioAcknowledged, !key.isEmpty, !onlineModel.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return .online(ElevenLabsTranscriber(apiKey: key, model: onlineModel))
+            return .online(ElevenLabsTranscriber(apiKey: key, model: onlineModel), spokenLanguages: spokenLanguages)
         }
     }
 
@@ -304,12 +308,14 @@ final class AppSettingsController: ObservableObject {
         // real pendant audio (upstream bug, e.g. ggml-org/whisper.cpp#3595) when a
         // stretch has no detected speech. Repeat loops are cleaned up afterwards by
         // collapsingHallucinatedRepeats; re-enable vadModelURL once that's fixed upstream.
-        return LocalTranscriptionJob.whisperCPP(
+        var job = LocalTranscriptionJob.whisperCPP(
             executableURL: executable,
             modelURL: model,
             audioURL: URL(fileURLWithPath: "/placeholder.wav"),
             additionalArguments: ["-l", transcriptionLanguage.whisperCode, "-pp"] // -pp: print progress, shown while it runs
         )
+        job.spokenLanguages = spokenLanguages
+        return job
     }
 
     /// The whisper.cpp CLI bundled into Contents/Resources by scripts/build-macos.sh, if present.

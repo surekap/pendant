@@ -23,6 +23,7 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 - **Menu bar status.** The icon shows if the pendant is connected, syncing, out of range or has a problem. The app can start at login, and it can alert you when syncing has stopped.
 - **"This is me".** Mark your own voice once. The app then knows which lines are yours, also after you change the name.
 - **More careful voice guesses.** The export marks a name that the app only guessed. If two known voices are too much alike, the app leaves the name empty.
+- **Several languages in one recording.** Each part is transcribed in the language spoken there, all on your Mac. Choose the languages you speak in Settings. Short Tamil and Telugu sentences can still get the wrong language, and transcribing takes longer than with one language.
 - **Transcript export for other programs.** `lesslimitless export` gives finished pendant transcripts as JSON.
 
 **Safer with your recordings**
@@ -67,7 +68,7 @@ Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every re
 
 - 📡 **Pendant sync**: pairing, battery and download over Bluetooth. The app syncs by itself while the pendant is connected, and shows its state in the menu bar. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
 - 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘5) is on by default and can be hidden in Settings.
-- 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
+- 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects, also when one recording has several. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
 - 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get a guessed name. The app uses the guess at once and marks it. Press **Confirm** if it is right. The automatic summary waits until every speaker has a name.
 - 🕒 **Time of day and the Day timeline** (⌘2): every line shows the time it was said, and the day is one zoomable lane. Cut it into conversations (split, merge, or let your provider suggest), exactly and undoably. **Recap** sums up the day.
 - 📝 **Summaries**: title, decisions, action items (owner and a link to the line), open questions. Tasks you add or edit survive summarizing again, and a right-click adds one to Reminders.
