@@ -81,14 +81,48 @@ final class SpokenLanguagesTests: XCTestCase {
     }
 
     func testTheChoiceInSettings() {
-        XCTAssertEqual(SpokenLanguages.valid(nil), ["en", "hi", "ta", "te", "fr", "de"])
-        XCTAssertEqual(SpokenLanguages.valid(["sv", "en", "xx"]), ["en", "sv"])
-        XCTAssertEqual(SpokenLanguages.valid([]), SpokenLanguages.defaults)
+        for mac in [[], ["hi-IN"], ["ja-JP"]] { XCTAssertEqual(SpokenLanguages.valid(["sv", "en", "xx"], mac: mac), ["en", "sv"]) }
+        for saved in [nil, [], ["xx"]] { XCTAssertEqual(SpokenLanguages.valid(saved, mac: ["fr-FR", "en-US"]), ["en", "fr"]) }
+        XCTAssertEqual(SpokenLanguages.setting("sv", true, in: []), ["sv"])
+        XCTAssertEqual(SpokenLanguages.setting("sv", false, in: []), [])
         XCTAssertEqual(SpokenLanguages.setting("sv", true, in: ["en"]), ["en", "sv"])
         XCTAssertEqual(SpokenLanguages.setting("en", false, in: ["en", "sv"]), ["sv"])
         XCTAssertEqual(SpokenLanguages.setting("sv", false, in: ["sv"]), ["sv"], "at least one stays")
         XCTAssertEqual(Set(SpokenLanguages.choices).count, SpokenLanguages.choices.count)
         for code in SpokenLanguages.choices { XCTAssertNotEqual(SpokenLanguages.name(code), code) }
+    }
+
+    func testWithoutASavedListTheLanguagesOfTheMacAreUsed() {
+        func mac(_ languages: String...) -> [String] { SpokenLanguages.valid(nil, mac: languages) }
+        XCTAssertEqual(mac("en-IN", "hi-IN"), ["en", "hi"])
+        XCTAssertEqual(mac("hi-IN", "en-IN"), ["en", "hi"], "the order of the choices")
+        XCTAssertEqual(mac("en-IN", "en"), ["en"])
+        XCTAssertEqual(mac("nb-NO"), ["no"])
+        XCTAssertEqual(mac("nn-NO", "nb-NO", "no"), ["no"])
+        XCTAssertEqual(mac("pt-BR"), ["pt"])
+        XCTAssertEqual(mac("sr-Latn-RS"), ["sr"])
+    }
+
+    /// With only the known part of the list, an unsure Japanese piece would be forced into English.
+    func testAMacWithALanguageThatIsNotOfferedGivesNoChoice() {
+        XCTAssertEqual(SpokenLanguages.valid(nil, mac: ["ja-JP", "en-US"]), [])
+        XCTAssertEqual(SpokenLanguages.valid(nil, mac: ["en-US", "zh-Hans-CN"]), [])
+        XCTAssertEqual(SpokenLanguages.valid(nil, mac: []), [])
+    }
+
+    func testAJobHasNoLanguagesUntilItGetsThem() {
+        let file = URL(fileURLWithPath: "/x")
+        XCTAssertEqual(LocalTranscriptionJob(executableURL: file, audioURL: file, arguments: []).spokenLanguages, [])
+    }
+
+    /// The service names one language, and nobody said which others are spoken: a line in another script can be real.
+    func testAnOnlineTranscriptKeepsEveryScriptWhenNoLanguagesAreChosen() {
+        let lines = ["Good morning", "नमस्ते", "おはよう"].map { line(0, 1, nil, $0) }
+        XCTAssertEqual(lines.droppingWrongScriptGibberish(heard: "en", spoken: []), lines)
+        XCTAssertEqual(lines.droppingWrongScriptGibberish(heard: nil, spoken: ["en"]), lines)
+        XCTAssertEqual(lines.droppingWrongScriptGibberish(heard: "en", spoken: ["hi"]).map(\.text), ["Good morning", "नमस्ते"])
+        XCTAssertEqual(lines.labelled(heard: "en", spoken: []).map(\.language), ["en", nil, nil])
+        XCTAssertEqual(lines.labelled(heard: "ja", spoken: []).map(\.language), [nil, nil, "ja"])
     }
 
     func testNamesForPrompts() {
@@ -109,7 +143,7 @@ final class SpokenLanguagesTests: XCTestCase {
 
     /// An online service names one language for a whole recording.
     func testLinesInOtherScriptsOfTheUsersLanguagesAreKeptAndNamed() {
-        let spoken = SpokenLanguages.defaults
+        let spoken = ["en", "hi", "ta", "te", "fr", "de"]
         let lines = ["Good morning", "नमस्ते", "நாளை", "Привет"].map { line(0, 1, nil, $0) }
         let kept = lines.droppingWrongScriptGibberish(languages: ["en"] + spoken)
         XCTAssertEqual(kept.map(\.text), ["Good morning", "नमस्ते", "நாளை"])

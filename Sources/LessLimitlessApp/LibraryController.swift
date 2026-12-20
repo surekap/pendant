@@ -788,7 +788,7 @@ final class LibraryController: ObservableObject {
         Self.log.info("online transcription: \(result.segments.count) lines, \(result.speakers?.count ?? -1) speaker spans, \(Set((result.speakers ?? []).map(\.id)).count) voices, language \(result.language ?? "none", privacy: .public)")
         // The service names one language for all of it, so a line in the script of another language the user speaks is right too.
         let segments = result.segments.collapsingHallucinatedRepeats().droppingKnownHallucinations()
-            .droppingWrongScriptGibberish(languages: result.language.map { [$0] + spokenLanguages } ?? [])
+            .droppingWrongScriptGibberish(heard: result.language, spoken: spokenLanguages)
             .labelled(heard: result.language, spoken: spokenLanguages)
         setStage(nil, for: activity)
         return (segments, result.language, result.speakers)

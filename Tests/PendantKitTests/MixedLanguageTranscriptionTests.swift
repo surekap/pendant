@@ -21,7 +21,7 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
-    private func job(_ language: String = "auto", spoken: [String] = SpokenLanguages.defaults, model: String = "/m/model.bin", timeout: TimeInterval = 300) -> LocalTranscriptionJob {
+    private func job(_ language: String = "auto", spoken: [String] = ["en", "hi", "ta", "te", "fr", "de"], model: String = "/m/model.bin", timeout: TimeInterval = 300) -> LocalTranscriptionJob {
         var job = LocalTranscriptionJob.whisperCPP(executableURL: executable, modelURL: URL(fileURLWithPath: model), audioURL: audio,
                                                    additionalArguments: ["-l", language, "-pp"], timeout: timeout)
         job.spokenLanguages = spoken
@@ -99,6 +99,26 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         try write([.tone(6, FakeWhisper.hi), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(15), .noise(27, FakeWhisper.noise), .silence(15), .tone(5, FakeWhisper.hi)])
         let runner = FakeWhisper()
         _ = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"])
+    }
+
+    /// No languages are chosen: whisper's own answer is used for every piece, also an unsure one, and nothing is compared.
+    func testWithoutChosenLanguagesWhispersOwnAnswerIsUsed() throws {
+        try writeMixed()
+        let runner = FakeWhisper(), steps = Steps()
+        let result = try engine(runner).transcribeByLanguage(job(spoken: []), onProgress: steps.add)
+        XCTAssertEqual(result.segments.map(\.language), ["en", "hi", "ta", "en"])
+        XCTAssertFalse(runner.calls.contains { $0.contains("-ojf") })
+        XCTAssertTrue(runner.timeouts.allSatisfy { $0 > 0 })
+        XCTAssertTrue(steps.values.contains(.detecting(1)))
+        XCTAssertEqual(steps.values.last, .transcribing(1))
+    }
+
+    /// At the end, where there is no second neighbour that shows it is noise.
+    func testNoiseHasNoSayWithoutChosenLanguages() throws {
+        try write([.tone(6, FakeWhisper.hi), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(15), .noise(27, FakeWhisper.noise)])
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job(spoken: []))
         XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"])
     }
 

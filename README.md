@@ -23,7 +23,7 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 - **Menu bar status.** The icon shows if the pendant is connected, syncing, out of range or has a problem. The app can start at login, and it can alert you when syncing has stopped.
 - **"This is me".** Mark your own voice once. The app then knows which lines are yours, also after you change the name.
 - **More careful voice guesses.** The export marks a name that the app only guessed. If two known voices are too much alike, the app leaves the name empty.
-- **Several languages in one recording.** Each part is transcribed in the language spoken there, all on your Mac. Choose the languages you speak in Settings. Short Tamil and Telugu sentences can still get the wrong language, and transcribing takes longer than with one language.
+- **Several languages in one recording.** Each part is transcribed in the language spoken there, all on your Mac. The app starts with the languages set on your Mac. If you speak others too, tick them in Settings, or unclear speech can be written in the wrong language. Short Tamil and Telugu sentences can still get the wrong language, and transcribing takes longer than with one language.
 - **Transcript export for other programs.** `lesslimitless export` gives finished pendant transcripts as JSON.
 
 **Safer with your recordings**

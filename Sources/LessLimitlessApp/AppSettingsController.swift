@@ -124,7 +124,7 @@ final class AppSettingsController: ObservableObject {
             .flatMap { FileManager.default.isReadableFile(atPath: $0) ? $0 : nil }
         whisperModelPath = savedModel ?? Self.modelStore.bestInstalled().map { Self.modelStore.url(for: $0).path } ?? ""
         transcriptionLanguage = defaults.string(forKey: Keys.transcriptionLanguage).flatMap(TranscriptionLanguage.init) ?? .auto
-        spokenLanguages = SpokenLanguages.valid(defaults.stringArray(forKey: Keys.spokenLanguages))
+        spokenLanguages = SpokenLanguages.valid(defaults.stringArray(forKey: Keys.spokenLanguages), mac: Locale.preferredLanguages)
         let savedGap = defaults.double(forKey: Keys.encounterGapMinutes)
         encounterGapMinutes = savedGap > 0 ? savedGap : Double(PendantSessionAssembler.defaultEncounterGapMilliseconds) / 60_000
         freePendantStorageAfterSync = defaults.bool(forKey: Keys.freePendantStorage)

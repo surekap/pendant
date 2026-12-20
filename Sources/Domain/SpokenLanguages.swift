@@ -2,8 +2,6 @@ import Foundation
 
 /// The languages a person speaks, for a recording with several of them. A language is the code whisper uses ("hi").
 public enum SpokenLanguages {
-    public static let defaults = ["en", "hi", "ta", "te", "fr", "de"]
-
     /// What Settings offers: English, the Indian languages that whisper knows, then the main European ones.
     public static let choices = [
         "en",
@@ -12,10 +10,17 @@ public enum SpokenLanguages {
         "hr", "sr", "sl", "uk", "ru", "lt", "lv", "et", "ca", "tr"
     ]
 
-    /// What was saved, without codes that are not offered. Nothing saved, or nothing usable, gives the defaults.
-    public static func valid(_ saved: [String]?) -> [String] {
+    /// What was saved, without codes that are not offered. Nothing saved, or nothing usable, gives the languages set on
+    /// the Mac (`Locale.preferredLanguages`). Empty means "not chosen", and whisper's own answer is used: with a language of
+    /// the Mac that is not offered (Japanese), the others alone would force that speech into one of them.
+    public static func valid(_ saved: [String]?, mac: [String]) -> [String] {
         let kept = choices.filter { (saved ?? []).contains($0) }
-        return kept.isEmpty ? defaults : kept
+        guard kept.isEmpty else { return kept }
+        let own = mac.map { identifier -> String in
+            let code = Locale.Language(identifier: identifier).languageCode?.identifier ?? identifier
+            return ["nb", "nn"].contains(code) ? "no" : code // whisper has one code for Norwegian
+        }
+        return own.allSatisfy(choices.contains) ? choices.filter(own.contains) : []
     }
 
     /// `chosen` with `code` switched on or off, in the order of `choices`. The last language cannot be switched off.

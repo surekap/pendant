@@ -138,6 +138,13 @@ extension Array where Element == TranscriptSegment {
         return filter { $0.text.isEmpty || $0.isWritten(in: ranges) }
     }
 
+    /// The same, for an engine that names one language for a whole recording. The other languages of the user are right too.
+    /// When those are not known, every line stays: one in another script can be real speech.
+    public func droppingWrongScriptGibberish(heard: String?, spoken: [String]) -> [TranscriptSegment] {
+        guard let heard, !spoken.isEmpty else { return self }
+        return droppingWrongScriptGibberish(languages: [heard] + spoken)
+    }
+
     /// For an engine that names one language for a whole recording: a line in another script gets the first of the user's
     /// languages that is written in it, and no language when there is none.
     public func labelled(heard: String?, spoken: [String]) -> [TranscriptSegment] {

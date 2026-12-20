@@ -101,7 +101,11 @@ public extension LocalTranscriptionEngine {
         }
         onProgress(1)
 
-        let languages = heard.enumerated().map { index, answer in answer.flatMap { LanguagePlan.choose(heard: $0, spoken: spoken, scores: scores[index]) } }
+        let languages = heard.enumerated().map { index, answer -> String? in
+            // Without languages to compare, an unsure answer for a sound with hardly any speech would stand.
+            guard let answer, !spoken.isEmpty || answer.probability >= LanguagePlan.sure || pieces[index].speech >= 0.5 else { return nil }
+            return LanguagePlan.choose(heard: answer, spoken: spoken, scores: scores[index])
+        }
         let runs = LanguagePlan.runs(pieces: pieces, languages: LanguagePlan.withoutNoise(languages, pieces: pieces), from: start, to: end)
         // No piece could say anything: the best guess for all of it, if there is a fair one.
         guard runs.count == 1, runs[0].language == nil else { return runs }

@@ -829,7 +829,7 @@ struct SettingsView: View {
             Text("When a part could be more than one language, it is compared in each of these. Every extra language takes more time. Speech that is clearly in another language is still written in that language.")
                 .font(.caption).foregroundStyle(.secondary)
         } label: {
-            LabeledContent("Languages you speak", value: SpokenLanguages.list(settings.spokenLanguages))
+            LabeledContent("Languages you speak", value: settings.spokenLanguages.isEmpty ? "Not chosen" : SpokenLanguages.list(settings.spokenLanguages))
         }
     }
 

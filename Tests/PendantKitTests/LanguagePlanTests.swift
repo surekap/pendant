@@ -31,6 +31,13 @@ final class LanguagePlanTests: XCTestCase {
         XCTAssertEqual(LanguagePlan.choose(heard: heard("ml", 0.4), spoken: [], scores: [:]), "ml")
     }
 
+    func testWithoutChosenLanguagesWhispersAnswerStands() {
+        for code in ["ja", "en", "ur"] {
+            XCTAssertFalse(LanguagePlan.needsComparison(heard: heard(code, 0.4), spoken: []))
+            XCTAssertEqual(LanguagePlan.choose(heard: heard(code, 0.4), spoken: [], scores: [:]), code)
+        }
+    }
+
     // MARK: close relatives of a chosen language
 
     /// Reproduced: Hindi was heard as Urdu (0.55), and Tamil won by 0.01.
