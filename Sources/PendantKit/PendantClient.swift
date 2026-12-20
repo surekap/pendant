@@ -115,6 +115,15 @@ public final class PendantClient: NSObject, ObservableObject {
     private static let idleThreshold: TimeInterval = 3
     private var enabled = false
     private var reconnectPolicy = ReconnectPolicy()
+    private var connectionPlan = ConnectionPlan.current
+    private let restoreIdentifier: String?
+    /// What iOS gave back when it started the app again. Used when Bluetooth is on, because nothing may be sent before.
+    private var restoredPeripherals: [CBPeripheral] = []
+    /// The link was already open when this process started, so notifications may be on already.
+    private var linkIsRestored = false
+    private var bluetoothIsOn = false
+    private var requestIsDelayed = false
+    private var readySince: ContinuousClock.Instant?
     private var retryTask: Task<Void, Never>?
     private var stableReadyTask: Task<Void, Never>?
     /// True while the client waits out a delay before it tries the remembered pendant again.
@@ -133,8 +142,11 @@ public final class PendantClient: NSObject, ObservableObject {
         defaults.string(forKey: Self.rememberedPeripheralKey).flatMap(UUID.init(uuidString:))
     }
 
-    public init(defaults: UserDefaults = .standard) {
+    /// With a `restoreIdentifier`, iOS can start the app again for the Pendant. For that, make the client at every launch,
+    /// also in the background, and call `enableIfRemembered`. Use one client for each identifier. The Mac ignores it.
+    public init(defaults: UserDefaults = .standard, restoreIdentifier: String? = nil) {
         self.defaults = defaults
+        self.restoreIdentifier = restoreIdentifier
         super.init()
     }
 
@@ -148,7 +160,44 @@ public final class PendantClient: NSObject, ObservableObject {
         Task { await openVault() }
         state = .disconnected
         lastEvent = "Starting Bluetooth"
+        bluetoothIsOn = false
+        #if os(iOS)
+        if let restoreIdentifier {
+            // Two managers with one identifier are not allowed, so a second start uses the first manager.
+            if let central {
+                bluetoothStateChanged(central)
+            } else {
+                central = CBCentralManager(delegate: self, queue: bluetoothQueue,
+                                           options: [CBCentralManagerOptionRestoreIdentifierKey: restoreIdentifier])
+            }
+            return
+        }
+        #endif
         central = CBCentralManager(delegate: self, queue: bluetoothQueue)
+    }
+
+    /// For a Pendant that the system's accessory picker added. Remembers it and connects without a scan.
+    /// It clears a stop, like every request of the user. Again for the same Pendant, it keeps the link.
+    public func adopt(_ peripheral: UUID) {
+        defaults.set(peripheral.uuidString, forKey: Self.rememberedPeripheralKey)
+        switch ConnectionPlan.adopt(peripheral, linkedTo: connectedPeripheral?.identifier, delayed: requestIsDelayed,
+                                    enabled: enabled, poweredOn: bluetoothIsOn) {
+        case .startBluetooth:
+            enable()
+        case .waitForBluetooth:
+            _ = reconnectPolicy.handle(.userStarted)
+        case .keepLink:
+            break
+        case .connect(let droppingOldLink):
+            cancelRetry()
+            _ = reconnectPolicy.handle(.userStarted)
+            if droppingOldLink, let connectedPeripheral {
+                central?.cancelPeripheralConnection(connectedPeripheral)
+                clearConnection()
+            }
+            state = .disconnected
+            connectAutomatically()
+        }
     }
 
     /// Called at launch: turns Bluetooth on only when a pendant was paired before.
@@ -185,6 +234,10 @@ public final class PendantClient: NSObject, ObservableObject {
     /// connected to when it appears, unless the user stopped.
     public func scan() {
         guard enabled, let central, central.state == .poweredOn else { return }
+        guard connectionPlan.mayScan else {
+            if bluetoothIsOn { resumeAfterBluetoothOn() }
+            return
+        }
         cancelRetry()
         if isWaitingForPendant || state == .connecting {
             // Cancel the open automatic request first.
@@ -221,45 +274,91 @@ public final class PendantClient: NSObject, ObservableObject {
     }
 
     /// Connects to the remembered pendant without a click. Does not touch the policy.
-    private func connectAutomatically() {
+    private func connectAutomatically(startDelay: TimeInterval? = nil) {
         guard enabled, let central, central.state == .poweredOn,
               !reconnectPolicy.isStopped,
-              let identifier = rememberedIdentifier,
               state == .disconnected || state == .scanning else { return }
-        if discovered[identifier] == nil,
-           let peripheral = central.retrievePeripherals(withIdentifiers: [identifier]).first {
-            discovered[identifier] = peripheral
+        let remembered = rememberedIdentifier
+        if let remembered, discovered[remembered] == nil,
+           let peripheral = central.retrievePeripherals(withIdentifiers: [remembered]).first {
+            discovered[remembered] = peripheral
             candidates = [PendantCandidate(
-                id: identifier,
+                id: remembered,
                 name: peripheral.name ?? "Remembered Pendant",
                 rssi: 0
             )]
         }
-        if discovered[identifier] != nil {
-            startConnection(to: identifier)
-        } else if state != .scanning {
+        switch connectionPlan.automaticStep(remembered: remembered != nil, known: remembered.map { discovered[$0] != nil } ?? false,
+                                            stopped: reconnectPolicy.isStopped) {
+        case .connect:
+            if let remembered { startConnection(to: remembered, startDelay: startDelay) }
+        case .scan:
             // Not known to this Mac right now: scan, and connect when it is discovered.
-            scan()
+            if state != .scanning { scan() }
+        case .askToAdd:
+            lastEvent = "The Pendant is not known to this device. Add it again."
+        case .nothing:
+            break
         }
     }
 
-    private func startConnection(to identifier: UUID) {
+    private func startConnection(to identifier: UUID, startDelay: TimeInterval? = nil) {
         guard let central, let peripheral = discovered[identifier]
                 ?? central.retrievePeripherals(withIdentifiers: [identifier]).first else { return }
+        beginAttempt(with: peripheral)
+        state = .connecting
+        isWaitingForPendant = true
+        requestIsDelayed = startDelay != nil
+        lastEvent = "Connecting to \(peripheral.name ?? "Pendant")"
+        central.connect(peripheral, options: startDelay.map { [CBConnectPeripheralOptionStartDelayKey: NSNumber(value: $0)] })
+    }
+
+    private func beginAttempt(with peripheral: CBPeripheral) {
         cancelRetry()
         Task { await openVault() } // again, if it failed before
         bootstrapEncryptionRetryCount = 0
         pageStoreFailureCount = 0
         // `pageVaultError` stays: a new attempt does not fix a full disk. A saved page or a good sync clears it.
         ackTracker = StoredPageAckTracker()
-        central.stopScan()
+        central?.stopScan()
         connectedPeripheral = peripheral
         peripheral.delegate = self
-        state = .connecting
-        isWaitingForPendant = true
         needsPairingReset = false
-        lastEvent = "Connecting to \(peripheral.name ?? "Pendant")"
-        central.connect(peripheral, options: nil)
+    }
+
+    /// Continues with what iOS gave back. The caller then connects to the remembered pendant, if no link is open.
+    private func continueRestored(_ peripherals: [CBPeripheral]) {
+        for peripheral in peripherals {
+            let link: ConnectionPlan.Link = switch peripheral.state {
+            case .connected: .connected
+            case .connecting: .connecting
+            default: .disconnected
+            }
+            switch ConnectionPlan.restored(id: peripheral.identifier, link: link,
+                                           remembered: reconnectPolicy.isStopped ? nil : rememberedIdentifier) {
+            case .findServices:
+                beginAttempt(with: peripheral)
+                linkIsRestored = true
+                linkOpened(peripheral)
+            case .request:
+                discovered[peripheral.identifier] = peripheral
+            case .letGo:
+                central?.cancelPeripheralConnection(peripheral)
+            }
+        }
+    }
+
+    private func linkOpened(_ peripheral: CBPeripheral) {
+        isWaitingForPendant = false
+        requestIsDelayed = false
+        startReadyTimeLimit(for: peripheral)
+        connectedName = peripheral.name ?? "Pendant"
+        state = .discoveringServices
+        lastEvent = "Discovering pendant services"
+        peripheral.discoverServices([
+            CBUUID(string: PendantUUIDs.audioService),
+            CBUUID(string: PendantUUIDs.batteryService)
+        ])
     }
 
     private func cancelRetry() {
@@ -271,13 +370,17 @@ public final class PendantClient: NSObject, ObservableObject {
     private func apply(_ action: ReconnectPolicy.Action) {
         cancelRetry()
         guard enabled, case .connect(let delay) = action else { return }
-        if delay <= 0 {
-            connectAutomatically()
+        let wait: TimeInterval
+        switch connectionPlan.retry(after: delay) {
+        case .request(let startDelay):
+            connectAutomatically(startDelay: startDelay)
             return
+        case .timer(let seconds):
+            wait = seconds
         }
         isRetryPending = true
         retryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, let self else { return }
             self.retryTask = nil
             self.isRetryPending = false
@@ -614,7 +717,7 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Bluetooth turned on (or on again). Connect as before, unless the user or a pairing failure stopped it.
     private func resumeAfterBluetoothOn() {
         guard !reconnectPolicy.isStopped else { return }
-        if hasRememberedPendant { connectAutomatically() } else { scan() }
+        if hasRememberedPendant || !connectionPlan.mayScan { connectAutomatically() } else { scan() }
     }
 
     private func becomeReadyIfPossible() {
@@ -629,6 +732,7 @@ public final class PendantClient: NSObject, ObservableObject {
         lastEvent = "Pendant is ready"
         defaults.set(connectedPeripheral?.identifier.uuidString, forKey: Self.rememberedPeripheralKey)
         _ = reconnectPolicy.handle(.ready)
+        readySince = .now
         // Only a link that stays ready for a while makes the next loss a fresh one, with the first retry delay.
         stableReadyTask?.cancel()
         stableReadyTask = Task { @MainActor [weak self] in
@@ -684,6 +788,9 @@ public final class PendantClient: NSObject, ObservableObject {
         stableReadyTask?.cancel()
         stableReadyTask = nil
         isWaitingForPendant = false
+        requestIsDelayed = false
+        linkIsRestored = false
+        readySince = nil
         deviceStatus = nil
         storageSample = nil
         livePages.reset()
@@ -705,12 +812,18 @@ public final class PendantClient: NSObject, ObservableObject {
         fragments.withLock { $0 = (nil, FragmentBuffer()) }
     }
 
+    /// Call when a link ends, before `clearConnection`.
+    private func noteStableLink() {
+        if connectionPlan.wasStable(readyFor: readySince.map { .now - $0 }) { _ = reconnectPolicy.handle(.readyStable) }
+    }
+
     private static let pairingResetMessage = "The pendant and this Mac no longer agree about their pairing. Remove the pendant under System Settings > Bluetooth, then connect again."
 
     /// Ends the attempt. `pairing` is true for a failure of the pairing step itself: it never retries.
     /// `error` is sorted by `ReconnectPolicy.classifyPairingError`.
     private func failConnection(_ message: String, error: Error? = nil, pairing: Bool = false) {
         if let connectedPeripheral { central?.cancelPeripheralConnection(connectedPeripheral) }
+        noteStableLink()
         clearConnection()
         state = enabled ? .disconnected : .disabled
         lastEvent = message
@@ -739,8 +852,12 @@ public final class PendantClient: NSObject, ObservableObject {
 
     private func startReadyTimeLimit(for peripheral: CBPeripheral) {
         readyTimeLimitTask?.cancel()
+        let limit = connectionPlan.readyLimit
         readyTimeLimitTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: ReconnectPolicy.readyTimeLimit)
+            for _ in 0..<limit.steps {
+                try? await Task.sleep(for: limit.each)
+                guard !Task.isCancelled else { return }
+            }
             guard !Task.isCancelled, let self, self.isCurrent(peripheral), self.state != .ready else { return }
             self.failConnection("The pendant did not become ready in time")
         }
@@ -752,6 +869,37 @@ public final class PendantClient: NSObject, ObservableObject {
         cancelRetry()
         clearConnection()
         discovered = [:]
+        restoredPeripherals = []
+    }
+
+    private func bluetoothStateChanged(_ central: CBCentralManager) {
+        bluetoothIsOn = central.state == .poweredOn
+        switch central.state {
+        case .poweredOn:
+            // A fast off-and-on can be seen as poweredOn twice: drop any old connection first.
+            let restored = restoredPeripherals
+            bluetoothBecameUnusable()
+            state = .disconnected
+            lastEvent = "Bluetooth is available"
+            continueRestored(restored)
+            resumeAfterBluetoothOn()
+        case .unauthorized:
+            bluetoothBecameUnusable()
+            state = .unauthorized
+            lastEvent = "Bluetooth permission is required"
+        case .unsupported, .poweredOff:
+            bluetoothBecameUnusable()
+            state = .bluetoothUnavailable
+            lastEvent = "Bluetooth is unavailable"
+        case .resetting, .unknown:
+            bluetoothBecameUnusable()
+            state = .bluetoothUnavailable
+            lastEvent = "Bluetooth is not ready"
+        @unknown default:
+            bluetoothBecameUnusable()
+            state = .bluetoothUnavailable
+            lastEvent = "Unknown Bluetooth state"
+        }
     }
 
     private func isCurrent(_ peripheral: CBPeripheral) -> Bool {
@@ -763,32 +911,20 @@ extension PendantClient: CBCentralManagerDelegate {
     nonisolated public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         Task { @MainActor in
             guard self.central === central, self.enabled else { return }
-            switch central.state {
-            case .poweredOn:
-                // A fast off-and-on can be seen as poweredOn twice: drop any old connection first.
-                self.bluetoothBecameUnusable()
-                self.state = .disconnected
-                self.lastEvent = "Bluetooth is available"
-                self.resumeAfterBluetoothOn()
-            case .unauthorized:
-                self.bluetoothBecameUnusable()
-                self.state = .unauthorized
-                self.lastEvent = "Bluetooth permission is required"
-            case .unsupported, .poweredOff:
-                self.bluetoothBecameUnusable()
-                self.state = .bluetoothUnavailable
-                self.lastEvent = "Bluetooth is unavailable"
-            case .resetting, .unknown:
-                self.bluetoothBecameUnusable()
-                self.state = .bluetoothUnavailable
-                self.lastEvent = "Bluetooth is not ready"
-            @unknown default:
-                self.bluetoothBecameUnusable()
-                self.state = .bluetoothUnavailable
-                self.lastEvent = "Unknown Bluetooth state"
-            }
+            self.bluetoothStateChanged(central)
         }
     }
+
+    #if os(iOS)
+    /// Comes before the first state update, when iOS starts the app again.
+    nonisolated public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        Task { @MainActor in
+            guard self.central === central else { return }
+            self.restoredPeripherals = peripherals
+        }
+    }
+    #endif
 
     nonisolated public func centralManager(
         _ central: CBCentralManager,
@@ -819,15 +955,9 @@ extension PendantClient: CBCentralManagerDelegate {
     nonisolated public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
             guard self.central === central, self.isCurrent(peripheral) else { return }
-            self.isWaitingForPendant = false
-            self.startReadyTimeLimit(for: peripheral)
-            self.connectedName = peripheral.name ?? "Pendant"
-            self.state = .discoveringServices
-            self.lastEvent = "Discovering pendant services"
-            peripheral.discoverServices([
-                CBUUID(string: PendantUUIDs.audioService),
-                CBUUID(string: PendantUUIDs.batteryService)
-            ])
+            // A restored link may have opened just before it was looked at: its services are being found already.
+            if self.linkIsRestored { return }
+            self.linkOpened(peripheral)
         }
     }
 
@@ -838,6 +968,7 @@ extension PendantClient: CBCentralManagerDelegate {
     ) {
         Task { @MainActor in
             guard self.central === central, self.connectedPeripheral === peripheral else { return }
+            if self.requestIsDelayed, (error as? CBError)?.code == .invalidParameters { self.connectionPlan.systemDelayRefused = true }
             self.failConnection(
                 error.map { "Connection failed: \($0.localizedDescription)" } ?? "Connection failed",
                 error: error
@@ -858,6 +989,7 @@ extension PendantClient: CBCentralManagerDelegate {
             )
             // A late callback for an old attempt must not tear down the new one.
             if kind == .ignore { return }
+            self.noteStableLink()
             self.clearConnection()
             self.state = self.enabled ? .disconnected : .disabled
             self.lastEvent = self.enabled
@@ -911,6 +1043,8 @@ extension PendantClient: CBPeripheralDelegate {
                     let source = ObjectIdentifier(characteristic)
                     self.fragments.withLock { $0 = (source, FragmentBuffer()) }
                     peripheral.setNotifyValue(true, for: characteristic)
+                    // Notifications that are on already may give no callback.
+                    if self.linkIsRestored, characteristic.isNotifying { self.dataNotificationsReady = true }
                 case PendantUUIDs.batteryLevel:
                     self.batteryCharacteristic = characteristic
                     peripheral.readValue(for: characteristic)
