@@ -91,6 +91,29 @@ final class PendantMetadataPathTests: XCTestCase {
         }
     }
 
+    /// A power loss cut off the third page. When the Pendant sends it again, the recording gets its sound.
+    func testARecordingIsBuiltAgainWhenACutOffPageIsCompleted() throws {
+        let vault = try makeRoot(), exports = try makeRoot()
+        defer { for folder in [vault, exports] { try? FileManager.default.removeItem(at: folder) } }
+        let packets = try encodedPackets(count: 3)
+        func id(_ n: Int) -> PendantPageIdentity { PendantPageIdentity(deviceID: "dev", sessionID: "1", runID: "1", sequence: n, pageIndex: n) }
+        func page(_ n: Int) -> Data { opusPage(timestamp: 1_700_000_000_000 + UInt64(n) * 20, opus: packets[n]) }
+        let first = try PendantPageLedger(rootURL: vault)
+        for n in 0..<2 { _ = try first.ingest(page(n), for: id(n)) }
+        try page(2).prefix(page(2).count / 2).write(to: first.rawPageURL(for: id(2)))
+
+        let ledger = try PendantPageLedger(rootURL: vault)
+        let pipeline = try PendantVaultSessionPipeline(ledger: ledger)
+        let before = try XCTUnwrap(pipeline.describeForLibrary().exportedSessions.first)
+        let short = try pipeline.exportEncounter(archiveID: before.archiveID, wavRootURL: exports)
+        _ = try ledger.ingest(page(2), for: id(2))
+        let after = try XCTUnwrap(pipeline.describeForLibrary().exportedSessions.first)
+        XCTAssertEqual(after.encounterKey, before.encounterKey, "the same recording")
+        XCTAssertNotEqual(after.archiveID, before.archiveID, "with other audio")
+        let whole = try pipeline.exportEncounter(archiveID: after.archiveID, wavRootURL: exports)
+        XCTAssertGreaterThan(whole.manifest.wavByteCount, short.manifest.wavByteCount)
+    }
+
     func testFirstAudioTimestampIsTheFirstPageWithAudioNotTheEarliestPage() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -240,16 +240,122 @@ final class PendantPageLedgerTests: XCTestCase {
                 XCTAssertEqual($0 as? PendantPageLedgerError, .corruptRawPage(pageIdentity()), line: line)
             }
         }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        for length in [0, 3] { // without a record: cut short
-            try page.prefix(length).write(to: url)
+        _ = try ledger.ingest(page, for: pageIdentity())
+        for damaged in ["xxx", "the"] { // the record has the hash of the page that arrives
+            try Data(damaged.utf8).write(to: url)
             expectCorrupt()
         }
-        try FileManager.default.removeItem(at: url)
-        _ = try ledger.ingest(page, for: pageIdentity())
-        try Data("xxx".utf8).write(to: url) // the record has the hash of the page that arrives
-        expectCorrupt()
         XCTAssertFalse(try ledger.hasConflictingPages())
+    }
+
+    // MARK: A page that a power loss cut off
+
+    private static let whole = Data("the whole page".utf8)
+
+    /// A vault in which the file of `pageIdentity()` has only the first `length` bytes, and no record.
+    private func vaultWithACutOffPage(_ length: Int) throws -> (root: URL, page: URL) {
+        let root = try PageFixtures.makeRoot()
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let url = try PendantPageLedger(rootURL: root).rawPageURL(for: pageIdentity())
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.whole.prefix(length).write(to: url)
+        return (root, url)
+    }
+
+    /// The whole page is there once, under its own name, now and after the next start.
+    private func expectWhole(_ root: URL, line: UInt = #line) throws {
+        let ledger = try PendantPageLedger(rootURL: root)
+        XCTAssertEqual(ledger.recordCount, 1, line: line)
+        XCTAssertEqual(ledger.record(for: pageIdentity())?.rawPageHash, PendantPageLedger.sha256Hex(Self.whole), line: line)
+        XCTAssertEqual(try Data(contentsOf: ledger.rawPageURL(for: pageIdentity())), Self.whole, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledger.conflictingPagesFolder.path), line: line)
+        guard case .duplicate = try ledger.ingest(Self.whole, for: pageIdentity()) else { return XCTFail("not a duplicate", line: line) }
+    }
+
+    func testACutOffPageIsCompletedAndItsOldStateIsGone() throws {
+        for length in [0, 3] {
+            let (root, _) = try vaultWithACutOffPage(length)
+            let ledger = try PendantPageLedger(rootURL: root) // gives the short file a record
+            var short = try XCTUnwrap(ledger.record(for: pageIdentity()))
+            XCTAssertEqual(short.rawPageHash, PendantPageLedger.sha256Hex(Self.whole.prefix(length)))
+            try ledger.markVerified(pageIdentity(), rawPageHash: short.rawPageHash, audioHash: "audio")
+            short = try XCTUnwrap(ledger.record(for: pageIdentity()))
+            XCTAssertTrue(short.permitsDeviceCleanup)
+            let changes = ledger.changeCount
+
+            guard case .stored(let record) = try ledger.ingest(Self.whole, for: pageIdentity()) else { return XCTFail("the import must look again") }
+            XCTAssertEqual(record.rawPageHash, PendantPageLedger.sha256Hex(Self.whole))
+            XCTAssertEqual(record.state, .received)
+            XCTAssertEqual(record.verification, .pending)
+            XCTAssertFalse(ledger.permitsDeviceCleanup(for: pageIdentity()))
+            XCTAssertFalse(ledger.stillStored([short]))
+            XCTAssertGreaterThan(ledger.changeCount, changes)
+            try expectWhole(root)
+        }
+    }
+
+    func testACutOffPageWithoutARecordIsCompleted() throws {
+        for length in [0, 3] {
+            let (root, page) = try vaultWithACutOffPage(length)
+            try FileManager.default.removeItem(at: page)
+            let ledger = try PendantPageLedger(rootURL: root)
+            try Self.whole.prefix(length).write(to: page) // after the ledger opened, so it has no record
+            guard case .stored = try ledger.ingest(Self.whole, for: pageIdentity()) else { return XCTFail("Expected storage") }
+            try expectWhole(root)
+        }
+    }
+
+    /// The file was replaced, and the app stopped before the record was written.
+    func testACrashBetweenTheWholeFileAndItsRecordIsRepaired() throws {
+        let (root, page) = try vaultWithACutOffPage(3)
+        _ = try PendantPageLedger(rootURL: root)
+        try Self.whole.write(to: page)
+        let ledger = try PendantPageLedger(rootURL: root)
+        XCTAssertEqual(ledger.record(for: pageIdentity())?.rawPageHash, PendantPageLedger.sha256Hex(Self.whole.prefix(3)))
+        guard case .stored = try ledger.ingest(Self.whole, for: pageIdentity()) else { return XCTFail("Expected storage") }
+        try expectWhole(root)
+    }
+
+    /// The record must not say "whole" before the drive has the whole file, and a failure must be tried again.
+    func testTheWholeFileIsOnTheDriveBeforeItsRecord() throws {
+        final class Drive: @unchecked Sendable { var fails = true; var files: [String] = [] }
+        let drive = Drive(), (root, page) = try vaultWithACutOffPage(3)
+        let disk = DiskFlush(handOver: { drive.files.append($0.lastPathComponent); if drive.fails { throw POSIXError(.EIO) } }, writeOut: { _ in })
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 5_000, disk: disk)
+        let short = try XCTUnwrap(ledger.record(for: pageIdentity()))
+        XCTAssertThrowsError(try ledger.ingest(Self.whole, for: pageIdentity()))
+        XCTAssertEqual(drive.files, [page.lastPathComponent])
+        XCTAssertEqual(ledger.record(for: pageIdentity()), short)
+
+        drive.fails = false
+        guard case .stored = try ledger.ingest(Self.whole, for: pageIdentity()) else { return XCTFail("Expected storage") }
+        drive.files = []
+        try ledger.flush()
+        XCTAssertTrue(drive.files.contains(page.lastPathComponent), "also part of the flush before freeing")
+        try expectWhole(root)
+    }
+
+    /// The second record of a page must survive a line that was cut off before it, and the snapshot must not win.
+    func testTheRecordOfACompletedPageIsReadAfterACutOffLineAndASnapshot() throws {
+        let (root, _) = try vaultWithACutOffPage(3)
+        let journal = root.appendingPathComponent("pendant-page-ledger.journal")
+        _ = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 1) // the short record is in the snapshot
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+        try Data(#"{"identity":{"deviceID":"dev"#.utf8).write(to: journal)
+        _ = try PendantPageLedger(rootURL: root).ingest(Self.whole, for: pageIdentity())
+        try expectWhole(root)
+    }
+
+    /// The stored bytes are not what the record says, so nobody knows whose beginning they are.
+    func testAShortFileThatDoesNotMatchItsRecordStaysAClash() throws {
+        let (root, page) = try vaultWithACutOffPage(3)
+        let ledger = try PendantPageLedger(rootURL: root)
+        try Self.whole.prefix(5).write(to: page)
+        XCTAssertThrowsError(try ledger.ingest(Self.whole, for: pageIdentity())) {
+            guard case .payloadCollision = $0 as? PendantPageLedgerError else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: page), Self.whole.prefix(5))
+        XCTAssertTrue(try ledger.hasConflictingPages())
     }
 
     func testTheIDsOfThePagesAreCollectedOnlyAfterAChange() throws {

@@ -490,7 +490,9 @@ public final class PendantClient: NSObject, ObservableObject {
             unreadable: unreadPagesInSync
         ))
         lastOutcome = outcome
-        if outcome.succeeded { pageVaultError = nil }
+        // The folder is read here, one time for each sync. If it cannot be read, the cleanup text says so.
+        pageVaultError = PageStoreFailure.messageAfterSync(
+            pageVaultError, succeeded: outcome.succeeded, pagesWait: (try? pageIngestor?.hasConflictingPages()) ?? false)
         return outcome
     }
 

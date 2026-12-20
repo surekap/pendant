@@ -38,9 +38,19 @@ struct PageStoreFailure {
         return Self.collisionMessage
     }
 
+    /// A good sync ends every problem but a clash whose pages still wait for a person (`pagesWait`), also from before a
+    /// restart. A problem that is not over stays in front of it.
+    static func messageAfterSync(_ current: String?, succeeded: Bool, pagesWait: Bool) -> String? {
+        let problem = succeeded ? nil : current
+        guard pagesWait else { return problem }
+        guard let problem else { return collisionMessage }
+        return problem.contains(clashProblem) ? problem : "\(problem) \(collisionMessage)"
+    }
+
     /// A page was saved, so the vault works. That says nothing about a clash: only a good sync clears it.
     static func messageAfterSavedPage(_ current: String?) -> String? {
-        current?.hasPrefix(clashProblem) == true ? current : nil
+        guard let current, current.contains(clashProblem) else { return nil }
+        return current.hasPrefix(clashProblem) ? current : collisionMessage
     }
 }
 

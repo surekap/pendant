@@ -61,6 +61,29 @@ final class PageStoreFailureTests: XCTestCase {
         XCTAssertTrue(idError.contains(PendantIDError.severalPendants(2).description))
     }
 
+    func testAWaitingClashIsVisibleAfterEverySync() {
+        let clash = PageStoreFailure.collisionMessage
+        // After a restart, or after a saved page cleared the failure that had replaced it.
+        XCTAssertEqual(PageStoreFailure.messageAfterSync(nil, succeeded: true, pagesWait: true), clash)
+        XCTAssertEqual(PageStoreFailure.messageAfterSync(nil, succeeded: false, pagesWait: true), clash)
+        XCTAssertEqual(PageStoreFailure.messageAfterSync(clash, succeeded: true, pagesWait: true), clash)
+        XCTAssertEqual(PageStoreFailure.messageAfterSync("Old.", succeeded: true, pagesWait: true), clash, "a good sync ends the old problem")
+        // A person moved the pages out.
+        XCTAssertNil(PageStoreFailure.messageAfterSync(clash, succeeded: true, pagesWait: false))
+        XCTAssertEqual(PageStoreFailure.messageAfterSync("Disk.", succeeded: false, pagesWait: false), "Disk.")
+    }
+
+    func testAWaitingClashDoesNotHideACurrentError() {
+        let disk = PageStoreFailure(CocoaError(.fileWriteOutOfSpace), index: 1).message(count: 1)
+        let id = PageStoreFailure.idMessage(PendantIDError.unreadableFile)
+        for problem in [disk, id] {
+            let both = PageStoreFailure.messageAfterSync(problem, succeeded: false, pagesWait: true)
+            XCTAssertEqual(both, problem + " " + PageStoreFailure.collisionMessage)
+            XCTAssertEqual(PageStoreFailure.messageAfterSync(both, succeeded: false, pagesWait: true), both, "said once")
+            XCTAssertEqual(PageStoreFailure.messageAfterSavedPage(both), PageStoreFailure.collisionMessage, "only the error is over")
+        }
+    }
+
     /// The next page is stored at once. The collision stays in view until a sync succeeds.
     func testASavedPageClearsEveryMessageButACollision() {
         XCTAssertNil(PageStoreFailure.messageAfterSavedPage("Could not store 1 page"))

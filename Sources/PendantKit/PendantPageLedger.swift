@@ -101,6 +101,8 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// How often `deviceIDs` went through all records. For the tests.
     private(set) var deviceIDScans = 0
     private var journalLines = 0
+    /// The journal ends in a line that a crash or a full disk cut off. The next line must not be joined to it.
+    private var journalEndsInsideALine = false
     private var changes = 0
 
     public convenience init(rootURL: URL) throws {
@@ -138,6 +140,7 @@ public final class PendantPageLedger: @unchecked Sendable {
         // removed after the journal was written), is skipped.
         var lines = 0
         if let journal = try? Data(contentsOf: journalURL) {
+            journalEndsInsideALine = journal.last.map { $0 != UInt8(ascii: "\n") } ?? false
             for line in journal.split(separator: UInt8(ascii: "\n")) {
                 guard let record = try? decoder.decode(PendantPageRecord.self, from: Data(line)), (try? Self.validate(record.identity)) != nil,
                       FileManager.default.fileExists(atPath: Self.rawURL(for: record.identity, in: rawPagesURL).path) else { continue }
@@ -277,6 +280,7 @@ public final class PendantPageLedger: @unchecked Sendable {
 
         if let existing = recordsByIdentity[identity] {
             guard existing.rawPageHash == hash else {
+                if let completed = try completeCutOffPage(existing, with: payload, hash: hash, receivedAt: receivedAt) { return .stored(completed) }
                 try rejectClash(payload, identity: identity, existingHash: existing.rawPageHash, hash: hash, receivedAt: receivedAt)
             }
             try ensureRawPage(payload, identity: identity, hash: hash, receivedAt: receivedAt)
@@ -359,15 +363,43 @@ public final class PendantPageLedger: @unchecked Sendable {
             let existing = try Data(contentsOf: url)
             let existingHash = Self.sha256Hex(existing)
             if existingHash == hash { return }
-            // A damaged copy of this very page: its record has the hash of the page that arrived, or it was cut short.
-            // Any other file without a record can be a different page, so both are kept.
-            guard recordsByIdentity[identity] == nil, !payload.starts(with: existing) else { throw PendantPageLedgerError.corruptRawPage(identity) }
-            try rejectClash(payload, identity: identity, existingHash: existingHash, hash: hash, receivedAt: receivedAt)
+            // A damaged copy of this very page: its record has the hash of the page that arrived.
+            guard recordsByIdentity[identity] == nil else { throw PendantPageLedgerError.corruptRawPage(identity) }
+            // Without a record: the beginning of this page is replaced below. Any other file can be a different page.
+            if !Self.isCutOff(existing, from: payload) {
+                try rejectClash(payload, identity: identity, existingHash: existingHash, hash: hash, receivedAt: receivedAt)
+            }
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try payload.write(to: url, options: .atomic)
         flushed.remove(identity)
     }
+
+    /// After a power loss a file can hold only the beginning of its page, or nothing, and opening the ledger gives it a
+    /// record with the hash of those bytes. When the whole page arrives, it takes the place of the beginning: it holds the
+    /// same bytes, so nothing is lost. The new record starts again as received, so nothing that was found out about the old
+    /// bytes counts for the new ones. Nil when the stored bytes are not the beginning of this page, or not what the record says.
+    /// The file comes first. If the app stops before the record is written, the file is whole and the record old; the
+    /// pendant still has the page, because `ingest` did not return, and its next arrival ends here again.
+    private func completeCutOffPage(_ old: PendantPageRecord, with payload: Data, hash: String, receivedAt: Date) throws -> PendantPageRecord? {
+        let url = rawURL(for: old.identity)
+        guard let stored = try? Data(contentsOf: url) else { return nil }
+        if stored != payload {
+            guard Self.isCutOff(stored, from: payload), Self.sha256Hex(stored) == old.rawPageHash else { return nil }
+            try payload.write(to: url, options: .atomic)
+        }
+        flushed.remove(old.identity)
+        // A record that says "whole" beside a file that is still short could never be repaired, so this waits for the drive.
+        try disk.handOver(url)
+        try disk.writeOut(url.deletingLastPathComponent())
+        let record = PendantPageRecord(identity: old.identity, rawPageHash: hash, receivedAt: receivedAt, state: .received, verification: .pending)
+        try replaceAndPersist(record)
+        unflushed.insert(old.identity)
+        changes += 1
+        return record
+    }
+
+    private static func isCutOff(_ stored: Data, from page: Data) -> Bool { stored.count < page.count && page.starts(with: stored) }
 
     /// Keeps a page whose name belongs to another page beside that one, and then throws. The pendant sends the page again at
     /// every full read, so a copy that is already there and whole is left alone.
@@ -440,7 +472,10 @@ public final class PendantPageLedger: @unchecked Sendable {
         let handle = try FileHandle(forWritingTo: journalURL)
         defer { try? handle.close() }
         try handle.seekToEnd()
+        if journalEndsInsideALine { line.insert(UInt8(ascii: "\n"), at: line.startIndex) }
+        journalEndsInsideALine = true
         try handle.write(contentsOf: line)
+        journalEndsInsideALine = false
         journalLines += 1
         if journalLines >= journalCompactionThreshold { try? persist() }
     }
