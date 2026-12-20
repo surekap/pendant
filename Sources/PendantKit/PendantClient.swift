@@ -106,8 +106,11 @@ public final class PendantClient: NSObject, ObservableObject {
     private var messageIndex: UInt32 = 0
     private var pageIngestor: PendantPageIngestor? { vaultOpener.vault }
     private let vaultOpener = VaultOpener {
-        try PendantPageIngestor(rootURL: AppIdentity.libraryRoot().appendingPathComponent("RawPageVault", isDirectory: true))
+        let library = AppIdentity.libraryRoot()
+        return try PendantPageIngestor(rootURL: library.appendingPathComponent("RawPageVault", isDirectory: true),
+                                       idStore: PendantIDStore(folder: library))
     }
+    private static let pendantIDProblem = "Nothing is copied from the Pendant, because its ID is not certain."
     static let vaultOpenProblem = "The stored pages on this Mac could not be opened, so nothing is copied from the Pendant. The next sync tries again."
     private var idleDetectionTask: Task<Void, Never>?
     private static let idleThreshold: TimeInterval = 3
@@ -360,7 +363,16 @@ public final class PendantClient: NSObject, ObservableObject {
               !syncing else { return ("Pendant unavailable or already syncing.", nil) }
         syncing = true
         defer { syncing = false }
-        guard await openVault() != nil else { return (Self.vaultOpenProblem, nil) }
+        guard let ingestor = await openVault() else { return (Self.vaultOpenProblem, nil) }
+        let pendantID: String
+        do {
+            pendantID = try await ingestor.pendantID(connected: device.uuidString)
+        } catch {
+            let problem = "\(Self.pendantIDProblem) \(String(describing: error))"
+            pageVaultError = problem
+            return (problem, nil)
+        }
+        if pageVaultError?.hasPrefix(Self.pendantIDProblem) == true { pageVaultError = nil }
         guard state == .ready, dataCharacteristic === source else { return ("Sync interrupted.", nil) }
         let started = Date()
         let startTime = ProcessInfo.processInfo.systemUptime
@@ -376,8 +388,9 @@ public final class PendantClient: NSObject, ObservableObject {
         syncGate = PendantSyncGate()
         objectWillChange.send()
         defer { objectWillChange.send() }
-        var result = PendantSyncReport(device: device, started: started)
-        let live = await verifiedLivePlan(device: device, source: source, since: startTime, cleanupEnabled: freeAfterSync)
+        // The history compares the page numbers of one pendant from sync to sync, so it needs the fixed ID too.
+        var result = PendantSyncReport(device: UUID(uuidString: pendantID) ?? device, started: started)
+        let live = await verifiedLivePlan(pendantID: pendantID, source: source, since: startTime, cleanupEnabled: freeAfterSync)
         let plan = live?.plan
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
             return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: false, planTarget: nil, freeing: freeAfterSync()))
@@ -484,7 +497,7 @@ public final class PendantClient: NSObject, ObservableObject {
     /// A status from before this sync, even if its count matches, cannot establish
     /// which flash pages the pendant still holds. On any uncertainty use batch mode.
     /// The coverage holds the pages whose bytes were verified here, for the limit of the cleanup.
-    private func verifiedLivePlan(device: UUID, source: CBCharacteristic, since start: Double,
+    private func verifiedLivePlan(pendantID: String, source: CBCharacteristic, since start: Double,
                                   cleanupEnabled: @MainActor () -> Bool) async -> (plan: LivePagePlan, coverage: PageCoverage)? {
         guard !livePages.records.isEmpty, let pageIngestor else { return nil }
         checkingLivePages = true
@@ -496,14 +509,14 @@ public final class PendantClient: NSObject, ObservableObject {
             try? await Task.sleep(for: .milliseconds(25))
         }
         guard let status = deviceStatus,
-              let plan = livePages.plan(status: status, device: device.uuidString, cleanupEnabled: cleanupEnabled()) else { return nil }
+              let plan = livePages.plan(status: status, device: pendantID, cleanupEnabled: cleanupEnabled()) else { return nil }
         let generation = livePages.generation
         let records = livePages.records
         guard await pageIngestor.verifyLivePages(records),
               state == .ready, dataCharacteristic === source, !Task.isCancelled,
               livePages.generation == generation, let fresh = deviceStatus,
               fresh.totalPages == status.totalPages,
-              livePages.plan(status: fresh, device: device.uuidString, cleanupEnabled: cleanupEnabled()) == plan,
+              livePages.plan(status: fresh, device: pendantID, cleanupEnabled: cleanupEnabled()) == plan,
               pageIngestor.stillStored(records) else { return nil }
         return (plan, plan.coverage(of: records))
     }

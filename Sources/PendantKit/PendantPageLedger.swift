@@ -174,6 +174,12 @@ public final class PendantPageLedger: @unchecked Sendable {
         return recordsByIdentity.count
     }
 
+    /// The Pendant IDs in the names of the stored pages. More than one when pages were stored under another Bluetooth ID.
+    var deviceIDs: Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return Set(recordsByIdentity.keys.lazy.map(\.deviceID))
+    }
+
     /// Grows when a page is stored, or turns out to be unreadable, while this ledger is open. A removed page does not
     /// count: only pages that the import already leaves out are ever removed.
     public var changeCount: Int {
@@ -402,13 +408,15 @@ public final class PendantPageLedger: @unchecked Sendable {
             .appendingPathComponent("\(identity.sequence)-\(identity.pageIndex).raw")
     }
 
+    /// Each identifier of a page is the name of a folder.
+    static func isSafeIdentifier(_ value: String) -> Bool {
+        !value.isEmpty && value != "." && value != ".."
+            && value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.")).contains($0) }
+    }
+
     private static func validate(_ identity: PendantPageIdentity) throws {
         for value in [identity.deviceID, identity.sessionID, identity.runID] {
-            guard !value.isEmpty,
-                  value != ".", value != "..",
-                  value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.")).contains($0) }) else {
-                throw PendantPageLedgerError.unsafeIdentifier(value)
-            }
+            guard isSafeIdentifier(value) else { throw PendantPageLedgerError.unsafeIdentifier(value) }
         }
         guard identity.sequence >= 0 else { throw PendantPageLedgerError.invalidSequence }
         guard identity.pageIndex >= 0 else { throw PendantPageLedgerError.invalidPageIndex }

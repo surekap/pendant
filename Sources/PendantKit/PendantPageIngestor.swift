@@ -18,16 +18,31 @@ public actor PendantPageIngestor {
     private let ledger: PendantPageLedger
     private let parser: FlashPageParser
     private let errorLogURL: URL
+    private let idStore: PendantIDStore?
+    private var settledID: String?
 
-    public init(rootURL: URL, parser: FlashPageParser? = nil) throws {
+    /// With `idStore` nil, the ID of a page is the connected one.
+    public init(rootURL: URL, parser: FlashPageParser? = nil, idStore: PendantIDStore? = nil) throws {
+        self.idStore = idStore
         self.errorLogURL = rootURL.appendingPathComponent("device-page-errors.log")
         self.ledger = try PendantPageLedger.shared(rootURL: rootURL)
         self.parser = try parser ?? FlashPageParser()
     }
 
+    /// The ID that names the pages of the connected pendant. It is settled one time; a failure is tried again.
+    public func pendantID(connected: String) throws -> String {
+        guard let idStore else { return connected }
+        if let settledID { return settledID }
+        let id = try idStore.resolve(vaultIDs: ledger.deviceIDs, connected: connected)
+        settledID = id
+        return id
+    }
+
+    /// `deviceID` is the Bluetooth ID of the connected pendant. The page is stored under `pendantID(connected:)`, and not
+    /// at all when that ID cannot be settled.
     public func ingest(_ pendantAllMessage: Data, deviceID: String, receivedAt: Date = Date()) throws -> PendantPageIngestion? {
         guard let buffer = try PendantStorageBufferParser.decode(from: pendantAllMessage) else { return nil }
-        let identity = try makeIdentity(buffer, deviceID: deviceID)
+        let identity = try makeIdentity(buffer, deviceID: pendantID(connected: deviceID))
         guard let flashPage = buffer.flashPage else {
             logDeviceError(identity, code: buffer.pageError ?? 0, at: receivedAt)
             throw PendantPageIngestorError.deviceReportedPageError(buffer.pageError ?? 0)

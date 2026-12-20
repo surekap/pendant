@@ -4,7 +4,7 @@ import XCTest
 
 final class PendantStorageBufferTests: XCTestCase {
     func testDecodesStorageBufferAndIgnoresOtherResponseTypes() throws {
-        let message = makePendantAllMessage()
+        let message = Self.makePendantAllMessage()
         let buffer = try XCTUnwrap(PendantStorageBufferParser.decode(from: message))
         XCTAssertEqual(buffer.ingestType, 1)
         XCTAssertEqual(buffer.session, 2)
@@ -15,7 +15,7 @@ final class PendantStorageBufferTests: XCTestCase {
         XCTAssertEqual(buffer.pageError, 0)
 
         var statusOnly = Data()
-        bytesField(5, Data(), into: &statusOnly)
+        Self.bytesField(5, Data(), into: &statusOnly)
         XCTAssertNil(try PendantStorageBufferParser.decode(from: statusOnly))
     }
 
@@ -24,7 +24,7 @@ final class PendantStorageBufferTests: XCTestCase {
             .appendingPathComponent("PendantPageIngestorTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let ingestor = try PendantPageIngestor(rootURL: root)
-        let message = makePendantAllMessage()
+        let message = Self.makePendantAllMessage()
 
         let firstOptional = try await ingestor.ingest(message, deviceID: "device-01")
         let first = try XCTUnwrap(firstOptional)
@@ -49,12 +49,12 @@ final class PendantStorageBufferTests: XCTestCase {
         let ingestor = try PendantPageIngestor(rootURL: root)
 
         var storage = Data()
-        varintField(2, 2, into: &storage)   // session
-        varintField(3, 3, into: &storage)   // run
+        Self.varintField(2, 2, into: &storage)   // session
+        Self.varintField(3, 3, into: &storage)   // run
         // sequence (4) and page index (5) are 0, so they are not on the wire
-        bytesField(6, Data([0x08, 0x64]), into: &storage)
+        Self.bytesField(6, Data([0x08, 0x64]), into: &storage)
         var message = Data()
-        bytesField(2, storage, into: &message)
+        Self.bytesField(2, storage, into: &message)
 
         let ingestionOptional = try await ingestor.ingest(message, deviceID: "device-01")
         let ingestion = try XCTUnwrap(ingestionOptional)
@@ -70,10 +70,10 @@ final class PendantStorageBufferTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let ingestor = try PendantPageIngestor(rootURL: root)
         var storage = Data()
-        varintField(2, 2, into: &storage)
-        varintField(7, 3, into: &storage)   // the pendant reported a page error and sent no page
+        Self.varintField(2, 2, into: &storage)
+        Self.varintField(7, 3, into: &storage)   // the pendant reported a page error and sent no page
         var message = Data()
-        bytesField(2, storage, into: &message)
+        Self.bytesField(2, storage, into: &message)
 
         do {
             _ = try await ingestor.ingest(message, deviceID: "device-01")
@@ -83,13 +83,14 @@ final class PendantStorageBufferTests: XCTestCase {
         }
     }
 
-    private func makePendantAllMessage() -> Data {
+    /// One storage page as the pendant sends it. Also used by `PendantIDStoreTests` and `LivePageWindowTests`.
+    static func makePendantAllMessage(sequence: UInt64 = 4, pageIndex: UInt64 = 5) -> Data {
         var storage = Data()
         varintField(1, 1, into: &storage)
         varintField(2, 2, into: &storage)
         varintField(3, 3, into: &storage)
-        varintField(4, 4, into: &storage)
-        varintField(5, 5, into: &storage)
+        varintField(4, sequence, into: &storage)
+        varintField(5, pageIndex, into: &storage)
         bytesField(6, Data([0x08, 0x64]), into: &storage)
         varintField(7, 0, into: &storage)
         var message = Data()
@@ -97,18 +98,18 @@ final class PendantStorageBufferTests: XCTestCase {
         return message
     }
 
-    private func varintField(_ field: UInt64, _ value: UInt64, into data: inout Data) {
+    private static func varintField(_ field: UInt64, _ value: UInt64, into data: inout Data) {
         appendVarint(field << 3, into: &data)
         appendVarint(value, into: &data)
     }
 
-    private func bytesField(_ field: UInt64, _ value: Data, into data: inout Data) {
+    private static func bytesField(_ field: UInt64, _ value: Data, into data: inout Data) {
         appendVarint((field << 3) | 2, into: &data)
         appendVarint(UInt64(value.count), into: &data)
         data.append(value)
     }
 
-    private func appendVarint(_ value: UInt64, into data: inout Data) {
+    private static func appendVarint(_ value: UInt64, into data: inout Data) {
         var remaining = value
         while remaining >= 0x80 {
             data.append(UInt8(remaining & 0x7f) | 0x80)

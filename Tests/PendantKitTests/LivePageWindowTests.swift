@@ -55,6 +55,27 @@ final class LivePageWindowTests: XCTestCase {
         XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: [])), .skip(reason: "the oldest page did not arrive", firstMissing: 10))
     }
 
+    /// After a new pairing the pages carry the fixed ID, so a plan asked for with the Bluetooth ID would never match.
+    func testPagesOfAnIngestorMatchThePlanOfTheFixedID() async throws {
+        let folder = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = PendantIDStore(folder: folder)
+        _ = try store.resolve(vaultIDs: [], connected: "A")
+        let ingestor = try PendantPageIngestor(rootURL: folder.appendingPathComponent("vault"), idStore: store)
+        var window = LivePageWindow()
+        for index in UInt64(10)...12 {
+            let message = PendantStorageBufferTests.makePendantAllMessage(sequence: index, pageIndex: index)
+            let ingestion = try await ingestor.ingest(message, deviceID: "B")
+            guard case .stored(let record)? = ingestion?.result else { return XCTFail("Expected storage") }
+            window.append(record)
+        }
+        let status = PendantDeviceStatus(totalPages: 100, freePages: 97, oldestFlashPage: 10, newestFlashPage: 12)
+        let resolved = try await ingestor.pendantID(connected: "B")
+        XCTAssertEqual(resolved, "A")
+        XCTAssertEqual(window.plan(status: status, device: resolved, cleanupEnabled: true)?.verified, 10...12)
+        XCTAssertNil(window.plan(status: status, device: "B", cleanupEnabled: true))
+    }
+
     func testPartialPlanRejectsGapsAndOtherCountDiscrepancies() {
         var window = LivePageWindow()
         for i in 10...12 { window.append(record(i)) }
