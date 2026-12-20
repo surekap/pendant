@@ -111,14 +111,11 @@ extension Array where Element == TranscriptSegment {
         for segment in self { counts[key(segment.text), default: 0] += 1 }
         return filter { segment in
             let text = segment.text
-            let credit = text.range(of: Self.stockPhrases, options: [.regularExpression, .caseInsensitive]) != nil
+            let credit = segment.isStockPhrase
             let words = key(text).split(separator: " ").count
             return !credit && !(words >= 4 && counts[key(text), default: 0] >= 3)
         }
     }
-
-    private static let stockPhrases =
-        #"www\.|^\W*(textning|undertext|översättning|tack till elever|tack för att ni (har )?tittade|thanks for watching|subtitles by|subtitled by)"#
 
     /// The multilingual whisper model occasionally hallucinates confident text in
     /// the wrong script entirely (Sinhala, CJK, Georgian, ...) on noise/silence,
@@ -158,7 +155,7 @@ extension Array where Element == TranscriptSegment {
         let maximal = Locale.Language(identifier: language).maximalIdentifier
         switch Locale.Language(identifier: maximal).script?.identifier {
         case "Latn": return latin
-        case "Cyrl": return [0x0400...0x052F]
+        case "Cyrl": return [0x0400...0x052F] + (language == "sr" ? latin : []) // Serbian is written in both
         case "Grek": return [0x0370...0x03FF, 0x1F00...0x1FFF]
         case "Arab": return [0x0600...0x06FF, 0x0750...0x077F]
         case "Hebr": return [0x0590...0x05FF]
@@ -179,9 +176,35 @@ extension Array where Element == TranscriptSegment {
     }
 }
 
+extension TranscriptSegment {
+    /// Text whisper learned from subtitle files and writes when it hears noise or music, in the languages the app offers.
+    /// A phrase that people also say counts only in the form of a credit or a farewell to viewers.
+    public var isStockPhrase: Bool { text.range(of: Self.stockPhrases, options: [.regularExpression, .caseInsensitive]) != nil }
+
+    private static let stockPhrases = #"www\.|amara\.org|dimatorzok|authorwave|^\W*("# + [
+        "textning|undertext|översättning|tack till elever|tack för att ni (har )?tittade",
+        "(thanks|thank you) (so much )?for watching( (this|the|my|our) video)?\\W*$|subtitles by|subtitled by|captions by",
+        "sous-titrage (st|soci[ée]t[ée]|mfp|fr)|sous-titr(age|es|é) (réalisés? )?par|merci d.avoir regardé( (cette|la|ma|notre) vidéo)?\\W*$",
+        "untertitel(ung)?( im auftrag)? (des|der|von|vom) (zdf|wdr|ndr|ard|swr|br|funk)|.*im auftrag des (zdf|wdr|ndr|ard|swr)|vielen dank fürs? (das )?zuschauen",
+        "subtítulos (realizados |creados |hechos )?por|gracias por ver (el|este|mi) v[ií]deo",
+        "sottotitoli (creati|a cura|e revisione)|grazie per aver guardato( il (mio )?video)?\\W*$",
+        "legendas (pela|por)|obrigad[oa] por assistir",
+        "ondertitel(d|ing|s) (door|:)|bedankt voor het kijken",
+        "undertekster (af|av)|tekste[dt] av|teksting av|(tak|takk) for at (du|i|dere) (så|kiggede)( med)?\\W*$",
+        "tekstitys:|kiitos katsomisesta|napisy (stworzone|wykonane) przez|dziękuj[ęe]( wam)? za (oglądanie|obejrzenie)",
+        "titulky (vytvořil|:)|děkuj(i|eme) za (sledování|zhlédnutí)|ďakujem(e)? za (sledovanie|pozretie)",
+        "köszönöm,? hogy megnézt|vă mulțumi(m|esc) pentru vizionare|hvala (vam )?(što pratite|na gledanju)",
+        "субтитры (сделал|создавал|подогнал|делал)|спасибо за просмотр|субтитри (зробив|створив)|дякую за перегляд|благодаря за гледането",
+        "υπότιτλοι|altyazı( m\\.? ?k|:)|[iİ]zlediğiniz için teşekkür",
+        "देखने के लिए (आपका )?धन्यवाद|பார்த்ததற்கு நன்றி|చూసినందుకు ధన్యవాద"
+    ].joined(separator: "|") + ")"
+}
+
 private extension TranscriptSegment {
+    /// A line with only numbers ("2026") belongs to every script.
     func isWritten(in ranges: [ClosedRange<UInt32>]) -> Bool {
         text.unicodeScalars.contains { scalar in ranges.contains { $0.contains(scalar.value) } }
+            || (text.contains(where: \.isNumber) && !text.contains(where: \.isLetter))
     }
 }
 

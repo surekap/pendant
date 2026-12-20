@@ -117,4 +117,28 @@ final class SpokenLanguagesTests: XCTestCase {
         XCTAssertEqual(lines.labelled(heard: "mr", spoken: spoken).map(\.language), ["en", "mr", "ta", nil])
         XCTAssertEqual(lines.droppingWrongScriptGibberish(languages: []), lines)
     }
+
+    func testNumbersAndBothSerbianScriptsAreKept() {
+        func kept(_ text: String, _ language: String) -> Bool { ![line(0, 1, nil, text)].droppingWrongScriptGibberish(language: language).isEmpty }
+        XCTAssertTrue(kept("2026.", "hi"))
+        XCTAssertTrue(kept("10:30", "ru"))
+        XCTAssertTrue(kept("Dobar dan", "sr"))
+        XCTAssertTrue(kept("Добар дан", "sr"))
+        XCTAssertFalse(kept("नमस्ते 10", "sr"))
+        XCTAssertEqual([line(0, 1, nil, "42")].labelled(heard: "hi", spoken: ["en"]).map(\.language), ["hi"])
+    }
+
+    func testStockTextOfSubtitleFilesIsDroppedInEveryOfferedLanguage() {
+        let invented = ["Sous-titrage ST' 501", "Sous-titres réalisés par la communauté d'Amara.org", "Merci d'avoir regardé cette vidéo !",
+                        "Untertitelung des ZDF, 2020", "Untertitel im Auftrag des ZDF", "WDR mediagroup GmbH im Auftrag des WDR", "Vielen Dank fürs Zuschauen.",
+                        "Subtítulos realizados por la comunidad de Amara.org", "¡Gracias por ver el video!", "Sottotitoli creati dalla comunità Amara.org",
+                        "Legendas pela comunidade Amara.org", "Obrigado por assistir!", "Ondertiteld door de Amara.org gemeenschap", "Bedankt voor het kijken!",
+                        "Undertekster af Nicolai Winther", "Teksting av Nicolai Winther", "Napisy stworzone przez społeczność Amara.org", "Titulky vytvořil JohnyX",
+                        "Субтитры сделал DimaTorzok", "Спасибо за просмотр!", "Дякую за перегляд!", "Altyazı M.K.", "İzlediğiniz için teşekkür ederim.",
+                        "Υπότιτλοι AUTHORWAVE", "Thank you for watching!", "Thanks for watching.", "देखने के लिए धन्यवाद", "பார்த்ததற்கு நன்றி"]
+        for text in invented { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations(), [], text) }
+        let said = ["Les sous-titres sont trop petits.", "Die Untertitel fehlen noch.", "Untertitel brauchen wir auch.", "Merci d'avoir regardé le contrat.", "Merci.", "Vielen Dank.",
+                    "Gracias por ver a mi madre.", "Thank you for watching the kids.", "धन्यवाद", "Dziękuję za uwagę.", "Subtitles would help here."]
+        for text in said { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations().count, 1, text) }
+    }
 }
