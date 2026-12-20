@@ -178,26 +178,36 @@ extension Array where Element == TranscriptSegment {
 
 extension TranscriptSegment {
     /// Text whisper learned from subtitle files and writes when it hears noise or music, in the languages the app offers.
-    /// A phrase that people also say counts only in the form of a credit or a farewell to viewers.
+    /// The phrase is the whole line: real sentences start with the same words, and an invented line is better than lost
+    /// speech. Only a web address or a credit that ends in a name can vary.
     public var isStockPhrase: Bool { text.range(of: Self.stockPhrases, options: [.regularExpression, .caseInsensitive]) != nil }
 
-    private static let stockPhrases = #"www\.|amara\.org|dimatorzok|authorwave|^\W*("# + [
-        "textning|undertext|översättning|tack till elever|tack för att ni (har )?tittade",
-        "(thanks|thank you) (so much )?for watching( (this|the|my|our) video)?\\W*$|subtitles by|subtitled by|captions by",
-        "sous-titrage (st|soci[ée]t[ée]|mfp|fr)|sous-titr(age|es|é) (réalisés? )?par|merci d.avoir regardé( (cette|la|ma|notre) vidéo)?\\W*$",
-        "untertitel(ung)?( im auftrag)? (des|der|von|vom) (zdf|wdr|ndr|ard|swr|br|funk)|.*im auftrag des (zdf|wdr|ndr|ard|swr)|vielen dank fürs? (das )?zuschauen",
-        "subtítulos (realizados |creados |hechos )?por|gracias por ver (el|este|mi) v[ií]deo",
-        "sottotitoli (creati|a cura|e revisione)|grazie per aver guardato( il (mio )?video)?\\W*$",
-        "legendas (pela|por)|obrigad[oa] por assistir",
-        "ondertitel(d|ing|s) (door|:)|bedankt voor het kijken",
-        "undertekster (af|av)|tekste[dt] av|teksting av|(tak|takk) for at (du|i|dere) (så|kiggede)( med)?\\W*$",
-        "tekstitys:|kiitos katsomisesta|napisy (stworzone|wykonane) przez|dziękuj[ęe]( wam)? za (oglądanie|obejrzenie)",
-        "titulky (vytvořil|:)|děkuj(i|eme) za (sledování|zhlédnutí)|ďakujem(e)? za (sledovanie|pozretie)",
-        "köszönöm,? hogy megnézt|vă mulțumi(m|esc) pentru vizionare|hvala (vam )?(što pratite|na gledanju)",
-        "субтитры (сделал|создавал|подогнал|делал)|спасибо за просмотр|субтитри (зробив|створив)|дякую за перегляд|благодаря за гледането",
-        "υπότιτλοι|altyazı( m\\.? ?k|:)|[iİ]zlediğiniz için teşekkür",
-        "देखने के लिए (आपका )?धन्यवाद|பார்த்ததற்கு நன்றி|చూసినందుకు ధన్యవాద"
-    ].joined(separator: "|") + ")"
+    private static let stockPhrases: String = {
+        let site = #"(https?://)?www\.[\w.-]+(/\S*)?"#
+        // Two to four words with a capital letter. One is not enough: "Captions by Friday."
+        let name = #"(?-i:\p{Lu}[\p{L}'’.-]+(\s\p{Lu}[\p{L}'’.-]+){1,3})"#
+        let amara = #"amara\.org([ -](community|gemeenschap|gemenskapen))?"#
+        let phrases = [
+            site, "dimatorzok|authorwave",
+            "(textning|undertext(er|ning)?|översättning)( (av|från))?:? (\(name)|\(amara))( \(site))?|tack till elever och personal( (vid|på) (?-i:\\p{Lu})\\w+)?|tack för att ni (har )?tittade",
+            "(thanks|thank you) (so much |very much )?for watching( (this|the|my|our) video)?|(subtitles|subtitled|captions) by (\(name)|(the )?\(amara))",
+            "sous-titrage (st'? ?\\d+|mfp|fr|soci[ée]t[ée] radio-canada)|sous-titr(age|es|é) (réalisés? )?par (la communauté d['’])?(\(name)|\(amara))|merci d['’]avoir regardé( (cette|la|ma|notre) vidéo)?",
+            "untertitel(ung)?( im auftrag)? (des|der|von|vom) (zdf|wdr|ndr|ard|swr|br|funk)( für funk)?(,? \\d{4})?|untertitel(ung)? (der|von|aufgrund der) \(amara)|wdr mediagroup( gmbh)? im auftrag des wdr(,? \\d{4})?|vielen dank fürs? (das )?zuschauen",
+            "subtítulos (realizados |creados |hechos )?por (la comunidad de )?(\(name)|\(amara))|gracias por ver (el|este|mi) v[ií]deo",
+            "sottotitoli (creati (dalla comunità|da) (\(name)|\(amara))|(e revisione )?a cura di (qtss|\(name)))|grazie per aver guardato( il (mio )?video)?",
+            "legendas (pela comunidade( d[aeo])? \(amara)|por \(name))|obrigad[oa] por assistir( (ao|o) v[ií]deo)?",
+            "ondertitel(d|ing|s)( door( de)?|:) (\(name)|\(amara))|bedankt voor het kijken",
+            "(undertekster|tekste[dt]|teksting) (af|av) (\(name)|\(amara))|(tak|takk) for at (du|i|dere) (så|kiggede)( med)?",
+            "tekstitys: \(name)|kiitos katsomisesta|napisy (stworzone|wykonane) przez (społeczność )?(\(name)|\(amara))|dziękuj[ęe]( wam)? za (oglądanie|obejrzenie)( filmu)?",
+            "titulky(:| vytvořil) (johnyx|\(name))|děkuj(i|eme) za (sledování|zhlédnutí)( videa)?|ďakujem(e)? za (sledovanie|pozretie)( videa)?",
+            "köszönöm,? hogy megnézt(ed|ék|étek)( a videót)?|vă mulțumi(m|esc) pentru vizionare|hvala (vam )?(što pratite( kanal)?|na gledanju)",
+            "субтитры (сделал|создавал|подогнал|делал)а? (dimatorzok|\(name))|спасибо за просмотр( видео)?|субтитри (зробив|створив)(ла)? \(name)|дякую за перегляд( відео)?|благодаря за гледането",
+            "υπότιτλοι (authorwave|\(name))|altyazı:? m\\.? ?k|altyazı: \(name)|izlediğiniz için teşekkür(ler| ederi[mz])?",
+            "देखने के लिए (आपका )?धन्यवाद|பார்த்ததற்கு நன்றி|చూసినందుకు ధన్యవాద(ాలు|ములు)?"
+        ]
+        // Case folding does not know the Turkish capital letter.
+        return #"^\W*("# + phrases.joined(separator: "|").replacingOccurrences(of: "izlediğiniz", with: "[iİ]zlediğiniz") + #")\W*$"#
+    }()
 }
 
 private extension TranscriptSegment {

@@ -141,4 +141,23 @@ final class SpokenLanguagesTests: XCTestCase {
                     "Gracias por ver a mi madre.", "Thank you for watching the kids.", "धन्यवाद", "Dziękuję za uwagę.", "Subtitles would help here."]
         for text in said { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations().count, 1, text) }
     }
+
+    /// A stock phrase is the whole line. Real sentences start with the same words, and lost speech is worse than an invented line.
+    func testSentencesThatStartLikeAStockPhraseStay() {
+        let said = ["Wir haben im Auftrag des ZDF eine Studie gemacht und morgen kommt das Ergebnis.", "Untertitel der Broschüre ist zu lang.",
+                    "Untertitel der Funktion fehlt noch.", "Vielen Dank fürs Zuschauen heute, und jetzt reden wir über das Budget.",
+                    "Sous-titrage français, il faut l'activer.", "Sous-titrage standard ou non ?", "देखने के लिए धन्यवाद, अब बजट की बात करते हैं।",
+                    "பார்த்ததற்கு நன்றி, நாளை பேசலாம்.", "Captions by Friday, please.", "Captions by Friday.", "Subtitles by next week would be fine.",
+                    "Textning behövs på filmen.", "Undertexterna är fel.", "Undertext saknas i filmen.", "Översättning tar för lång tid.", "Tack till elever och personal för en bra dag, nu tar vi budgeten.",
+                    "Tack för att ni tittade på förslaget.", "Thanks for watching the dog.", "Thank you for watching, now let us talk about the budget.",
+                    "Open www.example.com and log in.", "We can use amara.org for the captions.", "Subtítulos por favor.", "Gracias por ver el video, ahora hablemos del presupuesto.",
+                    "Sottotitoli a cura di chi?", "Legendas por favor.", "Obrigado por assistir à reunião.", "Bedankt voor het kijken naar het voorstel.",
+                    "Undertekster av god kvalitet er viktig.", "Tak for at du så på det.", "Dziękuję za oglądanie mieszkania.", "Děkuji za sledování projektu.",
+                    "Köszönöm, hogy megnézte a szerződést.", "Субтитры сделал мой брат.", "Спасибо за просмотр договора.", "Υπότιτλοι χρειάζονται.", "Altyazı lazım.",
+                    "İzlediğiniz için teşekkür ederim, şimdi bütçeye geçelim.", "చూసినందుకు ధన్యవాదాలు, రేపు మాట్లాడుదాం.", "Merci d'avoir regardé, on passe au budget.", "Sous-titres par défaut."]
+        for text in said { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations().count, 1, text) }
+        let invented = ["www.btistudios.com", "Subtitles by the Amara.org community", "Sous-titrage Société Radio-Canada", "Sous-titrage MFP.", "Untertitelung des ZDF für funk, 2017",
+                        "Untertitel der Amara.org-Community", "Sottotitoli e revisione a cura di QTSS", "Tack för att ni tittade!", "Undertexter från Amara.org-gemenskapen"]
+        for text in invented { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations(), [], text) }
+    }
 }
