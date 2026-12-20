@@ -37,29 +37,48 @@ def entries(path: str):
         return [(e.name, e.stat(follow_symlinks=False).st_mode) for e in it]
 
 
-def collect(base: str) -> dict:
-    """Maps 'session/run/sequence-page.raw' to the path of each regular page file below base."""
+def ignorable(name: str) -> bool:
+    return name == ".DS_Store" or name.startswith(".tmp-")
+
+
+def collect(base: str, side: str) -> dict:
+    """Maps 'session/run/sequence-page.raw' to the path of each regular page file below base.
+    An entry with an unexpected name or type is an error (the receiver and the Mac app make no others)."""
     found = {}
+
+    def unexpected():
+        return CompareError(f"an unexpected entry in the {side} folder (name or type)")
+
     for session, mode in entries(base):
-        if not (stat.S_ISDIR(mode) and NUMBER.fullmatch(session)):
+        if ignorable(session):
             continue
+        if not (stat.S_ISDIR(mode) and NUMBER.fullmatch(session)):
+            raise unexpected()
         for run, mode in entries(os.path.join(base, session)):
-            if not (stat.S_ISDIR(mode) and NUMBER.fullmatch(run)):
+            if ignorable(run):
                 continue
+            if not (stat.S_ISDIR(mode) and NUMBER.fullmatch(run)):
+                raise unexpected()
             folder = os.path.join(base, session, run)
             for name, mode in entries(folder):
-                if stat.S_ISREG(mode) and PAGE_NAME.fullmatch(name):
-                    found[f"{session}/{run}/{name}"] = os.path.join(folder, name)
+                if ignorable(name):
+                    continue
+                if not (stat.S_ISREG(mode) and PAGE_NAME.fullmatch(name)):
+                    raise unexpected()
+                found[f"{session}/{run}/{name}"] = os.path.join(folder, name)
     return found
 
 
-def sha256_of(path: str) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    digest = hashlib.sha256()
-    with os.fdopen(fd, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def sha256_of(path: str, side: str) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        raise CompareError(f"a file in the {side} folder could not be read") from None
 
 
 def compare(received: str, vault: str):
@@ -69,15 +88,21 @@ def compare(received: str, vault: str):
     real_folder(pages, "received pages")
     raw_pages = os.path.join(vault, "raw-pages")
     real_folder(raw_pages, "vault raw-pages")
-    ids = [name for name, mode in entries(raw_pages) if stat.S_ISDIR(mode)]
+    ids = []
+    for name, mode in entries(raw_pages):
+        if ignorable(name):
+            continue
+        if not stat.S_ISDIR(mode):
+            raise CompareError("an unexpected entry in the vault raw-pages folder (type)")
+        ids.append(name)
     if len(ids) != 1:
         raise CompareError(f"raw-pages must hold exactly one pendant ID folder, but holds {len(ids)}")
-    phone = collect(pages)
-    mac = collect(os.path.join(raw_pages, ids[0]))
+    phone = collect(pages, "received")
+    mac = collect(os.path.join(raw_pages, ids[0]), "vault")
     same = different = 0
     for key, path in phone.items():
         if key in mac:
-            if sha256_of(path) == sha256_of(mac[key]):
+            if sha256_of(path, "received") == sha256_of(mac[key], "vault"):
                 same += 1
             else:
                 different += 1
@@ -94,12 +119,15 @@ def main(argv=None) -> int:
     try:
         same, different, only_phone, only_mac = compare(args.received, args.vault)
     except (CompareError, OSError) as error:
-        print(f"error: {error.__class__.__name__ if isinstance(error, OSError) else error}", file=sys.stderr)
+        print(f"error: {error.__class__.__name__ if isinstance(error, OSError) else error}", file=sys.stderr)  # no file names
         return 1
     print(f"same: {same}")
     print(f"different: {different}")
     print(f"only on phone: {only_phone}")
     print(f"only on Mac: {only_mac}")
+    if same == 0:
+        print("warning: no page is the same on both sides", file=sys.stderr)
+        return 3
     return 0
 
 

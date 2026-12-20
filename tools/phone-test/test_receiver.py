@@ -611,9 +611,11 @@ class Compare(CompareCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(r.stdout, "")
 
-    def test_all_empty(self):
+    def test_all_empty_gives_counts_but_a_warning_and_non_zero_code(self):
         r = self.run_compare()
         self.assertEqual(r.stdout.splitlines(), ["same: 0", "different: 0", "only on phone: 0", "only on Mac: 0"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("same", r.stderr)
 
     def test_it_writes_nothing(self):
         self.vault_page("1/2/3-0.raw", b"a")
@@ -634,14 +636,18 @@ class Compare(CompareCase):
         os.symlink(os.path.join(outside, "2", "3-0.raw"), os.path.join(self.vault, "raw-pages", "some-id", "5", "6", "7-1.raw"))
         os.symlink(outside, os.path.join(self.vault, "raw-pages", "some-id", "8"))
         r = self.run_compare()
-        self.assertEqual(r.stdout.splitlines(), ["same: 0", "different: 0", "only on phone: 0", "only on Mac: 1"])
+        # A link is an entry of an unexpected type: an error, and it is not followed.
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertNotIn("secret", r.stdout + r.stderr)
 
     def test_a_symlinked_id_folder_is_not_an_id_folder(self):
         outside = os.path.join(self.tmp, "outside-id")
         os.makedirs(outside)
         os.symlink(outside, os.path.join(self.vault, "raw-pages", "linked-id"))
-        r = self.run_compare()  # still exactly one real ID folder
-        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_compare()  # an entry of an unexpected type: error, never followed
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
 
     def test_missing_folders_give_error(self):
         for kw in [{"received": os.path.join(self.tmp, "nope")}, {"vault": os.path.join(self.tmp, "nope")}]:
@@ -673,20 +679,50 @@ class Compare(CompareCase):
         self.assertEqual(r.stdout, "")
         self.assertNotIn("id-one", r.stderr)
 
-    def test_other_files_are_ignored(self):
+    def test_unexpected_entries_are_an_error_but_ds_store_and_tmp_are_not(self):
         self.vault_page("1/2/3-0.raw", b"a")
-        self.vault_page("1/2/notes.txt", b"x")
+        self.vault_page("1/2/.DS_Store", b"x")
         self.vault_page("1/2/.tmp-abc", b"x")
         self.phone_page("1/2/3-0.raw", b"a")
         self.phone_page("1/2/.tmp-abc", b"partial")
         r = self.run_compare()
         self.assertEqual(r.stdout.splitlines(), ["same: 1", "different: 0", "only on phone: 0", "only on Mac: 0"])
+        for bad in ["1/2/notes.txt", "1/x/3-0.raw", "1/2/3-0.raw.bak", "1/2/03.raw"]:
+            self.vault_page(bad, b"x")
+            r = self.run_compare()
+            self.assertNotEqual(r.returncode, 0, msg=bad)
+            self.assertEqual(r.stdout, "", msg=bad)
+            self.assertNotIn("notes", r.stderr)
+            os.remove(os.path.join(self.vault, "raw-pages", "some-id", bad))
+            if bad.startswith("1/x"):
+                os.rmdir(os.path.join(self.vault, "raw-pages", "some-id", "1", "x"))
+        os.makedirs(os.path.join(self.received, "pages", "7", "8", "9"))  # a folder where a page should be
+        self.assertNotEqual(self.run_compare().returncode, 0)
+        os.rmdir(os.path.join(self.received, "pages", "7", "8", "9"))
+        os.symlink(os.path.join(self.tmp, "nowhere"), os.path.join(self.received, "pages", "7", "8", "9-9.raw"))
+        self.assertNotEqual(self.run_compare().returncode, 0)
 
     def test_same_size_other_content_is_different(self):
         self.vault_page("1/2/3-0.raw", b"aaaa")
         self.phone_page("1/2/3-0.raw", b"aaab")
         r = self.run_compare()
         self.assertEqual(r.stdout.splitlines()[:2], ["same: 0", "different: 1"])
+
+    def test_unreadable_file_names_the_side_but_not_the_file(self):
+        self.vault_page("1/2/3-0.raw", b"a")
+        self.phone_page("1/2/3-0.raw", b"a")
+        for side, base in (("vault", os.path.join(self.vault, "raw-pages", "some-id")), ("received", os.path.join(self.received, "pages"))):
+            path = os.path.join(base, "1", "2", "3-0.raw")
+            os.chmod(path, 0)
+            try:
+                r = self.run_compare()
+            finally:
+                os.chmod(path, 0o600)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(r.stdout, "")
+            self.assertIn(side, r.stderr)
+            self.assertNotIn("3-0", r.stderr)
+            self.assertNotIn(self.tmp, r.stderr)
 
     def test_receiver_output_is_what_compare_reads(self):
         """End to end: pages stored by the receiver have the layout that compare expects."""
@@ -708,6 +744,302 @@ class Compare(CompareCase):
         self.vault_page("1/2/3-0.raw", b"page")
         r = self.run_compare(received=folder)
         self.assertEqual(r.stdout.splitlines(), ["same: 1", "different: 0", "only on phone: 0", "only on Mac: 0"])
+
+
+class FolderRefusalSpellings(unittest.TestCase):
+    """The checks call the function only. Nothing is created in the real ~/Library or the repository."""
+
+    HOME = os.path.expanduser("~")
+
+    def refuse(self, path):
+        with self.assertRaises(ValueError, msg=path):
+            receiver.check_folder(path)
+
+    def test_other_case_of_library(self):
+        lower = os.path.join(self.HOME, "library", "Caches", "receiver-test-never-created")
+        if not os.path.isdir(os.path.join(self.HOME, "library")):
+            self.skipTest("this volume is case sensitive")
+        self.refuse(lower)
+        self.refuse(os.path.join(self.HOME, "LIBRARY"))
+
+    def test_data_volume_spelling_of_library(self):
+        path = "/System/Volumes/Data" + os.path.join(self.HOME, "Library", "Caches", "receiver-test-never-created")
+        if not os.path.isdir(os.path.dirname(os.path.dirname(path))):
+            self.skipTest("no data volume path here")
+        self.refuse(path)
+
+    def test_other_spellings_of_the_repository(self):
+        repo = receiver.REPO_ROOT
+        data = "/System/Volumes/Data" + repo
+        if os.path.isdir(data):
+            self.refuse(os.path.join(data, "never-created"))
+        swapped = repo.lower()
+        if swapped != repo and os.path.isdir(swapped):
+            self.refuse(os.path.join(swapped, "never-created"))
+            self.refuse(swapped)
+
+    def test_walk_up_uses_samefile_for_ancestors_that_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.realpath(tmp)
+            seen = []
+            real_same = os.path.samefile
+
+            def spy(a, b):
+                seen.append((a, b))
+                return real_same(a, b)
+
+            with mock.patch.object(receiver.os.path, "samefile", spy):
+                receiver.check_folder(os.path.join(tmp, "new", "deeper"))
+            self.assertTrue(seen)
+            self.assertIn(real, [a for a, _ in seen])
+
+    def test_a_good_folder_is_still_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(receiver.check_folder(os.path.join(tmp, "a", "b")), os.path.join(os.path.realpath(tmp), "a", "b"))
+
+
+class Durability(ReceiverCase):
+    def spies(self):
+        calls = []
+        real_dir = receiver.fsync_dir
+        real_file = os.fsync
+
+        def dir_spy(path):
+            calls.append(("dir", os.path.realpath(path)))
+            return real_dir(path)
+
+        def full_spy(fd):
+            calls.append(("full", None))
+
+        def fsync_spy(fd):
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                calls.append(("file", None))
+            return real_file(fd)
+
+        return calls, dir_spy, full_spy, fsync_spy
+
+    def run_put(self, name, data):
+        calls, d, f, s = self.spies()
+        with mock.patch.object(receiver, "fsync_dir", d), mock.patch.object(receiver, "full_fsync", f), \
+                mock.patch.object(receiver.os, "fsync", s):
+            result = self.put(name, data)
+        return result, calls
+
+    def test_full_fsync_after_file_and_folder_syncs_before_200(self):
+        (status, _), calls = self.run_put("1/2/3-4.raw", b"abc")
+        self.assertEqual(status, 200)
+        kinds = [c[0] for c in calls]
+        self.assertIn("file", kinds)
+        self.assertEqual(kinds[-1], "full")
+        self.assertLess(max(i for i, k in enumerate(kinds) if k == "dir"), len(kinds) - 1)
+        self.assertLess(kinds.index("file"), kinds.index("full"))
+
+    def test_same_page_again_syncs_file_folders_and_full_before_200(self):
+        self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 200)
+        (status, _), calls = self.run_put("1/2/3-4.raw", b"abc")
+        self.assertEqual(status, 200)
+        kinds = [c[0] for c in calls]
+        self.assertIn("file", kinds)
+        self.assertEqual(kinds[-1], "full")
+        root = os.path.realpath(self.folder)
+        synced = {p for k, p in calls if k == "dir"}
+        for level in [os.path.join(root, "pages", "1", "2"), os.path.join(root, "pages", "1"),
+                      os.path.join(root, "pages"), root]:
+            self.assertIn(level, synced)
+
+    def test_retry_after_failed_folder_sync_syncs_before_200(self):
+        final = os.path.join(self.folder, "pages", "1", "2", "3-4.raw")
+        real_dir = receiver.fsync_dir
+
+        def failing(path):
+            if os.path.exists(final):
+                raise OSError("disk")  # the page is visible, the folder is not synced
+            return real_dir(path)
+
+        with mock.patch.object(receiver, "fsync_dir", failing):
+            self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 500)
+        self.assertTrue(os.path.exists(final))
+        (status, body), calls = self.run_put("1/2/3-4.raw", b"abc")
+        self.assertEqual(status, 200)
+        kinds = [c[0] for c in calls]
+        self.assertIn("dir", kinds)
+        self.assertEqual(kinds[-1], "full")
+
+    def test_existing_folder_parent_is_synced_too(self):
+        self.put("1/2/3-4.raw", b"abc")
+        (status, _), calls = self.run_put("1/2/3-5.raw", b"abc")
+        root = os.path.realpath(self.folder)
+        self.assertEqual(status, 200)
+        self.assertIn(("dir", os.path.join(root, "pages", "1")), calls)
+        self.assertIn(("dir", os.path.join(root, "pages")), calls)
+
+    def test_full_fsync_failure_gives_500_and_no_confirmation(self):
+        with mock.patch.object(receiver, "full_fsync", side_effect=OSError("not supported")):
+            self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 500)
+            self.put("1/2/3-4.raw", b"abc")
+            self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 500)  # also for the same page
+
+    def test_full_fsync_that_is_not_supported_stops_the_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(receiver, "full_fsync", side_effect=OSError("not supported")):
+                with self.assertRaises((ValueError, OSError)):
+                    receiver.make_server("127.0.0.1", 0, os.path.join(tmp, "f"), PENDANT_ID)
+
+    def test_full_fsync_uses_f_fullfsync_where_it_exists(self):
+        if not hasattr(receiver.fcntl, "F_FULLFSYNC"):
+            self.skipTest("not macOS")
+        with mock.patch.object(receiver.fcntl, "fcntl") as m:
+            receiver.full_fsync(5)
+        m.assert_called_once_with(5, receiver.fcntl.F_FULLFSYNC)
+        with mock.patch.object(receiver.fcntl, "fcntl", side_effect=OSError("no")), \
+                mock.patch.object(receiver.os, "fsync") as plain:
+            with self.assertRaises(OSError):
+                receiver.full_fsync(5)
+            plain.assert_not_called()  # no silent fall back
+
+    def test_link_that_finds_the_name_taken_compares_again(self):
+        final = os.path.join(self.folder, "pages", "1", "2", "3-4.raw")
+
+        def taken_with(content):
+            def fake(src, dst, **kw):
+                with open(dst, "wb") as f:
+                    f.write(content)
+                raise FileExistsError()
+            return fake
+
+        with mock.patch.object(receiver.os, "link", taken_with(b"abc")):
+            self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 200)
+        os.remove(final)
+        with mock.patch.object(receiver.os, "link", taken_with(b"zzz")):
+            self.assertEqual(self.put("1/2/3-4.raw", b"abc")[0], 409)
+        with open(final, "rb") as f:
+            self.assertEqual(f.read(), b"zzz")
+        self.assertEqual([n for n in self.stored() if "tmp" in n], [])
+
+
+class ConnectionsAndAnswers(ReceiverCase):
+    def capture(self, work):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            work()
+            time.sleep(0.3)
+        return err.getvalue()
+
+    def test_a_reset_connection_prints_one_fixed_line_without_traceback_or_address(self):
+        def work():
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            s.sendall(b"PUT /pages/1/2/3-4.raw HTTP/1.1\r\nHost: x\r\nContent-Le")
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+            s.close()  # sends RST
+
+        text = self.capture(work)
+        self.assertNotIn("Traceback", text)
+        self.assertNotIn("127.0.0.1", text)
+        self.assertNotIn("Error", text)
+        self.assertLessEqual(len(text.strip().splitlines()), 1)
+        self.assertEqual(self.request("GET", "/hello")[0], 200)
+
+    def test_handle_error_is_one_fixed_line(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            try:
+                raise ConnectionResetError("secret 127.0.0.1")
+            except ConnectionResetError:
+                self.server.handle_error(None, ("127.0.0.1", 5))
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+        self.assertNotIn("secret", err.getvalue())
+        self.assertNotIn("127.0.0.1", err.getvalue())
+
+    def test_small_body_with_wrong_key_is_drained_so_the_answer_arrives(self):
+        for _ in range(5):
+            body = b"x" * 40000
+            head = (f"PUT /pages/1/2/3-4.raw HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n"
+                    f"Authorization: Bearer wrong\r\nX-SHA256: {sha(body)}\r\n\r\n").encode()
+            self.assertEqual(self.status_of(self.raw(head + body)), 401)
+        self.assertEqual(self.stored(), [])
+
+    def test_small_body_with_bad_name_and_unknown_path_is_drained(self):
+        body = b"y" * 40000
+        for path, status in (("/pages/../x", 400), ("/nothing", 404)):
+            head = (f"PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\nAuthorization: Bearer "
+                    f"{self.key}\r\nX-SHA256: {sha(body)}\r\n\r\n").encode()
+            self.assertEqual(self.status_of(self.raw(head + body)), status)
+        self.assertEqual(self.stored(), [])
+
+    def test_draining_never_keeps_the_whole_body(self):
+        # The drain reads in small pieces: the biggest read is far below the limit.
+        sizes = []
+        real = receiver.Handler._drain
+
+        def spy(self_, length):
+            sizes.append(length)
+            return real(self_, length)
+
+        with mock.patch.object(receiver.Handler, "_drain", spy):
+            body = b"z" * 30000
+            head = (f"PUT /pages/1/2/3-4.raw HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n"
+                    f"Authorization: Bearer wrong\r\n\r\n").encode()
+            self.raw(head + body)
+        self.assertEqual(sizes, [30000])
+        self.assertLessEqual(receiver.DRAIN_CHUNK, 65536)
+
+    def test_a_body_that_ends_early_gives_408_in_the_output(self):
+        head = (b"PUT /pages/1/2/3-4.raw HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\nAuthorization: Bearer "
+                + self.key.encode() + b"\r\nX-SHA256: " + sha(b"x" * 100).encode() + b"\r\n\r\n")
+
+        def work():
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            s.sendall(head + b"x" * 10)
+            s.shutdown(socket.SHUT_WR)
+            self.assertEqual(self.status_of(s.recv(4096)), 408)
+            s.close()
+
+        text = self.capture(work)
+        self.assertEqual(sum("PUT 408" in line for line in text.splitlines()), 1)
+        self.assertEqual(sum("PUT" in line for line in text.splitlines()), 1)
+        self.assertEqual(self.stored(), [])
+
+
+class ConnectionsTimeout(ReceiverCase):
+    timeout = 0.7
+
+    def test_a_stopped_body_gives_408_once_in_the_output(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+            s.sendall(b"PUT /pages/1/2/3-4.raw HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\nAuthorization: Bearer "
+                      + self.key.encode() + b"\r\nX-SHA256: " + sha(b"x" * 50).encode() + b"\r\n\r\n" + b"x" * 10)
+            answer = s.recv(4096)
+            s.close()
+            time.sleep(0.2)
+        self.assertEqual(self.status_of(answer), 408)
+        self.assertEqual(sum("PUT 408" in line for line in err.getvalue().splitlines()), 1)
+
+
+class KeyFileChecks(unittest.TestCase):
+    def test_key_file_with_other_mode_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "f")
+            receiver.make_server("127.0.0.1", 0, folder, PENDANT_ID).server_close()
+            key = os.path.join(folder, receiver.KEY_FILE_NAME)
+            for mode in (0o644, 0o640, 0o400, 0o700):
+                os.chmod(key, mode)
+                with self.assertRaises((ValueError, OSError), msg=oct(mode)):
+                    receiver.make_server("127.0.0.1", 0, folder, PENDANT_ID)
+            os.chmod(key, 0o600)
+            receiver.make_server("127.0.0.1", 0, folder, PENDANT_ID).server_close()
+
+    def test_key_file_that_is_a_symbolic_link_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "f")
+            os.makedirs(folder)
+            target = os.path.join(tmp, "elsewhere")
+            with open(target, "w") as f:
+                f.write("0" * 64 + "\n")
+            os.chmod(target, 0o600)
+            os.symlink(target, os.path.join(folder, receiver.KEY_FILE_NAME))
+            with self.assertRaises((ValueError, OSError)):
+                receiver.make_server("127.0.0.1", 0, folder, PENDANT_ID)
 
 
 if __name__ == "__main__":
