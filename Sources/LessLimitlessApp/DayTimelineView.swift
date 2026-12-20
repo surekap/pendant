@@ -109,7 +109,7 @@ struct DayTimelineView: View {
             }
         }
         .sheet(isPresented: $showingRecap) { DayRecapSheet(day: day) }
-        .onDeleteCommand { pendingDelete = deleteRequest }
+        .onDeleteCommand { if soundProblem(for: .delete) == nil { pendingDelete = deleteRequest } }
         .confirmationDialog(
             deleteTitle, isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             titleVisibility: .visible, presenting: pendingDelete
@@ -277,11 +277,21 @@ struct DayTimelineView: View {
     /// The one recording the selection is in, and the stretch of it that is selected.
     private var selectedStretch: (block: DayBlock, overlap: DateInterval)? {
         let hits = touched
-        return hits.count == 1 ? hits[0] : nil
+        if hits.count == 1 { return hits[0] }
+        // A very short selection is still in its recording: then the reason is the length, not the place.
+        guard hits.isEmpty, let selection, selection.duration > 0 else { return nil }
+        let near = blocks.filter { $0.span.start <= selection.start && selection.end <= $0.span.end }
+        return near.count == 1 ? (near[0], selection) : nil
     }
 
-    private func canCut(_ recording: LibraryRecording) -> Bool {
-        library.cutBlocker(for: recording) == nil
+    private func sound(of recording: LibraryRecording, in stretch: DateInterval) -> StretchSound {
+        recording.sound(in: stretch, audioSeconds: audioSeconds[recording.id])
+    }
+
+    /// Why the selected stretch has nothing to cut out or delete. Nil when it has, and when whole recordings are selected.
+    private func soundProblem(for action: StretchSound.Action) -> String? {
+        if action == .delete, !coveredBlocks.isEmpty { return nil }
+        return selectedStretch.flatMap { sound(of: $0.block.recording, in: $0.overlap).problem(for: action) }
     }
 
     private var actionBar: some View {
@@ -293,6 +303,9 @@ struct DayTimelineView: View {
                     selectionActions(hit.block, hit.overlap)
                 } else {
                     Text("Select inside one recording to cut it out.").foregroundStyle(.secondary).lineLimit(1)
+                }
+                if let problem = soundProblem(for: .delete) {
+                    Text(problem).foregroundStyle(.secondary).lineLimit(2)
                 }
                 // Pinned to the right, so a narrow window squeezes the title field and not the buttons that matter.
                 Spacer(minLength: 8)
@@ -309,13 +322,13 @@ struct DayTimelineView: View {
 
     @ViewBuilder
     private func selectionActions(_ block: DayBlock, _ selection: DateInterval) -> some View {
-        let cuttable = canCut(block.recording)
+        let blocker = library.cutBlocker(for: block.recording) ?? soundProblem(for: .cut)
         TextField("Title of the conversation", text: $title)
             .textFieldStyle(.roundedBorder)
             .frame(minWidth: 100, maxWidth: 260)
         Button("Cut Out as Conversation") { cut(block.recording, selection) }
-            .disabled(!cuttable || library.isCuttingConversations)
-            .help(cuttable ? "Makes this stretch its own recording. The rest is kept, but not transcribed." : (library.cutBlocker(for: block.recording) ?? ""))
+            .disabled(blocker != nil || library.isCuttingConversations)
+            .help(blocker ?? "Makes this stretch its own recording. The rest is kept, but not transcribed.")
         Button("Open") { openedID = block.recording.id }
         if block.recording.processingState != .ready && block.recording.processingState != .processing {
             Button("Transcribe") { transcribe(block.recording) }
@@ -350,7 +363,7 @@ struct DayTimelineView: View {
         case .recordings(let list):
             Button(list.count == 1 ? "Delete Recording…" : "Delete \(list.count) Recordings…", role: .destructive) { pendingDelete = deleteRequest }
         case .stretch(let recording, _):
-            let blocker = library.cutBlocker(for: recording)
+            let blocker = library.cutBlocker(for: recording) ?? soundProblem(for: .delete)
             Button("Delete Selection…", role: .destructive) { pendingDelete = deleteRequest }
                 .disabled(blocker != nil || library.isCuttingConversations)
                 .help(blocker ?? "Removes this stretch of sound. What is left on either side stays as its own recording.")
@@ -374,8 +387,9 @@ struct DayTimelineView: View {
         case .recordings(let list):
             "\(list.count == 1 ? "Its" : "Their") audio, transcript, summary and tasks are removed permanently. This can't be undone."
                 + (list.count > 1 ? " Recordings only partly inside the selection are kept." : "")
-        case .stretch(let recording, _):
-            "That sound, and the transcript lines in it, are removed permanently. This can't be undone. "
+        case .stretch(let recording, let range):
+            (sound(of: recording, in: range).soundSeconds(differingFrom: range.duration).map { "The stretch has \(Self.length($0)) of sound. " } ?? "")
+                + "That sound, and the transcript lines in it, are removed permanently. This can't be undone. "
                 + (recording.isFromPendant
                    ? "Cuts fall on the pendant's 1.5 second pages, so each edge can be off by about that much."
                    : "What is left on either side is saved again as its own recording.")

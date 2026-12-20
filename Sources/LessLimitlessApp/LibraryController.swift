@@ -1280,7 +1280,7 @@ extension LibraryController {
         encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
-        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end) else { return false }
+        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end, for: .cut) else { return false }
         let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (clean?.isEmpty ?? true) ? nil : clean
         var requests: [ConversationCutRequest] = []
@@ -1343,16 +1343,16 @@ extension LibraryController {
     /// The stretch between two times of day as positions in the recording's audio, and the audio's length. `shownSeconds`
     /// is that length if it is known: the file of audio that has grown since may be gone.
     private func audioRange(
-        of recording: LibraryRecording, from start: Date, to end: Date, shownSeconds: TimeInterval? = nil
+        of recording: LibraryRecording, from start: Date, to end: Date, for action: StretchSound.Action, shownSeconds: TimeInterval? = nil
     ) async -> (from: TimeInterval, to: TimeInterval, seconds: TimeInterval)? {
         var length = shownSeconds
         if length == nil, let url = await mediaURL(for: recording) { length = AudioFiles.seconds(of: url) }
-        guard let seconds = length,
-              let from = recording.audioOffset(atWallClock: start, edge: .start, audioSeconds: seconds),
-              let to = recording.audioOffset(atWallClock: end, edge: .end, audioSeconds: seconds), to > from + 1 else {
-            errorMessage = "Select a stretch inside one recording"
+        guard let seconds = length else {
+            errorMessage = errorMessage ?? "Could not read this recording's audio"
             return nil
         }
+        let sound = recording.sound(in: DateInterval(start: start, end: max(start, end)), audioSeconds: seconds)
+        guard case .range(let from, let to) = sound else { errorMessage = sound.problem(for: action); return nil }
         return (from, to, seconds)
     }
 
@@ -1370,7 +1370,7 @@ extension LibraryController {
         let found = await stillShown(recording, encounterGapMilliseconds: encounterGapMilliseconds)
         self.end(activity)
         // The times are those of the audio that the user saw.
-        guard let (_, audio, _) = found, let (from, to, seconds) = await audioRange(of: recording, from: start, to: end, shownSeconds: audio?.seconds) else { return false }
+        guard let (_, audio, _) = found, let (from, to, seconds) = await audioRange(of: recording, from: start, to: end, for: .delete, shownSeconds: audio?.seconds) else { return false }
         var requests: [ConversationCutRequest] = []
         if from > 2 { requests.append(ConversationCutRequest(time: from, title: nil)) }
         let atEnd = to >= seconds - 2
