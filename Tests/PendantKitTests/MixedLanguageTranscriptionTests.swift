@@ -54,7 +54,8 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         _ = try engine(runner).transcribeByLanguage(job())
         XCTAssertEqual(runner.calls.filter { $0.contains("-dl") }.map { $0.filter { $0 == "-f" }.count }, [4])
         let compared = runner.calls.filter { $0.contains("-ojf") }
-        XCTAssertEqual(compared.map { FakeWhisper.value("-l", $0) }, ["en", "hi", "ta", "te", "fr", "de"])
+        XCTAssertEqual(compared.map { FakeWhisper.value("-l", $0) }, ["ta", "en", "hi", "te"], "what whisper heard first, then the other Indian languages and English")
+        XCTAssertTrue(compared.allSatisfy { $0.contains("-nf") })
         XCTAssertTrue(compared.allSatisfy { $0.filter { $0 == "-f" }.count == 1 }, "only the Telugu piece is unsure")
         let written = runner.calls.filter { $0.contains("-oj") }
         XCTAssertEqual(written.map { FakeWhisper.value("-l", $0) }, ["en", "hi", "te"])
@@ -131,6 +132,34 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         XCTAssertEqual(try engine(runner).transcribeByLanguage(job()).segments.map(\.text), ["Good morning", "नमस्ते", "నమస్కారం", "Good morning"])
     }
 
+    /// Whisper is sure of English for the whole, and leaves the Hindi out or writes it in Latin letters.
+    func testShortSentencesInTurnEachHaveTheirLine() throws {
+        let count = 12
+        try write((0..<count).flatMap { [.tone(1.2, $0 % 2 == 0 ? FakeWhisper.en : FakeWhisper.hi), .silence(0.5)] })
+        XCTAssertEqual(try engine(FakeWhisper()).transcribeByLanguage(job()).segments.map(\.language), (0..<count).map { $0 % 2 == 0 ? "en" : "hi" })
+    }
+
+    func testALanguageThatFitsWellIsNotComparedWithOthers() throws {
+        try write([.tone(4, FakeWhisper.en), .silence(0.6), .tone(2, FakeWhisper.urdu), .silence(0.6), .tone(2, FakeWhisper.urdu)])
+        let runner = FakeWhisper()
+        XCTAssertEqual(try engine(runner).transcribeByLanguage(job()).segments.map(\.language), ["en", "hi", "hi"])
+        XCTAssertEqual(runner.calls.filter { $0.contains("-ojf") }.map { FakeWhisper.value("-l", $0) }, ["hi"], "0.96 cannot be beaten by 0.05")
+    }
+
+    func testASecondAttemptDoesNotAskAgain() throws {
+        try writeMixed()
+        let answers = LanguageAnswers(), first = FakeWhisper(), second = FakeWhisper()
+        first.failing = ("-oj", .exit)
+        XCTAssertThrowsError(try engine(first).transcribeByLanguage(job(), answers: answers))
+        XCTAssertEqual(try engine(second).transcribeByLanguage(job(), answers: answers).segments.map(\.language), ["en", "hi", "te", "en"])
+        XCTAssertTrue(second.calls.allSatisfy { $0.contains("-oj") }, "\(second.calls)")
+        // Other audio in the same file has no answers yet.
+        try write([.tone(5, FakeWhisper.hi)])
+        let other = FakeWhisper()
+        XCTAssertEqual(try engine(other).transcribeByLanguage(job(), answers: answers).language, "hi")
+        XCTAssertTrue(other.calls.contains { $0.contains("-dl") })
+    }
+
     func testALineNeverLeavesItsRun() throws {
         try writeMixed()
         let runner = FakeWhisper()
@@ -139,6 +168,60 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         XCTAssertEqual(lines.count, 4)
         for (line, next) in zip(lines, lines.dropFirst()) { XCTAssertLessThanOrEqual(line.endTime, next.startTime + 0.5) }
         XCTAssertLessThanOrEqual(lines[3].endTime, 19.8 + 0.001)
+    }
+
+    // MARK: long recordings
+
+    /// Foundation's Process raises an Objective-C exception above 4096 arguments, which ends the app.
+    func testNoProcessGetsMoreThan200FilesInALongMixedRecording() throws {
+        let count = 4_200
+        let parts: [TestSpeech.Part] = (0..<count).flatMap { [.tone(4, $0 % 2 == 0 ? FakeWhisper.en : FakeWhisper.hi), .silence(0.4)] }
+        try TestSpeech.wav(parts, rate: 100).write(to: audio) // four hours, so as few samples as the frames need
+        let runner = FakeWhisper()
+        let result = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(result.segments.count, count, "2100 runs in each language")
+        XCTAssertLessThanOrEqual(runner.calls.map { $0.filter { $0 == "-f" }.count }.max() ?? 0, 200)
+        XCTAssertEqual(leftovers, [])
+        // Every run takes a window of 30 s, however short it is.
+        let writing = zip(runner.calls, runner.timeouts).filter { $0.0.contains("-oj") }.map(\.1)
+        XCTAssertGreaterThan(writing.first ?? 0, Double(count) * 3)
+    }
+
+    func testTheRunnerRefusesTooManyArgumentsWithASwiftError() {
+        let runner = FoundationLocalTranscriptionProcessRunner()
+        let arguments = [String](repeating: "x", count: 5_000)
+        XCTAssertThrowsError(try runner.run(executableURL: URL(fileURLWithPath: "/usr/bin/true"), arguments: arguments, timeout: 5, maximumOutputBytes: 100, isCancelled: { false })) {
+            XCTAssertEqual($0 as? LocalTranscriptionError, .tooManyArguments(5_000))
+        }
+    }
+
+    // MARK: folders of a run that was cut off
+
+    func testFoldersLeftByAProcessThatIsGoneAreRemovedAndOthersStay() throws {
+        func make(_ name: String, age: TimeInterval = 60) throws {
+            let url = temporary.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data([1]).write(to: url.appendingPathComponent("a.wav"))
+            try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: url.path)
+        }
+        let own = ProcessInfo.processInfo.processIdentifier, current = UUID().uuidString
+        let gone = Process()
+        gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try gone.run()
+        gone.waitUntilExit()
+        try make("pendant-pieces-\(gone.processIdentifier)-\(UUID().uuidString)")
+        try make("pendant-pieces-\(own)-\(current)", age: 0)                  // in use now
+        try make("pendant-pieces-\(own)-\(UUID().uuidString)", age: 400 * 86_400)       // an older process had this number
+        try make("pendant-pieces-\(UUID().uuidString)", age: 2 * 86_400) // as the first version named them
+        try make("something-else")
+        LocalTranscriptionEngine.removeAbandonedFolders(in: temporary)
+        XCTAssertEqual(leftovers.sorted(), ["pendant-pieces-\(own)-\(current)", "something-else"])
+    }
+
+    func testTheFolderOfARunSaysWhichProcessUsesIt() throws {
+        let name = try engine(FakeWhisper()).withTemporaryFolder { $0.lastPathComponent }
+        XCTAssertTrue(name.hasPrefix("pendant-pieces-\(ProcessInfo.processInfo.processIdentifier)-"), name)
+        XCTAssertEqual(leftovers, [])
     }
 
     // MARK: failures
@@ -177,14 +260,12 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         _ = try engine(runner).transcribeByLanguage(job(timeout: 300))
         let writing = zip(runner.calls, runner.timeouts).filter { $0.0.contains("-oj") }.map(\.1)
         XCTAssertEqual(writing.count, 3)
-        XCTAssertTrue(writing.allSatisfy { $0 <= 300 })
+        XCTAssertTrue(writing.allSatisfy { $0 <= 300 + 4 * 5 }, "the limit of the job, and time for each run")
         XCTAssertEqual(writing, writing.sorted(by: >), "each process gets what the ones before it left")
         XCTAssertLessThan(writing[2], writing[0])
 
-        let slow = FakeWhisper()
-        slow.delay = 0.03
-        XCTAssertThrowsError(try engine(slow).transcribeByLanguage(job(timeout: 0.05))) { XCTAssertEqual($0 as? LocalTranscriptionError, .timedOut) }
-        XCTAssertEqual(leftovers, [])
+        let over = engine(runner).session(for: job(), limit: 0, isCancelled: { false })
+        XCTAssertThrowsError(try over.timeLeft()) { XCTAssertEqual($0 as? LocalTranscriptionError, .timedOut) }
     }
 
     /// Measured: 1 s to check a piece, and 1.4 to 3 s to write it in one language. Pieces can be 3 s long, so a recording
@@ -194,7 +275,7 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         let runner = FakeWhisper()
         _ = try engine(runner).transcribeByLanguage(job(timeout: 1))
         let checks = zip(runner.calls, runner.timeouts).filter { !$0.0.contains("-oj") }.map(\.1)
-        XCTAssertEqual(checks.count, 7)
+        XCTAssertEqual(checks.count, 5)
         XCTAssertTrue(checks.allSatisfy { $0 > 3 * (1 + 6 * 3) }, "\(checks)")
     }
 
@@ -239,14 +320,13 @@ final class WhisperFileProgressTests: XCTestCase {
 
 /// Stands in for whisper-cli: the loudness of the tones in a file says which language was spoken.
 private final class FakeWhisper: LocalTranscriptionProcessRunning {
-    static let en: Int16 = 3_000, hi: Int16 = 4_000, te: Int16 = 5_000, noise: Int16 = 900
+    static let en: Int16 = 3_000, hi: Int16 = 4_000, te: Int16 = 5_000, urdu: Int16 = 6_000, noise: Int16 = 900
     enum Failure { case exit, noAnswer }
 
     var calls: [[String]] = []
     var timeouts: [TimeInterval] = []
     var extraLine: String?
     var overrun: TimeInterval = 0
-    var delay: TimeInterval = 0
     var failing: (flag: String, how: Failure)?
 
     static func value(_ flag: String, _ arguments: [String]) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
@@ -258,7 +338,6 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
     func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, onStandardError: (@Sendable (Data) -> Void)?, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
         calls.append(arguments)
         timeouts.append(timeout)
-        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         let files = arguments.indices.filter { arguments[$0] == "-f" }.map { URL(fileURLWithPath: arguments[$0 + 1]) }
         let fails = failing.map { arguments.contains($0.flag) } ?? false
         var log = ""
@@ -272,6 +351,7 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
                 case Self.en: ("en", 0.99)
                 case Self.hi: ("hi", 0.97)
                 case Self.te: ("ta", 0.81)
+                case Self.urdu: ("ur", 0.55)
                 default: ("en", 0.5)
                 }
                 log += "whisper_full_with_state: auto-detected language: \(code) (p = \(p))\n"
@@ -280,12 +360,13 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
             log += "whisper_print_progress_callback: progress = 100%\n"
             let language = Self.value("-l", arguments)!
             if arguments.contains("-ojf") {
-                let p = ["te": 0.94, "ta": 0.82][language] ?? 0.5
+                // "ur" stands for Hindi that whisper hears as Urdu.
+                let p = tones.contains { $0.amplitude > Int(Self.urdu) - 100 } ? ["hi": 0.96, "ta": 0.97][language] ?? 0.5 : ["te": 0.94, "ta": 0.82][language] ?? 0.5
                 try write(["transcription": [["text": " a", "tokens": [["text": "[_BEG_]", "p": 0.1], ["text": " word", "p": p]]]]], for: file)
                 continue
             }
             let offset = Self.value("-ot", arguments).flatMap(Double.init).map { $0 / 1000 } ?? 0
-            let text = ["hi": "नमस्ते", "te": "నమస్కారం"][language] ?? "Good morning"
+            let text = ["hi": "नमस्ते", "ta": "நாளை", "te": "నమస్కారం"][language] ?? "Good morning"
             var lines: [[String: Any]] = tones.filter { $0.end > offset && $0.amplitude > 1_000 }
                 .map { ["start": max(offset, $0.start), "end": $0.end + overrun, "text": text] }
             if let extraLine { lines.append(["start": offset, "end": offset + 0.1, "text": extraLine]) }

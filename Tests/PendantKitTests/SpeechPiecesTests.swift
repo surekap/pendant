@@ -43,14 +43,40 @@ final class SpeechPiecesTests: XCTestCase {
         assertCovers(pieces([(5, 1000), (60, 15), (5, 1000)]), 0...70)
     }
 
-    /// 2 s of speech after a comma belong to the sentence before it, not to the next speaker after the longer pause.
-    func testAShortRestJoinsItsNearestNeighbour() {
-        let found = pieces([(4, 1000), (0.32, 20), (2, 1000), (0.6, 20), (5, 1000)])
+    /// Six English and six Hindi sentences of 1 to 2 s in turn: joined to 3 s, whisper heard one language and left the
+    /// other one out. With one Hindi sentence between English ones it was even sure (0.93) of English.
+    func testShortSentencesAreCheckedOneByOne() {
+        let found = pieces([(1.6, 1000), (0.5, 20), (0.9, 1000), (0.5, 20), (1.8, 1000), (0.5, 20), (1.4, 1000)])
+        XCTAssertEqual(found.count, 4)
+        assertCovers(found, 0...7.2)
+    }
+
+    /// A word or two says little about the language. It goes with the sentence that is closest to it.
+    func testAFragmentJoinsItsNearestNeighbour() {
+        let found = pieces([(4, 1000), (0.32, 20), (0.6, 1000), (0.8, 20), (5, 1000)])
         XCTAssertEqual(found.count, 2)
-        XCTAssertTrue((6.3...6.95).contains(found[0].end), "\(found)")
-        let mirrored = pieces([(5, 1000), (0.6, 20), (2, 1000), (0.32, 20), (4, 1000)])
+        XCTAssertTrue((4.9...5.75).contains(found[0].end), "\(found)")
+        let mirrored = pieces([(5, 1000), (0.8, 20), (0.6, 1000), (0.32, 20), (4, 1000)])
         XCTAssertEqual(mirrored.count, 2)
-        XCTAssertTrue((5.0...5.6).contains(mirrored[0].end), "\(mirrored)")
+        XCTAssertTrue((5.0...5.8).contains(mirrored[0].end), "\(mirrored)")
+    }
+
+    func testAFragmentInTheMiddleGoesForwardWhenThePieceBeforeHasEnoughSpeech() {
+        let found = pieces([(4, 1000), (0.5, 0), (0.6, 1000), (0.5, 0), (4, 1000)])
+        XCTAssertEqual(found.map { ($0.start * 10).rounded() / 10 }, [0, 4.5])
+    }
+
+    func testFragmentsAreNotJoinedPast12Seconds() {
+        let found = pieces((0..<40).flatMap { _ in [(0.6, Float(1000)), (0.5, 20)] })
+        assertCovers(found, 0...44)
+        XCTAssertTrue(found.allSatisfy { $0.end - $0.start <= 12.001 }, "\(found)")
+    }
+
+    func testAPieceSaysWhereItsVoicesAre() {
+        let found = pieces([(0.6, 1000), (0.5, 20), (3, 1000)])
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(found[0].voices.count, 2)
+        XCTAssertEqual(found[0].voices[1].lowerBound, 1.1, accuracy: 0.03)
     }
 
     func testSpeechWithoutAPauseIsCutAtTheQuietestPoint() {

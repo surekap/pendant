@@ -6,11 +6,14 @@ public struct SpeechPiece: Equatable, Sendable {
     public let end: TimeInterval
     /// Seconds in which the sound stands out from the room. An estimate: it decides where to cut, never what to leave out.
     public let speech: TimeInterval
+    /// Where in the whole file somebody talks, from the first sound to the last of each utterance.
+    public let voices: [Range<TimeInterval>]
 
-    public init(start: TimeInterval, end: TimeInterval, speech: TimeInterval) {
+    public init(start: TimeInterval, end: TimeInterval, speech: TimeInterval, voices: [Range<TimeInterval>] = []) {
         self.start = start
         self.end = end
         self.speech = speech
+        self.voices = voices
     }
 }
 
@@ -19,8 +22,10 @@ public struct SpeechPiece: Equatable, Sendable {
 /// recording: only digital silence (samples that are all the same) lies between them.
 public enum SpeechPieces {
     static let frame: TimeInterval = 0.02
-    private static let minimumSpeech = 150, maximumSpeech = 600, maximumLength = 1_400 // frames: 3 s, 12 s and 28 s
-    private static let shortestPause = 15, longPause = 200, margin = 50 // frames: 0.3 s, 4 s and 1 s
+    /// Frames: 0.7 s, 3 s, 12 s and 28 s. An utterance of 0.7 s is a piece of its own: whisper hears the language of one short
+    /// sentence well, but of two sentences in two languages it hears one, at times surely, and leaves the other one out.
+    private static let fragment = 35, enough = 150, maximumSpeech = 600, maximumLength = 1_400
+    private static let shortestPause = 15, longPause = 200, margin = 50, same = 5 // frames: 0.3 s, 4 s, 1 s and 0.1 s
 
     /// The pieces of a mono 16-bit WAV from `start` seconds to its end.
     public static func pieces(of wav: URL, from start: TimeInterval) throws -> [SpeechPiece] {
@@ -48,7 +53,7 @@ public enum SpeechPieces {
         }
         let end = Double(layout.sampleCount) / rate
         return cut(levels: levels, frameSeconds: Double(size) / rate, from: start).map {
-            SpeechPiece(start: $0.start, end: min(end, $0.end), speech: $0.speech)
+            SpeechPiece(start: $0.start, end: min(end, $0.end), speech: $0.speech, voices: $0.voices)
         }
     }
 
@@ -57,12 +62,21 @@ public enum SpeechPieces {
         /// From the first to the last frame with a voice. Empty when there is none.
         var voiced: Range<Int>
         var speech: Int
+        /// Each utterance in a joined span.
+        var voices: [Range<Int>]
         var quietBefore: Int { voiced.isEmpty ? frames.count : voiced.lowerBound - frames.lowerBound }
         var quietAfter: Int { voiced.isEmpty ? frames.count : frames.upperBound - voiced.upperBound }
 
+        init(frames: Range<Int>, voiced: Range<Int>, speech: Int, voices: [Range<Int>]? = nil) {
+            self.frames = frames
+            self.voiced = voiced
+            self.speech = speech
+            self.voices = voices ?? (voiced.isEmpty ? [] : [voiced])
+        }
+
         func joined(with next: Span) -> Span {
             let voice = voiced.isEmpty ? next.voiced : next.voiced.isEmpty ? voiced : voiced.lowerBound..<next.voiced.upperBound
-            return Span(frames: frames.lowerBound..<next.frames.upperBound, voiced: voice, speech: speech + next.speech)
+            return Span(frames: frames.lowerBound..<next.frames.upperBound, voiced: voice, speech: speech + next.speech, voices: voices + next.voices)
         }
     }
 
@@ -72,9 +86,10 @@ public enum SpeechPieces {
         let spans = stretches(in: levels).flatMap { stretch in
             atPauses(stretch, levels: levels, voiced: voiced).flatMap { shortEnough($0, levels: levels) }
         }
-        return joiningShort(spans).map {
-            SpeechPiece(start: start + Double($0.frames.lowerBound) * frameSeconds, end: start + Double($0.frames.upperBound) * frameSeconds,
-                        speech: Double($0.speech) * frameSeconds)
+        func time(_ frame: Int) -> TimeInterval { start + Double(frame) * frameSeconds }
+        return joiningFragments(spans).map {
+            SpeechPiece(start: time($0.frames.lowerBound), end: time($0.frames.upperBound), speech: Double($0.speech) * frameSeconds,
+                        voices: $0.voices.map { time($0.lowerBound)..<time($0.upperBound) })
         }
     }
 
@@ -142,7 +157,7 @@ public enum SpeechPieces {
         var rest = span
         while rest.voiced.count > maximumSpeech {
             let from = rest.voiced.lowerBound
-            let range = from + minimumSpeech..<min(from + maximumSpeech, rest.voiced.upperBound - minimumSpeech) + 1
+            let range = from + enough..<min(from + maximumSpeech, rest.voiced.upperBound - enough) + 1
             let cut = quietest(range, levels: levels, nearest: range.upperBound)
             result.append(Span(frames: rest.frames.lowerBound..<cut, voiced: from..<cut, speech: cut - from))
             rest = Span(frames: cut..<rest.frames.upperBound, voiced: cut..<rest.voiced.upperBound, speech: rest.voiced.upperBound - cut)
@@ -158,19 +173,21 @@ public enum SpeechPieces {
         } ?? range.lowerBound
     }
 
-    /// A piece with less than 3 s of speech goes with the neighbour that is closest in time: the rest of a sentence after
-    /// a comma belongs to that sentence, not to the next speaker. It stays alone when the two would be longer than 28 s.
-    private static func joiningShort(_ spans: [Span]) -> [Span] {
+    /// Less than 0.7 s of speech says little about the language. It goes with the neighbour that is closest in time: a word
+    /// after a comma belongs to that sentence, not to the next speaker. With both about as close, it goes forward when the one
+    /// before has enough speech. It stays alone when the two would be longer than 12 s.
+    private static func joiningFragments(_ spans: [Span]) -> [Span] {
         var result: [Span] = []
         var rest = spans[...]
+        func gap(_ a: Span, _ b: Span) -> Int { a.quietAfter + b.frames.lowerBound - a.frames.upperBound + b.quietBefore }
+        func fits(_ a: Span, _ b: Span) -> Bool { b.frames.upperBound - a.frames.lowerBound <= maximumSpeech }
         while let span = rest.popFirst() {
-            guard span.speech < minimumSpeech else { result.append(span); continue }
-            func gap(_ a: Span, _ b: Span) -> Int { a.quietAfter + b.frames.lowerBound - a.frames.upperBound + b.quietBefore }
-            func fits(_ a: Span, _ b: Span) -> Bool { b.frames.upperBound - a.frames.lowerBound <= maximumLength }
-            let before = result.last.map { gap($0, span) }, after = rest.first.map { gap(span, $0) }
-            if let before, before <= after ?? .max {
-                if fits(result.last!, span) { result[result.count - 1] = result.last!.joined(with: span) } else { result.append(span) }
-            } else if let next = rest.first, fits(span, next) {
+            guard span.speech < fragment else { result.append(span); continue }
+            let previous = result.last.flatMap { fits($0, span) ? $0 : nil }, next = rest.first.flatMap { fits(span, $0) ? $0 : nil }
+            let before = previous.map { gap($0, span) }, after = next.map { gap(span, $0) }
+            if let previous, let before, after == nil || before < after! - same || (before <= after! + same && previous.speech < enough) {
+                result[result.count - 1] = previous.joined(with: span)
+            } else if let next {
                 rest[rest.startIndex] = span.joined(with: next)
             } else {
                 result.append(span)

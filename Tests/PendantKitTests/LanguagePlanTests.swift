@@ -31,6 +31,59 @@ final class LanguagePlanTests: XCTestCase {
         XCTAssertEqual(LanguagePlan.choose(heard: heard("ml", 0.4), spoken: [], scores: [:]), "ml")
     }
 
+    // MARK: close relatives of a chosen language
+
+    /// Reproduced: Hindi was heard as Urdu (0.55), and Tamil won by 0.01.
+    func testUrduIsHindiForSomebodyWhoSpeaksHindiAndNotUrdu() {
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("ur", 0.55), spoken: mine, scores: ["hi": 0.94, "ta": 0.95]), "hi")
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("ur", 0.97), spoken: mine, scores: [:]), "hi", "also when whisper is sure")
+        XCTAssertFalse(LanguagePlan.needsComparison(heard: heard("ur", 0.97), spoken: mine))
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("ur", 0.97), spoken: ["en", "ur", "hi"], scores: [:]), "ur")
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("ur", 0.97), spoken: ["en"], scores: [:]), "ur")
+    }
+
+    func testOtherRelativesGetTheMarginOnlyWhenWhisperIsUnsure() {
+        for code in ["ne", "mr", "pa"] {
+            XCTAssertEqual(LanguagePlan.choose(heard: heard(code, 0.6), spoken: mine, scores: ["hi": 0.90, "ta": 0.94]), "hi")
+            XCTAssertEqual(LanguagePlan.choose(heard: heard(code, 0.95), spoken: mine, scores: [:]), code)
+        }
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("kn", 0.6), spoken: mine, scores: ["te": 0.90, "ta": 0.80, "hi": 0.94]), "te", "the relative that fits best")
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("ml", 0.6), spoken: mine, scores: ["te": 0.80, "ta": 0.90, "hi": 0.94]), "ta")
+        XCTAssertEqual(LanguagePlan.choose(heard: heard("kn", 0.6), spoken: mine, scores: ["te": 0.80, "ta": 0.70, "hi": 0.94]), "hi")
+    }
+
+    func testWhatIsComparedAndInWhichOrder() {
+        func steps(_ code: String, _ spoken: [String]? = nil) -> [[String]] {
+            let order = LanguagePlan.comparison(heard: heard(code, 0.6), spoken: spoken ?? mine)
+            return [order.first, order.others]
+        }
+        XCTAssertEqual(steps("ta"), [["ta"], ["en", "hi", "te"]], "an Indian language: the Indian ones and English")
+        XCTAssertEqual(steps("ur"), [["hi"], ["en", "ta", "te"]])
+        XCTAssertEqual(steps("kn"), [["te", "ta"], ["en", "hi"]])
+        XCTAssertEqual(steps("de"), [["de"], ["en", "hi", "ta", "te", "fr"]])
+        XCTAssertEqual(steps("nl"), [[], ["en", "hi", "ta", "te", "fr", "de"]])
+        XCTAssertEqual(steps("hi", ["fr", "de"]), [[], ["fr", "de"]], "none of the user's languages is Indian")
+        XCTAssertTrue(LanguagePlan.isEnough(0.95))
+        XCTAssertFalse(LanguagePlan.isEnough(0.94))
+        XCTAssertFalse(LanguagePlan.isEnough(nil))
+    }
+
+    // MARK: what is compared
+
+    /// Reproduced with Hindi and Telugu in turn, both heard as Hindi: compared together, one language won for both.
+    func testEveryUnsurePieceIsComparedOnItsOwn() {
+        let four = [SpeechPiece(start: 0, end: 2, speech: 2), SpeechPiece(start: 2, end: 4, speech: 2), SpeechPiece(start: 4, end: 6, speech: 0.1), SpeechPiece(start: 6, end: 8, speech: 2)]
+        XCTAssertEqual(LanguagePlan.unsure(pieces: four, heard: [heard("hi", 0.8), heard("hi", 0.7), heard("hi", 0.5), heard("en", 0.99)], spoken: mine), [0, 1], "not noise, and not a sure piece")
+    }
+
+    func testOneSureAnswerForSoundWithoutSpeechDoesNotCutARecording() {
+        let three = [SpeechPiece(start: 0, end: 5, speech: 5), SpeechPiece(start: 5, end: 9, speech: 0.1), SpeechPiece(start: 9, end: 14, speech: 5)]
+        XCTAssertEqual(LanguagePlan.withoutNoise(["hi", "fr", "hi"], pieces: three), ["hi", nil, "hi"])
+        XCTAssertEqual(LanguagePlan.withoutNoise(["hi", "fr", "en"], pieces: three), ["hi", "fr", "en"])
+        let spoken = three.map { SpeechPiece(start: $0.start, end: $0.end, speech: 4) }
+        XCTAssertEqual(LanguagePlan.withoutNoise(["hi", "fr", "hi"], pieces: spoken), ["hi", "fr", "hi"], "a short sentence in another language")
+    }
+
     func testAPieceWithNoWordsInAnyLanguageHasNoLanguage() {
         XCTAssertNil(LanguagePlan.choose(heard: heard("en", 0.5), spoken: mine, scores: [:]))
     }
@@ -45,7 +98,35 @@ final class LanguagePlanTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(LanguagePlan.score(ofFullJSON: json([("[_BEG_]", 0.01), (" कल", 0.9), (" सुबह", 0.4), ("[_TT_300]", 0.02)]))), 0.6, accuracy: 0.0001)
     }
 
+    /// Measured on English, Hindi, English: as German 0.953 with the Hindi left out, as English 0.823 with all of it.
+    func testSpeechWithoutTextCountsAgainstALanguage() throws {
+        func reply(_ lines: [(Int, Int, Double)]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["transcription": lines.map {
+                ["text": " word", "offsets": ["from": $0.0, "to": $0.1], "tokens": [["text": " word", "p": $0.2]]] as [String: Any]
+            }])
+        }
+        let voices = [0.0..<1.6, 2.2..<3.2, 3.9..<5.4]
+        let german = try XCTUnwrap(LanguagePlan.score(ofFullJSON: reply([(0, 1_580, 0.953), (3_260, 5_400, 0.953)]), voices: voices))
+        let english = try XCTUnwrap(LanguagePlan.score(ofFullJSON: reply([(0, 1_900, 0.823), (1_900, 3_300, 0.823), (3_300, 5_400, 0.823)]), voices: voices))
+        XCTAssertEqual(english, 0.823, accuracy: 0.0001)
+        XCTAssertGreaterThan(english - german, 0.05)
+        // whisper's times are rough: a line that is a little short still has the whole sentence.
+        XCTAssertEqual(try XCTUnwrap(LanguagePlan.score(ofFullJSON: reply([(0, 900, 0.9)]), voices: [0.2..<1.5])), 0.9, accuracy: 0.0001)
+    }
+
+    /// Measured on 12 s of a tune: "Thank you." People say ten letters or more in a second.
+    func testTwoWordsForALongSoundAreNoSpeech() throws {
+        func score(_ text: String, seconds: Double) throws -> Double? {
+            try LanguagePlan.score(ofFullJSON: JSONSerialization.data(withJSONObject: ["transcription": [["text": text, "offsets": ["from": 0, "to": Int(seconds * 1000)], "tokens": [["text": text, "p": 0.9]]]]]), voices: [0..<seconds])
+        }
+        XCTAssertNil(try score(" Thank you.", seconds: 11.8))
+        XCTAssertNotNil(try score(" Thank you.", seconds: 2))
+        XCTAssertNotNil(try score(" ठीक है", seconds: 1.5))
+    }
+
     func testInventedTextHasNoScore() throws {
+        let credit = try JSONSerialization.data(withJSONObject: ["transcription": [["text": " Sous-titrage ST' 501", "tokens": [["text": " Sous-titrage ST' 501", "p": 0.9]]]]])
+        XCTAssertNil(try LanguagePlan.score(ofFullJSON: credit))
         XCTAssertNil(try LanguagePlan.score(ofFullJSON: json([])))
         XCTAssertNil(try LanguagePlan.score(ofFullJSON: json([("...", 0.71)])), "no letters")
         XCTAssertNil(try LanguagePlan.score(ofFullJSON: json([(" *", 0.98), (" Musik", 0.98), (" *", 0.98)])))

@@ -57,6 +57,8 @@ final class LibraryController: ObservableObject {
     var isCuttingConversations: Bool { cutting.isRunning }
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var reloadTask: Task<Void, Never>?
+    /// What is known about the languages of a recording whose transcription failed, for the next attempt.
+    private var languageAnswers: [UUID: LanguageAnswers] = [:]
 
     private let rootURL: URL
     private let store: LocalLibraryStore?
@@ -72,6 +74,7 @@ final class LibraryController: ObservableObject {
         catch { store = nil; errorMessage = "Could not open the local library" }
         noteDamagedFiles([deletedEncounters.damagedFile, ConversationBoundaries(fileURL: root.appendingPathComponent("conversation-boundaries.json")).damagedFile])
         if store != nil { watchLibraryDirectory() }
+        Task.detached(priority: .utility) { LocalTranscriptionEngine.removeAbandonedFolders() }
         startup = Task {
             await reload()
             await recoverInterruptedWork()
@@ -663,7 +666,7 @@ final class LibraryController: ObservableObject {
             let transcribed: (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?)
             switch choice {
             case .local(let job):
-                transcribed = try await transcribeLocally(job: job, mediaURL: mediaURL, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
+                transcribed = try await transcribeLocally(job: job, recordingID: recording.id, mediaURL: mediaURL, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
             case .online(let backend, let spokenLanguages):
                 transcribed = try await transcribeOnline(backend, spokenLanguages: spokenLanguages, mediaURL: mediaURL, tailStart: tailStart, activity: activity)
             }
@@ -739,7 +742,7 @@ final class LibraryController: ObservableObject {
     /// Runs whisper.cpp on this Mac. With "Auto-detect" every part is written in the language spoken there, also in the new
     /// part of a recording that grew.
     private func transcribeLocally(
-        job: LocalTranscriptionJob, mediaURL: URL, tailStart: TimeInterval?, audioSeconds: TimeInterval?, activity: UUID
+        job: LocalTranscriptionJob, recordingID: UUID, mediaURL: URL, tailStart: TimeInterval?, audioSeconds: TimeInterval?, activity: UUID
     ) async throws -> (segments: [TranscriptSegment], language: String?, speakers: [SpeakerSpan]?) {
         var configuredJob = LocalTranscriptionJob(
             executableURL: job.executableURL,
@@ -752,8 +755,10 @@ final class LibraryController: ObservableObject {
         )
         configuredJob.spokenLanguages = job.spokenLanguages
         let finalJob = configuredJob, relay = ProgressRelay(self, activity: activity)
+        let answers = languageAnswers[recordingID] ?? LanguageAnswers()
+        languageAnswers[recordingID] = answers
         let work = Task.detached(priority: .utility) {
-            try LocalTranscriptionEngine().transcribeByLanguage(finalJob, from: tailStart ?? 0, onProgress: { step in
+            try LocalTranscriptionEngine().transcribeByLanguage(finalJob, from: tailStart ?? 0, answers: answers, onProgress: { step in
                 switch step {
                 case .detecting(let value): relay.stage("Detecting the languages"); relay.report(value)
                 case .transcribing(let value): relay.stage(nil); relay.report(value)
@@ -761,6 +766,7 @@ final class LibraryController: ObservableObject {
             }, isCancelled: { Task.isCancelled })
         }
         let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        languageAnswers[recordingID] = nil
         setStage(nil, for: activity)
         return (result.segments, result.language, nil)
     }

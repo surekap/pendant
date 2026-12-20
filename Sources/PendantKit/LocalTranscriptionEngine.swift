@@ -62,6 +62,7 @@ public enum LocalTranscriptionError: Error, Equatable, Sendable {
     case processFailed(exitStatus: Int32, stderr: String)
     case malformedTranscript
     case launchFailed(String)
+    case tooManyArguments(Int)
 }
 
 /// How far a transcription is, 0...1 in each step.
@@ -165,10 +166,43 @@ public final class LocalTranscriptionEngine {
 
     /// `body` gets an empty folder of its own, which is gone afterwards whatever happens.
     func withTemporaryFolder<T>(_ body: (URL) throws -> T) throws -> T {
-        let folder = temporaryFolder.appendingPathComponent("pendant-pieces-\(UUID().uuidString)", isDirectory: true)
+        let folder = temporaryFolder.appendingPathComponent("\(Self.folderPrefix)\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         return try body(folder)
+    }
+
+    private static let folderPrefix = "pendant-pieces-"
+
+    /// Removes the folders with sound of earlier runs that were cut off: the app was closed, or it crashed. The name of a
+    /// folder says which process made it. One whose process still runs stays. For the launch of the app.
+    public static func removeAbandonedFolders(in folder: URL = FileManager.default.temporaryDirectory) {
+        let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        for url in found where url.lastPathComponent.hasPrefix(folderPrefix) {
+            guard let created = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate else { continue }
+            let parts = url.lastPathComponent.dropFirst(folderPrefix.count).split(separator: "-")
+            let inUse: Bool
+            if parts.count == 6, let process = pid_t(parts[0]) {
+                // A number is used again after a while: a process that started later than the folder did not make it.
+                inUse = startOfProcess(process).map { $0 <= created.addingTimeInterval(1) } ?? false
+            } else {
+                inUse = created > Date(timeIntervalSinceNow: -86_400) // the first version had no number in the name
+            }
+            if !inUse { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Nil when there is no such process.
+    private static func startOfProcess(_ process: pid_t) -> Date? {
+        #if os(Linux)
+        return kill(process, 0) == 0 ? .distantPast : nil
+        #else
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+        guard sysctl(&query, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+        #endif
     }
 
     func validate(_ job: LocalTranscriptionJob) throws {
@@ -230,6 +264,8 @@ public final class FoundationLocalTranscriptionProcessRunner: LocalTranscription
     }
 
     public func run(executableURL: URL, arguments: [String], timeout: TimeInterval, maximumOutputBytes: Int, onStandardError: (@Sendable (Data) -> Void)?, isCancelled: @escaping () -> Bool) throws -> LocalTranscriptionProcessOutput {
+        // Above 4096, Process raises an Objective-C exception, which Swift cannot catch: the app would end.
+        guard arguments.count <= 4_000 else { throw LocalTranscriptionError.tooManyArguments(arguments.count) }
         let process = Process()
         let stdout = Pipe()
         let stderr = Pipe()
