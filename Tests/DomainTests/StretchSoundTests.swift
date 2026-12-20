@@ -72,21 +72,179 @@ final class StretchSoundTests: XCTestCase {
         XCTAssertEqual(LibraryRecording(title: "E", source: .systemAudio, startedAt: start).sound(in: stretch(0, 10)), .outside, "nothing is known")
     }
 
-    /// Each page starts 0.8 s later than the sound before it says. That is too little for a gap, but it adds up. So
-    /// the times at the end of the first part seem to be later in the audio than the start of the second part.
-    func testAClockThatDoesNotFitTheAudioIsNotCalledSilence() {
-        let drift = pages(10, audio: 0, wall: 0, wallStep: 2.8) + pages(10, audio: 20, wall: 60, wallStep: 2.8)
-        XCTAssertEqual(recording(drift).sound(in: stretch(24, 63), audioSeconds: 40), .unclear)
-        // The clock was set back by 30 seconds in the middle, so the recording seems to end before this.
-        let back = pages(10, audio: 0, wall: 100, wallStep: 2) + pages(10, audio: 20, wall: 90, wallStep: 2)
-        XCTAssertEqual(recording(back).sound(in: stretch(111, 117), audioSeconds: 40), .unclear)
+    // MARK: - Clocks that do not run like the audio
+
+    private struct Shape {
+        let name: String
+        let recording: LibraryRecording
+        let seconds: Double
     }
 
-    private func pages(_ count: Int, audio: Double, wall: Double, wallStep: Double) -> [(audio: Double, wall: Double)] {
+    private func pages(_ count: Int, audio: Double, wall: Double, wallStep: Double = 2) -> [(audio: Double, wall: Double)] {
         (0..<count).map { n in
             let place = Double(n)
             return (audio: audio + place * 2, wall: wall + place * wallStep)
         }
+    }
+
+    private var steady: Shape { Shape(name: "steady", recording: recording(pages(50, audio: 0, wall: 0)), seconds: 100) }
+    private var gap: Shape { Shape(name: "gap", recording: withGap, seconds: 100) }
+    /// The clock is 0.8 s ahead more with each page: too little for a gap, but it adds up.
+    private var drift: Shape {
+        Shape(name: "drift", recording: recording(pages(10, audio: 0, wall: 0, wallStep: 2.8) + pages(10, audio: 20, wall: 60, wallStep: 2.8)), seconds: 40)
+    }
+    /// The page at 20 s starts 1.3 s before the one before it ends.
+    private var step: Shape { Shape(name: "step", recording: recording(pages(10, audio: 0, wall: 0) + pages(10, audio: 20, wall: 18.7)), seconds: 40) }
+    private func setBack(_ seconds: Double) -> Shape {
+        Shape(name: "set back \(seconds)", recording: recording(pages(20, audio: 0, wall: 4_000) + pages(20, audio: 40, wall: 4_040 - seconds)), seconds: 80)
+    }
+    /// The clock is set back by 30 s, and the 10 s after that end before the latest time of the first part.
+    private var shortAfterSetBack: Shape {
+        Shape(name: "short part after set back", recording: recording(pages(20, audio: 0, wall: 4_000) + pages(5, audio: 40, wall: 4_010)), seconds: 50)
+    }
+    /// The first 4 s of sound are on pages without a time.
+    private var lateAnchor: Shape { Shape(name: "late anchor", recording: recording(pages(48, audio: 4, wall: 104)), seconds: 100) }
+    private var shapes: [Shape] { [steady, gap, drift, step, setBack(30), setBack(3_600), shortAfterSetBack, lateAnchor] }
+
+    private func selections(of shape: Shape) -> [DateInterval] {
+        let starts = shape.recording.clockAnchors.map { $0.wallTime.timeIntervalSince(start) }
+        var all = Set<Double>()
+        for anchor in starts { for shift in [-3, -0.7, -0.01, 0, 0.4, 1.1, 1.9] { all.insert(anchor + shift) } }
+        return all.flatMap { from in [1, 1.3, 2.6, 7.5, 24, 61, 4_000].map { stretch(from, from + $0) } }
+    }
+
+    func testEveryMomentOfARangeIsInTheSelection() {
+        for shape in shapes {
+            var accepted = 0
+            for selection in selections(of: shape) {
+                guard case .range(let from, let to) = shape.recording.sound(in: selection, audioSeconds: shape.seconds) else { continue }
+                accepted += 1
+                XCTAssertLessThanOrEqual(to, shape.seconds)
+                // The clock is a straight line inside each page, so the ends of each page are enough.
+                let edges = shape.recording.clockAnchors.map(\.audioOffset).filter { $0 > from && $0 < to }
+                let moments = [from, to - 0.0001] + edges + edges.map { $0 - 0.0001 }
+                let outside = moments.filter { moment in
+                    let time = shape.recording.wallClock(atOffset: moment)
+                    return time.timeIntervalSince(selection.start) < -0.05 || time.timeIntervalSince(selection.end) > 0.05
+                }
+                if !outside.isEmpty { return XCTFail("\(shape.name): \(selection) gives \(from)-\(to), outside at \(outside)") }
+            }
+            XCTAssertGreaterThan(accepted, 50, shape.name)
+        }
+    }
+
+    /// A range leaves out at most 2 seconds of the selected sound, and the reason is true when there is none.
+    func testNoSelectedSoundIsLeftOutInSilence() {
+        for shape in shapes {
+            let moments = stride(from: 0.125, to: shape.seconds, by: 0.25).map { ($0, shape.recording.wallClock(atOffset: $0)) }
+            // One sample wider, because the second place can be shorter than the time between two samples.
+            func twoPlaces(_ selection: DateInterval) -> Bool {
+                let near = moments.filter { $0.1.timeIntervalSince(selection.start) > -0.25 && $0.1.timeIntervalSince(selection.end) < 0.25 }.map(\.0)
+                return zip(near, near.dropFirst()).contains { $1 - $0 > 0.3 }
+            }
+            for selection in selections(of: shape) {
+                let selected = moments.filter { selection.start <= $0.1 && $0.1 <= selection.end }.map(\.0)
+                let sound = shape.recording.sound(in: selection, audioSeconds: shape.seconds)
+                let fits: Bool = switch sound {
+                case .range(let from, let to): Double(selected.count { $0 < from || $0 > to }) * 0.25 <= 2.25
+                case .noSound, .outside: selected.count <= 1
+                case .tooShort: Double(selected.count) * 0.25 <= 1.25
+                case .unclear: twoPlaces(selection)
+                }
+                if !fits { return XCTFail("\(shape.name): \(selection) gives \(sound), selected \(selected.count) moments") }
+            }
+        }
+    }
+
+    func testSteadyRecordingsAndRealGapsGiveTheSameRangesAsBefore() {
+        func before(_ time: Double, gap: Bool) -> Double {
+            guard gap else { return min(max(time, 0), 100) }
+            return time < 50 ? max(time, 0) : time < 73 ? 50 : min(time - 23, 100)
+        }
+        for (shape, hasGap) in [(steady, false), (gap, true)] {
+            for selection in selections(of: shape) {
+                let from = before(selection.start.timeIntervalSince(start), gap: hasGap), to = before(selection.end.timeIntervalSince(start), gap: hasGap)
+                let sound = shape.recording.sound(in: selection, audioSeconds: 100)
+                if to - from > 1.01 { check(sound, from, to) } else if to - from < 0.99, case .range = sound { XCTFail("\(selection)") }
+            }
+        }
+    }
+
+    func testADriftingClockIsFollowedPageByPage() {
+        // Page 7 is at 19.6-21.6 on the clock, and at 14-16 in the audio.
+        check(drift.recording.sound(in: stretch(20, 24), audioSeconds: 40), 14.4, 17.6)
+        check(drift.recording.sound(in: stretch(24, 63), audioSeconds: 40), 17.6, 22.2)
+    }
+
+    func testAnOverlapOfPagesGivesTheNarrowerRange() {
+        // 19 s on the clock is at 19 s and at 20.3 s in the audio.
+        check(step.recording.sound(in: stretch(19, 30), audioSeconds: 40), 20.3, 31.3)
+        check(step.recording.sound(in: stretch(10, 19.5), audioSeconds: 40), 10, 19.5)
+        check(step.recording.sound(in: stretch(10, 30), audioSeconds: 40), 10, 31.3)
+    }
+
+    func testAClockThatWasSetBackIsOnlyClearWhereEachTimeIsUnique() {
+        let back = setBack(30).recording // 4000-4040, then 4010-4050
+        XCTAssertEqual(back.sound(in: stretch(4_015, 4_030), audioSeconds: 80), .unclear)
+        XCTAssertEqual(back.sound(in: stretch(4_015, 4_016.5), audioSeconds: 80), .unclear, "two short places, 30 s from each other")
+        check(back.sound(in: stretch(4_002, 4_008), audioSeconds: 80), 2, 8)
+        check(back.sound(in: stretch(4_042, 4_049), audioSeconds: 80), 72, 79)
+        XCTAssertEqual(back.sound(in: stretch(3_000, 5_000), audioSeconds: 80), .range(from: 0, to: 80))
+        let hour = setBack(3_600).recording // 4000-4040, then 440-480
+        check(hour.sound(in: stretch(445, 460), audioSeconds: 80), 45, 60)
+        XCTAssertEqual(hour.sound(in: stretch(1_000, 1_100), audioSeconds: 80), .noSound)
+    }
+
+    func testSoundBeforeTheFirstAnchorHasTheTimeThatItShows() {
+        check(lateAnchor.recording.sound(in: stretch(101, 110), audioSeconds: 100), 1, 10)
+    }
+
+    func testAnOffsetFoundForATimeShowsThatTime() {
+        for shape in shapes {
+            for offset in stride(from: 0.1, to: shape.seconds, by: 0.7) {
+                let time = shape.recording.wallClock(atOffset: offset)
+                for edge in [RangeEdge.start, .end] {
+                    guard let found = shape.recording.audioOffset(atWallClock: time, edge: edge, audioSeconds: shape.seconds) else { return XCTFail(shape.name) }
+                    let shown = shape.recording.wallClock(atOffset: found).timeIntervalSince(time)
+                    if abs(shown) > 0.05 { return XCTFail("\(shape.name): \(offset) comes back as \(found), off by \(shown) s") }
+                }
+            }
+        }
+    }
+
+    func testTheSpanAndTheBurstsHoldAllOfTheSound() {
+        for shape in shapes {
+            let times = stride(from: 0.0, to: shape.seconds, by: 0.5).map { shape.recording.wallClock(atOffset: $0) }
+            guard let span = shape.recording.wallSpan(audioSeconds: shape.seconds) else { XCTFail(shape.name); continue }
+            XCTAssertLessThan(abs(span.start.timeIntervalSince(times.min()!)), 0.05, shape.name)
+            XCTAssertLessThan(abs(span.end.timeIntervalSince(times.max()!)), 0.55, shape.name)
+            let bursts = shape.recording.bursts(audioSeconds: shape.seconds)
+            XCTAssertEqual(bursts.first?.audioStart, 0)
+            XCTAssertEqual(bursts.last?.audioEnd, shape.seconds)
+            for burst in bursts {
+                XCTAssertGreaterThan(burst.wallEnd, burst.wallStart, shape.name)
+                XCTAssertLessThan(abs(burst.wallEnd.timeIntervalSince(shape.recording.wallClock(atOffset: burst.audioEnd - 0.001))), 0.05, shape.name)
+            }
+        }
+        XCTAssertEqual(setBack(30).recording.bursts(audioSeconds: 80).map(\.audioStart), [0, 40])
+        XCTAssertEqual(gap.recording.bursts(audioSeconds: 100).map(\.audioStart), [0, 50])
+    }
+
+    func testPlaybackStopsWhereTheSelectionEnds() throws {
+        func play(_ shape: Shape, _ from: Double, _ to: Double?) -> [Double]? {
+            let found = shape.recording.playback(from: start.addingTimeInterval(from), through: to.map { start.addingTimeInterval($0) }, audioSeconds: shape.seconds)
+            return found.map { [$0.start, $0.stop].compactMap { $0.map { ($0 * 10).rounded() / 10 } } }
+        }
+        XCTAssertEqual(play(steady, 10, 20), [10, 20])
+        XCTAssertEqual(play(steady, 10, nil), [10])
+        XCTAssertEqual(play(steady, 10, 10.5), [10, 10.5])
+        XCTAssertEqual(play(gap, 60, 80), [50, 57])
+        XCTAssertNil(play(gap, 55, 70), "nothing to hear")
+        XCTAssertEqual(play(drift, 20, 24), [14.4, 17.6])
+        XCTAssertEqual(play(step, 19, 30), [20.3, 31.3])
+        // In the second part first, then in the first part: never a stop before the start.
+        XCTAssertEqual(play(setBack(30), 4_015, 4_030), [15, 30])
+        XCTAssertNil(play(steady, 500, nil))
     }
 
     func testTheReasonIsTrue() {

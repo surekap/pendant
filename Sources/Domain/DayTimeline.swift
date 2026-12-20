@@ -19,54 +19,66 @@ public struct Burst: Equatable, Sendable {
 public enum RangeEdge: Sendable { case start, end }
 
 public extension LibraryRecording {
-    /// The recording's bursts, in order. A new burst starts where the clock between two pages ran more than a
-    /// second ahead of the audio between them. `audioSeconds` is the length of the audio file when known.
-    func bursts(audioSeconds: TimeInterval? = nil) -> [Burst] {
-        guard let first = clockAnchors.first else {
+    /// The audio from one clock anchor to the next: inside it the clock and the audio run together. These are the steps
+    /// of `wallClock(atOffset:)`, so a time of day that is looked up in them is the time that it shows. `audioSeconds`
+    /// is the length of the audio file when known. One piece for all of the audio when there are no anchors.
+    internal func clockPieces(audioSeconds: TimeInterval? = nil) -> [Burst] {
+        guard let last = clockAnchors.last else {
             let length = audioSeconds ?? duration ?? 0
             return length > 0 ? [Burst(audioStart: 0, audioEnd: length, wallStart: startedAt, wallEnd: startedAt.addingTimeInterval(length))] : []
         }
+        let audioEnd = Swift.max(audioSeconds ?? (last.audioOffset + 1.5), last.audioOffset)
+        return clockAnchors.indices.compactMap { index in
+            let anchor = clockAnchors[index], isLast = index == clockAnchors.count - 1
+            // Audio before the first anchor has that anchor's clock.
+            let start = index == 0 ? Swift.min(0, anchor.audioOffset) : anchor.audioOffset
+            let end = isLast ? audioEnd : clockAnchors[index + 1].audioOffset
+            guard end > start || isLast else { return nil }
+            return Burst(audioStart: start, audioEnd: end, wallStart: anchor.wallTime.addingTimeInterval(start - anchor.audioOffset),
+                         wallEnd: anchor.wallTime.addingTimeInterval(end - anchor.audioOffset))
+        }
+    }
+
+    /// The recording's bursts, in order. A new burst starts where the clock between two pages ran more than a second
+    /// ahead of the audio between them, or more than a second behind it. Inside a burst the clock can still drift, so
+    /// bursts are for drawing: `audioOffset(atWallClock:)` and `sound(in:)` follow the clock page by page.
+    func bursts(audioSeconds: TimeInterval? = nil) -> [Burst] {
         var result: [Burst] = []
-        var start = first
-        for (previous, next) in zip(clockAnchors, clockAnchors.dropFirst()) {
-            let audio = next.audioOffset - previous.audioOffset
-            let wall = next.wallTime.timeIntervalSince(previous.wallTime)
-            if wall - audio > 1 {
-                result.append(Burst(audioStart: start.audioOffset, audioEnd: next.audioOffset, wallStart: start.wallTime,
-                                    wallEnd: previous.wallTime.addingTimeInterval(audio)))
-                start = next
+        for piece in clockPieces(audioSeconds: audioSeconds) {
+            if let burst = result.last, abs(piece.wallStart.timeIntervalSince(burst.wallEnd)) <= 1 {
+                result[result.count - 1] = Burst(audioStart: burst.audioStart, audioEnd: piece.audioEnd, wallStart: burst.wallStart, wallEnd: piece.wallEnd)
+            } else {
+                result.append(piece)
             }
         }
-        let last = clockAnchors[clockAnchors.count - 1]
-        let audioEnd = Swift.max(audioSeconds ?? (last.audioOffset + 1.5), last.audioOffset)
-        result.append(Burst(audioStart: start.audioOffset, audioEnd: audioEnd, wallStart: start.wallTime,
-                            wallEnd: last.wallTime.addingTimeInterval(audioEnd - last.audioOffset)))
         return result
     }
 
-    /// First sound to last sound on the clock; nil when nothing is known.
+    /// The earliest to the latest sound on the clock, also when the clock was set back; nil when nothing is known.
     func wallSpan(audioSeconds: TimeInterval? = nil) -> DateInterval? {
-        let all = bursts(audioSeconds: audioSeconds)
-        guard let first = all.first, let last = all.last, last.wallEnd >= first.wallStart else { return nil }
-        return DateInterval(start: first.wallStart, end: last.wallEnd)
+        let pieces = clockPieces(audioSeconds: audioSeconds)
+        guard let start = pieces.map(\.wallStart).min(), let end = pieces.map(\.wallEnd).max(), end >= start else { return nil }
+        return DateInterval(start: start, end: end)
     }
 
-    /// The position in the audio of a time of day: the inverse of `wallClock(atOffset:)`. A time in a gap between
-    /// bursts has no audio, so a start edge moves to the next burst and an end edge back to the previous one; a time
+    /// The position in the audio of a time of day: the inverse of `wallClock(atOffset:)`. A time without sound has no
+    /// audio, so a start edge moves to the next sound on the clock and an end edge back to the previous one; a time
     /// before the recording clamps a start edge to the beginning and one after it clamps an end edge to the end.
-    /// A range edge that falls entirely outside the recording gives nil.
+    /// A range edge that falls entirely outside the recording gives nil. Where the clock was behind the audio, a time can
+    /// be in two places: this gives the first. For a range use `sound(in:)`, which knows when that is not certain.
     func audioOffset(atWallClock time: Date, edge: RangeEdge, audioSeconds: TimeInterval? = nil) -> TimeInterval? {
-        let all = bursts(audioSeconds: audioSeconds)
-        guard let first = all.first, let last = all.last else { return nil }
-        if time < first.wallStart { return edge == .start ? first.audioStart : nil }
-        if time > last.wallEnd { return edge == .end ? last.audioEnd : nil }
-        for (index, burst) in all.enumerated() {
-            if time <= burst.wallEnd { // inside this burst, or in the gap before it
-                if time >= burst.wallStart { return burst.audioStart + time.timeIntervalSince(burst.wallStart) }
-                return edge == .start ? burst.audioStart : all[index - 1].audioEnd
-            }
+        let pieces = clockPieces(audioSeconds: audioSeconds)
+        if let piece = pieces.first(where: { $0.wallStart <= time && time < $0.wallEnd }) {
+            return piece.audioStart + time.timeIntervalSince(piece.wallStart)
         }
-        return last.audioEnd
+        switch edge {
+        case .start:
+            if let next = pieces.filter({ $0.wallStart >= time }).min(by: { $0.wallStart < $1.wallStart }) { return next.audioStart }
+            return pieces.filter { $0.wallEnd == time }.map(\.audioEnd).max() // the very end of the sound
+        case .end:
+            return pieces.filter { $0.wallEnd <= time }.max { $0.wallEnd < $1.wallEnd }?.audioEnd
+                ?? pieces.filter { $0.wallStart == time }.map(\.audioStart).min()
+        }
     }
 }
 

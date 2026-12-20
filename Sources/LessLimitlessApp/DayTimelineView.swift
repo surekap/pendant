@@ -206,20 +206,19 @@ struct DayTimelineView: View {
     private func play(from start: Date? = nil) {
         guard let time = start ?? playhead ?? selection?.start, let block = block(at: time) else { return }
         let recording = block.recording
+        let end = selection.flatMap { $0.contains(time) ? $0.end : nil }
+        guard let range = recording.playback(from: time, through: end, audioSeconds: audioSeconds[recording.id]) else {
+            if playback.isPlaying { playback.toggle() } // no sound from there to the end of the selection
+            return
+        }
         Task {
             guard let url = await library.mediaURL(for: recording) else { return }
             if playingID != recording.id {
                 playback.load(url)
                 playingID = recording.id
             }
-            let seconds = audioSeconds[recording.id]
-            guard let offset = recording.audioOffset(atWallClock: time, edge: .start, audioSeconds: seconds) else { return }
-            if let selection, selection.contains(time) || time == selection.end {
-                stopAt = recording.audioOffset(atWallClock: selection.end, edge: .end, audioSeconds: seconds)
-            } else {
-                stopAt = nil
-            }
-            playback.seek(to: offset)
+            stopAt = range.stop
+            playback.seek(to: range.start)
             if !playback.isPlaying { playback.toggle() }
         }
     }
