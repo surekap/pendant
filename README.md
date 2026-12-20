@@ -9,18 +9,57 @@
 ![Transcription](https://img.shields.io/badge/transcription-whisper.cpp-green)
 ![Status](https://img.shields.io/badge/status-active%20development-yellow)
 
+</div>
+
+Pendant is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app.
+
+## What is different from Less Limitless
+
+This list compares Pendant with Less Limitless 0.2.6, the version it was forked from. See also [every change in the code](https://github.com/surekap/pendant/compare/main...pendant).
+
+**New**
+
+- **Automatic sync.** The app reconnects to your pendant when it is in range and syncs in the background, also with the window closed.
+- **Menu bar status.** The icon shows if the pendant is connected, syncing, out of range or has a problem. The app can start at login, and it can alert you when syncing has stopped.
+- **"This is me".** Mark your own voice once. The app then knows which lines are yours, also after you change the name.
+- **More careful voice guesses.** The export marks a name that the app only guessed. If two known voices are too much alike, the app leaves the name empty.
+- **Transcript export for other programs.** `lesslimitless export` gives finished pendant transcripts as JSON.
+
+**Safer with your recordings**
+
+- The pendant is told to free storage only up to the pages that are checked and fully written to the Mac's disk. Encrypted or missing pages stop it. The setting is off at first, and the app asks before it turns on.
+- Silent or encrypted audio is never deleted automatically.
+- A delete removes only the audio that you saw. New speech that arrives meanwhile stays as its own recording.
+- A cut or a merge keeps names and hidden lines with the correct words.
+- Only one copy of the app can use a library at a time.
+
+**Fixed**
+
+- A conversation that grows while it is transcribed is now transcribed to its end.
+- A long backlog on the pendant is read to its end.
+- A recording starts at its first sound, and the language of short clips is detected better.
+- "Last sync" and sync problems are reported correctly, also when pages are missing.
+- A broken pairing gets an explanation.
+
+**Removed or changed**
+
+- The in-app updater and the release process are removed. You build the app yourself.
+- The app has its own name, bundle identifier and library folder.
+
+> [!IMPORTANT]
+> This is an unofficial, personal project. It has no connection to Limitless, and it comes with no warranty and no promise of support. Keep your own backup of `~/Library/Application Support/Pendant`. Leave **Free pendant storage after syncing** off until you have checked that your recordings are complete on the Mac. A reset of the pendant erases all recordings on it.
+>
+> Ask the people around you before you record them. The law on this differs between places.
+
+<div align="center">
+
 <img src="docs/screenshot.png" alt="The Library: recordings in Swedish and English, each with its summary" width="820">
 
 <img src="docs/screenshot-recording.png" alt="A recording: summary, decisions, action items with owners and open questions" width="820">
 
 </div>
 
-Pendant is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app. The screenshots above are from the original app.
-
-> [!IMPORTANT]
-> This is an unofficial, personal project. It has no connection to Limitless, and it comes with no warranty and no promise of support. Keep your own backup of `~/Library/Application Support/Pendant`. Leave **Free pendant storage after syncing** off until you have checked that your recordings are complete on the Mac. A reset of the pendant erases all recordings on it.
->
-> Ask the people around you before you record them. The law on this differs between places.
+The screenshots are from the original app.
 
 Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
 
@@ -95,7 +134,7 @@ sudo dnf install swift-lang opus-devel   # Debian/Ubuntu: libopus-dev + a Swift 
 
 ## Build
 
-Get the source first. `pendant` is the branch of this app. `main` is the original app at the point of the fork, without changes.
+Get the source first. `pendant` is the branch of this app. `main` is the original app, without changes.
 
 ```sh
 git clone --branch pendant https://github.com/surekap/pendant.git

@@ -4,6 +4,10 @@ This is a fork of the Less Limitless app (see `LICENSE` for the original author)
 
 A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode project), libopus, whisper.cpp, FluidAudio. There is no in-app updater. Keep features local-first and non-destructive, never call Limitless endpoints, and add tests for protocol, storage or processing changes.
 
+## Keep the list of changes current
+
+`README.md` starts with **What is different from Less Limitless**. Update it in the same commit as each change that a user can notice: a new feature, a fix, a removal or a different default. Write what the user gets, not how the code works. Change or delete a line that is no longer true. If `main` takes a newer version of the original app, change the version number in that section and delete each line that the original app now also has.
+
 ## Layout
 
 - `Sources/Domain`: recording, transcript, library, `ClockAnchor`, day timeline and voice print models (pure, tested).
