@@ -30,12 +30,13 @@ final class StretchPlanTests: XCTestCase {
         return plan
     }
 
-    private func check(_ outcome: StretchOutcome, _ cutStart: Double?, _ cutEnd: Double?, outside: Double = 0, kept: Double = 0, line: UInt = #line) throws {
+    private func check(_ outcome: StretchOutcome, _ cutStart: Double?, _ cutEnd: Double?, outside: Double = 0, keptAtStart: Double = 0, keptAtEnd: Double = 0, line: UInt = #line) throws {
         let plan = try plan(outcome, line: line)
         XCTAssertEqual(plan.cutStart ?? -1, cutStart ?? -1, accuracy: 0.0001, "start", line: line)
         XCTAssertEqual(plan.cutEnd ?? -1, cutEnd ?? -1, accuracy: 0.0001, "end", line: line)
         XCTAssertEqual(plan.outside, outside, accuracy: 0.0001, "outside", line: line)
-        XCTAssertEqual(plan.kept, kept, accuracy: 0.0001, "kept", line: line)
+        XCTAssertEqual(plan.keptAtStart, keptAtStart, accuracy: 0.0001, "kept at the start", line: line)
+        XCTAssertEqual(plan.keptAtEnd, keptAtEnd, accuracy: 0.0001, "kept at the end", line: line)
     }
 
     // MARK: - One limit
@@ -94,11 +95,89 @@ final class StretchPlanTests: XCTestCase {
 
     // MARK: - Pages
 
+    func testEachEdgeGoesToTheNearestPage() throws {
+        let (recording, audio) = pendant([(40, 0)])
+        func at(_ from: Double, _ to: Double) -> StretchOutcome { recording.plan(for: stretch(from, to), audio: audio) }
+        try check(at(10.4, 11.4), 10.5, 12, outside: 0.6, keptAtStart: 0.1)
+        try check(at(10.6, 11.8), 10.5, 12, outside: 0.3)
+        try check(at(9.75, 14.25), 10.5, 13.5, keptAtStart: 0.75, keptAtEnd: 0.75) // a half takes less
+        try check(at(0.5, 10.5), nil, 10.5, outside: 0.5)
+        try check(at(0.9, 10.5), 1.5, 10.5, keptAtStart: 0.6)
+        try check(at(30, 59.5), 30, nil, outside: 0.5)
+        try check(at(30, 58.9), 30, 58.5, keptAtEnd: 0.4)
+    }
+
+    func testRoundingTakesNoSoundFromTheOtherSideOfAGap() throws {
+        let (recording, audio) = pendant([(10, 0), (10, 3_600)]) // 0-15 s and 15-30 s of the audio
+        func at(_ from: Double, _ to: Double) -> StretchOutcome { recording.plan(for: stretch(from, to), audio: audio) }
+        try check(at(3, 14.9), 3, 15, outside: 0.1)
+        try check(at(3_600.1, 3_609), 15, 24, outside: 0.1)
+        try check(at(14.5, 3_609), 15, 24, keptAtStart: 0.5)
+        try check(at(3, 3_600.5), 3, 15, keptAtEnd: 0.5)
+        let before = try plan(at(3, 3_600.5))
+        XCTAssertEqual(before.end.timeIntervalSince(start), 15, accuracy: 0.001)
+        let after = try plan(at(14.5, 3_609))
+        XCTAssertEqual(after.start.timeIntervalSince(start), 3_600, accuracy: 0.001)
+        XCTAssertEqual(at(14.4, 3_600.6), .refused(.lessThanOnePage))
+    }
+
+    /// An edge moves by at most half of its page, but for the snap, and at least half of what goes was selected.
+    func testNoEdgeMovesFarForAnyPageLength() {
+        let lengths: [[Double]] = [[0.5], [0.8], [1.5], [2], [3], [5], [1.5, 0.3], [1.5, 1.5, 0.7, 1.2], [0.04]]
+        for cycle in lengths {
+            for gapAfter in [nil, 3, 8] as [Int?] {
+                var recording = LibraryRecording(title: "P", source: .pendant(deviceName: "P"), mediaRelativePath: "x.wav", startedAt: start)
+                var edges = [0.0], wall = 0.0
+                for page in 0..<(cycle == [0.04] ? 200 : 17) {
+                    if page == gapAfter { wall += 500 }
+                    recording.clockAnchors.append(ClockAnchor(audioOffset: edges.last!, wallTime: time(wall)))
+                    wall += cycle[page % cycle.count]
+                    edges.append(edges.last! + cycle[page % cycle.count])
+                }
+                let seconds = edges.last!, gap = gapAfter.map { edges[$0] }
+                let audio = StretchAudio(seconds: seconds, pageStarts: Array(edges.dropLast()))
+                var accepted = 0
+                for from in stride(from: 0.0, to: seconds, by: 0.13) {
+                    for length in [1, 1.1, 1.6, 2.4, 4.7, 11, 30] where from + length <= seconds {
+                        let to = from + length
+                        // From the sound at `from` to the sound just before `to`, on the clock.
+                        let interval = DateInterval(start: recording.wallClock(atOffset: from + 0.00001), end: recording.wallClock(atOffset: to - 0.00001))
+                        guard case .plan(let plan) = recording.plan(for: interval, audio: audio) else { continue }
+                        accepted += 1
+                        let name = "\(cycle) gap \(gapAfter ?? -1): \(from)-\(to) gives \(plan.from)-\(plan.to)"
+                        func check(_ edge: Double, _ moved: Double, atTheEdge: Bool, leftOver: (Double) -> Double) {
+                            let page = edges.lastIndex { $0 <= edge + 0.0001 }.map { min($0, edges.count - 2) } ?? 0
+                            let half = (edges[page + 1] - edges[page]) / 2
+                            if abs(moved - edge) <= half + 0.01 { return }
+                            let near = edges.min { abs($0 - edge) < abs($1 - edge) }!
+                            let sameBurst = gap.map { (near < $0) == (moved < $0) } ?? true
+                            XCTAssertTrue(atTheEdge && leftOver(near) < 1 && sameBurst, name)
+                        }
+                        check(from, plan.from, atTheEdge: plan.from == 0) { $0 }
+                        check(to, plan.to, atTheEdge: plan.to == seconds) { seconds - $0 }
+                        let selected = min(to, plan.to) - max(from, plan.from)
+                        XCTAssertGreaterThanOrEqual(selected, plan.seconds / 2 - 0.01, name)
+                        for cut in plan.cutTimes { XCTAssertTrue(edges.contains { abs($0 - cut) < 0.000001 }, name) }
+                    }
+                }
+                XCTAssertGreaterThan(accepted, 20, "\(cycle)")
+            }
+        }
+    }
+
+    func testAStretchThatIsMostlyOutsideIsRefused() {
+        let (recording, _) = pendant([(4, 0)])
+        var long = recording
+        long.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: start)]
+        XCTAssertEqual(long.plan(for: stretch(6, 7), audio: StretchAudio(seconds: 15, pageStarts: [0, 5, 8, 11])), .refused(.mostlyOutside))
+        XCTAssertEqual(capture(2.9).plan(for: stretch(0.95, 1.95), audio: StretchAudio(seconds: 2.9)), .refused(.mostlyOutside))
+    }
+
     func testAStretchInsideOnePageIsRefusedBeforeTheDialog() {
         let (recording, audio) = pendant([(40, 0)])
         for action in [StretchSound.Action.cut, .delete] {
-            XCTAssertEqual(recording.plan(for: stretch(10.6, 11.8), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
-            XCTAssertEqual(recording.plan(for: stretch(0, 1.2), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
+            XCTAssertEqual(recording.plan(for: stretch(11.3, 12.4), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
+            XCTAssertEqual(recording.plan(for: stretch(1, 2.1), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
         }
         let (one, page) = pendant([(1, 0)])
         XCTAssertEqual(one.plan(for: stretch(0, 1), audio: StretchAudio(seconds: 3, pageStarts: page.pageStarts)).problem(for: .delete), StretchOutcome.onePageProblem)
@@ -108,7 +187,7 @@ final class StretchPlanTests: XCTestCase {
     func testThePlanHasTheRealEdges() throws {
         let (recording, audio) = pendant([(40, 0)])
         let plan = try plan(recording.plan(for: stretch(10.6, 20), audio: audio))
-        try check(.plan(plan), 10.5, 19.5, outside: 0.1, kept: 0.5)
+        try check(.plan(plan), 10.5, 19.5, outside: 0.1, keptAtEnd: 0.5)
         XCTAssertEqual(plan.seconds, 9, accuracy: 0.0001)
         XCTAssertEqual(plan.start.timeIntervalSince(start), 10.5, accuracy: 0.001)
         XCTAssertEqual(plan.end.timeIntervalSince(start), 19.5, accuracy: 0.001)
@@ -129,9 +208,9 @@ final class StretchPlanTests: XCTestCase {
         let (recording, audio) = pendant([(40, 0)])
         XCTAssertEqual(try plan(recording.plan(for: stretch(10.6, 20), audio: audio)).deleteMessage,
                        "9.0 s of sound, and the transcript lines in it, are removed permanently. This takes 0.1 s of sound outside your selection. The last 0.5 s of your selection stay. This can't be undone. What is left stays in the library.")
-        let whole = recording.plan(for: stretch(1.2, 59.8), audio: audio)
+        let whole = recording.plan(for: stretch(0.7, 59.8), audio: audio)
         XCTAssertEqual(try plan(whole).deleteMessage,
-                       "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently. This takes 1.4 s of sound outside your selection. This can't be undone.")
+                       "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently. This takes 0.9 s of sound outside your selection. This can't be undone.")
         XCTAssertEqual(whole.problem(for: .cut), "That is the whole recording")
         XCTAssertNil(whole.problem(for: .delete))
         XCTAssertNil(try plan(recording.plan(for: stretch(15, 30), audio: audio)).difference)

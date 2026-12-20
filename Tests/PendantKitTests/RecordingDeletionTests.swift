@@ -916,9 +916,9 @@ final class RecordingDeletionTests: XCTestCase {
         let outcome = shown.plan(for: DateInterval(start: first.addingTimeInterval(1.21), end: first.addingTimeInterval(2.83)), audio: audio.stretch)
         guard case .plan(let plan) = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(plan.from, 1.2, accuracy: 0.0001)
-        XCTAssertEqual(plan.to, 2.8, accuracy: 0.0001)
+        XCTAssertEqual(plan.to, 2.84, accuracy: 0.0001)
         XCTAssertEqual(audio.cuts(at: plan.cutTimes).map(\.startSeconds), plan.cutTimes, "a cut falls exactly where the plan says")
-        XCTAssertEqual(audio.pages(from: plan.cutStart, to: plan.cutEnd), (30..<70).map(id))
+        XCTAssertEqual(audio.pages(from: plan.cutStart, to: plan.cutEnd), (30..<71).map(id))
         XCTAssertTrue(plan.isTrue(of: shown, audio: audio.stretch))
     }
 
