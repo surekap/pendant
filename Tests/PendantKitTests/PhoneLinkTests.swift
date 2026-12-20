@@ -7,6 +7,41 @@ import XCTest
 private func folder() throws -> URL { try PageFixtures.makeRoot("PhoneLink") }
 private let key = String(repeating: "0123456789abcdef", count: 4)
 
+/// Time that only `advance` moves, so that a slow computer changes nothing. All of it runs on the main actor, one piece after
+/// the other.
+@MainActor
+private final class ManualTime {
+    private let start = ContinuousClock.now
+    private var now: ContinuousClock.Instant
+    private var sleepers: [(end: ContinuousClock.Instant, wake: CheckedContinuation<Void, Never>)] = []
+
+    init() { now = start }
+
+    var seconds: TimeInterval { start.duration(to: now) / .seconds(1) }
+    /// Nothing waits any more.
+    var isQuiet: Bool { sleepers.isEmpty }
+
+    /// With the times of the app.
+    func work(_ work: @escaping @MainActor () async -> Bool) -> SpacedWork {
+        SpacedWork(settle: 15, interval: 300, retry: 900, now: { self.now },
+                   sleep: { seconds in await withCheckedContinuation { self.sleepers.append((self.now + .seconds(seconds), $0)) } }, work: work)
+    }
+
+    func advance(_ seconds: TimeInterval) async {
+        let end = now + .seconds(seconds)
+        await letOthersRun()
+        while let next = sleepers.indices.min(by: { sleepers[$0].end < sleepers[$1].end }), sleepers[next].end <= end {
+            now = sleepers[next].end
+            sleepers.remove(at: next).wake.resume()
+            await letOthersRun()
+        }
+        now = end
+    }
+
+    /// Until the work sleeps again: it takes only a few steps, and each of them is in the line of the main actor already.
+    private func letOthersRun() async { for _ in 0..<20 { await Task.yield() } }
+}
+
 /// A Mac without the app: real pages and a real library in a temporary folder.
 private struct TestMac {
     let root: URL
@@ -224,7 +259,7 @@ final class PhoneLinkServerTests: XCTestCase {
         for (bundle, _) in try bundles(Array(pages.prefix(1_500))) { _ = try await mac.pages.store(bundle) }
 
         var imports = 0
-        let work = SpacedWork(settle: 0.5, interval: 30, retry: 30) { imports += 1; return true }
+        let time = ManualTime(), work = time.work { imports += 1; return true }
         var handlers = mac.handlers
         handlers.pages = { [store = mac.pages] bundle in
             let result = try await store.store(bundle)
@@ -244,8 +279,8 @@ final class PhoneLinkServerTests: XCTestCase {
                 XCTAssertEqual(try PhoneLink.decoder.decode(PagesAnswer.self, from: data).pages, sent.map { PageAnswer(name: $0.name, sha256: $0.sha256) })
             }
         }
-        try await wait("the import") { imports > 0 }
-        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(imports, 0)
+        await time.advance(5_000)
         XCTAssertEqual(imports, 1)
         XCTAssertEqual(try PendantPageLedger(rootURL: mac.root.appendingPathComponent("RawPageVault")).recordCount, 1_600)
     }
@@ -281,22 +316,36 @@ final class PhoneLinkServerTests: XCTestCase {
     }
 
     func testPlacesForRequestsWithTheKey() async throws {
-        let mac = try TestMac()
+        let mac = try TestMac(), (opened, gate) = AsyncStream.makeStream(of: Void.self)
         var limits = PhoneLinkServer.Limits(), handlers = mac.handlers
         limits.connections = 1
-        limits.work = 0.5
-        handlers.log = { _ in try await Task.sleep(for: .seconds(3)) }
+        handlers.log = { [counts = mac.counts] text in
+            counts.logs.append(text)
+            for await _ in opened {} // until the gate opens
+        }
         let (server, port, _) = try await start(mac, limits: limits, handlers: handlers)
         async let slow = call(port, "POST", "/v1/log", body: Data("x".utf8))
-        try await wait("the slow request") { await server.openConnections == 1 }
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait("the slow request") { !mac.counts.logs.isEmpty }
         let busy = try await call(port, "GET", "/v1/hello")
         XCTAssertEqual(busy.1.statusCode, 503)
-        let late = try await slow
-        XCTAssertEqual(late.1.statusCode, 503, "the time for the work is over")
+        gate.finish()
+        let done = try await slow
+        XCTAssertEqual(done.1.statusCode, 200)
         try await wait("the end") { await server.openConnections == 0 }
         let after = try await call(port, "GET", "/v1/hello")
         XCTAssertEqual(after.1.statusCode, 200)
+    }
+
+    func testWorkThatTakesTooLongGivesItsPlaceBack() async throws {
+        let mac = try TestMac(), (opened, gate) = AsyncStream.makeStream(of: Void.self)
+        var limits = PhoneLinkServer.Limits(), handlers = mac.handlers
+        limits.work = 0.2
+        handlers.log = { _ in for await _ in opened {} }
+        let (server, port, _) = try await start(mac, limits: limits, handlers: handlers)
+        let late = try await call(port, "POST", "/v1/log", body: Data("x".utf8))
+        XCTAssertEqual(late.1.statusCode, 503)
+        try await wait("the end") { await server.openConnections == 0 }
+        gate.finish()
     }
 
     func testTheServerAsksItself() async throws {
@@ -313,16 +362,18 @@ final class PhoneLinkServerTests: XCTestCase {
 
     func testAListenerThatDoesNotAnswerIsMadeAgain() async throws {
         final class Answers: @unchecked Sendable { var list = [true, false, true, false, false], asked = 0 }
-        let mac = try TestMac(), answers = Answers()
+        let mac = try TestMac(), answers = Answers(), (opened, gate) = AsyncStream.makeStream(of: Void.self)
         var limits = PhoneLinkServer.Limits()
         limits.addressCheck = 0.1
         let (server, _, states) = try await start(mac, limits: limits) { _, _ in
             answers.asked += 1
+            if answers.asked == 5 { for await _ in opened {} } // the second failure in a row waits for the test
             return answers.list.isEmpty ? true : answers.list.removeFirst()
         }
-        try await wait("four checks") { answers.asked >= 4 }
+        try await wait("the fifth check") { answers.asked == 5 }
         let before = await server.listenersMade
         XCTAssertEqual(before, 1, "one failure is not enough")
+        gate.finish()
         try await wait("a new listener") { await server.listenersMade == 2 }
         guard case .listening(_, let port) = states.last else { return XCTFail("not listening") }
         let hello = try await call(port, "GET", "/v1/hello")
@@ -485,30 +536,51 @@ final class PhoneLinkSettingsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".old"))
     }
 
+    // MARK: SpacedWork, with the times of the app
+
     @MainActor
-    func testManyRequestsGiveOneRunAndOneMoreAtTheEnd() async throws {
-        var runs = 0
-        let work = SpacedWork(settle: 0.05, interval: 0.4, retry: 0.1) { runs += 1; return true }
-        for _ in 0..<10 { work.request(); try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(runs, 0, "more may come")
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(runs, 1)
+    func testManyRequestsGiveOneRunAndOneMoreAtTheEnd() async {
+        let time = ManualTime()
+        var runs: [TimeInterval] = []
+        let work = time.work { runs.append(time.seconds); return true }
+        for _ in 0..<10 { work.request(); await time.advance(10) } // the last one at 90 seconds
+        XCTAssertEqual(runs, [], "more may come")
+        await time.advance(50)
+        XCTAssertEqual(runs, [120], "one run for all, after the quiet time")
         work.request()
-        try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(runs, 1, "not two in one interval")
-        try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(runs, 2)
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(runs, 2)
+        await time.advance(269)
+        XCTAssertEqual(runs, [120], "not two in one interval")
+        await time.advance(100)
+        XCTAssertEqual(runs, [120, 435], "one more after the last request")
+        await time.advance(5_000)
+        XCTAssertEqual(runs, [120, 435])
+        XCTAssertTrue(time.isQuiet)
     }
 
     @MainActor
-    func testFailedWorkRunsAgain() async throws {
-        var runs = 0
-        let work = SpacedWork(settle: 0.01, interval: 0.05, retry: 0.05) { runs += 1; return runs == 3 }
+    func testRequestsThatNeverStopDoNotHoldTheWorkForEver() async {
+        let time = ManualTime()
+        var runs: [TimeInterval] = []
+        let work = time.work { runs.append(time.seconds); return true }
+        for _ in 0..<299 { work.request(); await time.advance(1) }
+        XCTAssertEqual(runs, [])
+        for _ in 0..<2_000 { work.request(); await time.advance(1) }
+        XCTAssertEqual(runs.first, 300, "at the latest after one interval")
+        XCTAssertGreaterThan(runs.count, 2)
+        XCTAssertTrue(zip(runs, runs.dropFirst()).allSatisfy { $1 - $0 >= 300 }, "never two in one interval: \(runs)")
+        await time.advance(5_000)
+        XCTAssertTrue(time.isQuiet)
+    }
+
+    @MainActor
+    func testFailedWorkRunsAgain() async {
+        let time = ManualTime()
+        var runs: [TimeInterval] = []
+        let work = time.work { runs.append(time.seconds); return runs.count == 3 }
         work.request()
-        try await Task.sleep(for: .milliseconds(900))
-        XCTAssertEqual(runs, 3)
+        await time.advance(5_000)
+        XCTAssertEqual(runs, [15, 930, 1_845], "15 minutes and the quiet time between them, until it works")
+        XCTAssertTrue(time.isQuiet)
     }
 
     func testOneAtATime() async {

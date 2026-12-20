@@ -83,14 +83,20 @@ public actor OneAtATime {
 @MainActor
 public final class SpacedWork {
     private let settle: TimeInterval, interval: TimeInterval, retry: TimeInterval
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private let sleep: @MainActor (TimeInterval) async -> Void
     private let work: @MainActor () async -> Bool
     private var requests = 0
     private var isRunning = false
 
-    public init(settle: TimeInterval, interval: TimeInterval, retry: TimeInterval, work: @escaping @MainActor () async -> Bool) {
+    /// `now` and `sleep` are for the tests, which move the time by hand.
+    public init(settle: TimeInterval, interval: TimeInterval, retry: TimeInterval, now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+                sleep: @escaping @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }, work: @escaping @MainActor () async -> Bool) {
         self.settle = settle
         self.interval = interval
         self.retry = retry
+        self.now = now
+        self.sleep = sleep
         self.work = work
     }
 
@@ -100,17 +106,17 @@ public final class SpacedWork {
         isRunning = true
         Task {
             while requests > 0 {
-                let end = ContinuousClock.now + .seconds(interval)
+                let end = now() + .seconds(interval)
                 var seen = 0
-                while seen != requests, .now < end {
+                while seen != requests, now() < end {
                     seen = requests
-                    try? await Task.sleep(for: .seconds(settle))
+                    await sleep(settle)
                 }
                 requests = 0
                 let worked = await work()
                 if !worked { requests += 1 }
                 // Also without a new request, so that the next one keeps its distance.
-                try? await Task.sleep(for: .seconds(worked ? interval : retry))
+                await sleep(worked ? interval : retry)
             }
             isRunning = false
         }
