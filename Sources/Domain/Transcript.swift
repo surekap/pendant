@@ -184,8 +184,9 @@ extension TranscriptSegment {
 
     private static let stockPhrases: String = {
         let site = #"(https?://)?www\.[\w.-]+(/\S*)?"#
-        // Two to four words with a capital letter. One is not enough: "Captions by Friday."
-        let name = #"(?-i:\p{Lu}[\p{L}'’.-]+(\s\p{Lu}[\p{L}'’.-]+){1,3})"#
+        // Two to four words with a capital letter. One is not enough: "Captions by Friday." A full stop
+        // only follows an initial: "Captions by Friday. Thanks." is two sentences.
+        let name = #"(?-i:\p{Lu}(\.|[\p{L}'’-]+)(\s\p{Lu}(\.|[\p{L}'’-]+)){1,3})"#
         let amara = #"amara\.org([ -](community|gemeenschap|gemenskapen))?"#
         let phrases = [
             site, "dimatorzok|authorwave",

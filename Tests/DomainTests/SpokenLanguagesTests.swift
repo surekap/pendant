@@ -154,7 +154,8 @@ final class SpokenLanguagesTests: XCTestCase {
                     "Sottotitoli a cura di chi?", "Legendas por favor.", "Obrigado por assistir à reunião.", "Bedankt voor het kijken naar het voorstel.",
                     "Undertekster av god kvalitet er viktig.", "Tak for at du så på det.", "Dziękuję za oglądanie mieszkania.", "Děkuji za sledování projektu.",
                     "Köszönöm, hogy megnézte a szerződést.", "Субтитры сделал мой брат.", "Спасибо за просмотр договора.", "Υπότιτλοι χρειάζονται.", "Altyazı lazım.",
-                    "İzlediğiniz için teşekkür ederim, şimdi bütçeye geçelim.", "చూసినందుకు ధన్యవాదాలు, రేపు మాట్లాడుదాం.", "Merci d'avoir regardé, on passe au budget.", "Sous-titres par défaut."]
+                    "İzlediğiniz için teşekkür ederim, şimdi bütçeye geçelim.", "చూసినందుకు ధన్యవాదాలు, రేపు మాట్లాడుదాం.", "Merci d'avoir regardé, on passe au budget.", "Sous-titres par défaut.",
+                    "Captions by Friday. Thanks.", "Captions by Friday. Okay. Good.", "Sous-titres par Paul. Merci.", "Textning av Anna. Tack."]
         for text in said { XCTAssertEqual([line(0, 1, nil, text)].droppingKnownHallucinations().count, 1, text) }
         let invented = ["www.btistudios.com", "Subtitles by the Amara.org community", "Sous-titrage Société Radio-Canada", "Sous-titrage MFP.", "Untertitelung des ZDF für funk, 2017",
                         "Untertitel der Amara.org-Community", "Sottotitoli e revisione a cura di QTSS", "Tack för att ni tittade!", "Undertexter från Amara.org-gemenskapen"]
