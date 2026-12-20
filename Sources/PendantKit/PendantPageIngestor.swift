@@ -4,6 +4,11 @@ public struct PendantPageIngestion: Sendable {
     public let result: PendantPageIngestResult
     public let storageBuffer: PendantStorageBuffer
     public let summary: FlashPageSummary?
+    /// The hash of the bytes that arrived. It differs from the record when a person released a clash.
+    let arrivedHash: String
+    var isReleasedClash: Bool {
+        switch result { case .stored(let record), .duplicate(let record): record.rawPageHash != arrivedHash }
+    }
 }
 
 public enum PendantPageIngestorError: Error, Equatable, Sendable {
@@ -47,18 +52,19 @@ public actor PendantPageIngestor {
             logDeviceError(identity, code: buffer.pageError ?? 0, at: receivedAt)
             throw PendantPageIngestorError.deviceReportedPageError(buffer.pageError ?? 0)
         }
+        let hash = PendantPageLedger.sha256Hex(flashPage)
         let result = try ledger.ingest(flashPage, for: identity, receivedAt: receivedAt)
         if let pageError = buffer.pageError, pageError != 0 {
             try? ledger.markFailed(identity, reason: "Pendant reported flash page error \(pageError)")
-            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: nil)
+            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: nil, arrivedHash: hash)
         }
         do {
             let summary = try parser.decode(flashPage)
-            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: summary)
+            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: summary, arrivedHash: hash)
         } catch {
             // The immutable raw page remains available for a future decoder.
             try? ledger.markFailed(identity, reason: "Flash page parser rejected data")
-            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: nil)
+            return PendantPageIngestion(result: result, storageBuffer: buffer, summary: nil, arrivedHash: hash)
         }
     }
 
@@ -94,6 +100,46 @@ public actor PendantPageIngestor {
 
     /// See `PendantPageLedger.hasConflictingPages`.
     nonisolated func hasConflictingPages() throws -> Bool { try ledger.hasConflictingPages() }
+
+    /// See `PendantPageLedger.releaseConflictingPages`.
+    func releaseConflictingPages() throws -> Int { try ledger.releaseConflictingPages() }
+
+    /// The stored copy of a page that the pendant could not read this time, if there is one.
+    func storedCopy(ofFlagged pendantAllMessage: Data, deviceID: String) -> PendantPageRecord? {
+        guard let buffer = try? PendantStorageBufferParser.decode(from: pendantAllMessage),
+              let identity = try? makeIdentity(buffer, deviceID: pendantID(connected: deviceID)),
+              let record = ledger.recordToFree(for: identity), record.state != .failed,
+              // A file that a power loss cut off can have a record with the hash of its beginning.
+              let url = try? ledger.rawPageURL(for: identity), let bytes = try? Data(contentsOf: url), !bytes.isEmpty,
+              (try? parser.decode(bytes)) != nil else { return nil }
+        return record
+    }
+
+    nonisolated func holds(_ record: PendantPageRecord) -> Bool { ledger.holds(record) }
+
+    /// The note that stops freeing is kept with the pages.
+    nonisolated var freeingStop: FreeingStop { FreeingStop(folder: ledger.rootDirectory) }
+
+    /// The first page that has no good file on the disk now. `pages` holds the pages of this read by index. Not on the
+    /// actor and not on the main thread: it reads every file.
+    nonisolated func firstBadPage(in range: ClosedRange<Int>, pages: [Int: PagesOfRead.Page]) async -> PageStop? {
+        let ledger = ledger
+        return await Task.detached(priority: .userInitiated) {
+            for index in range {
+                guard let page = pages[index] else {
+                    return PageStop(index: index, reason: "the Pendant could not read this page, and there is no stored copy", isUnreadable: true)
+                }
+                let isGood = autoreleasepool {
+                    ledger.hasGoodFile(page.record) && (page.arrivedHash == page.record.rawPageHash
+                        || ledger.hasReleasedFile(page.record.identity, hash: page.arrivedHash))
+                }
+                guard page.record.identity.pageIndex == index, isGood else {
+                    return PageStop(index: index, reason: "the stored file of this page is missing or damaged")
+                }
+            }
+            return nil
+        }.value
+    }
 
     public func recordCount() -> Int { ledger.recordCount }
 

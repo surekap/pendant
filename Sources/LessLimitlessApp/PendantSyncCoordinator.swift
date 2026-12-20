@@ -23,7 +23,7 @@ final class PendantSyncCoordinator: ObservableObject {
         guard phase == nil, !library.isCuttingConversations else { return .held }
         statusText = nil
         phase = .reading
-        let read = await client.syncStoredPages { settings.freePendantStorageAfterSync }
+        let read = await client.syncStoredPages(freeAfterSync: { settings.freePendantStorageAfterSync }, mayFree: { _, _ in true })
         guard let outcome = read.outcome else {
             phase = nil
             return .skipped

@@ -5,3 +5,4 @@ DerivedData/
 *.xcuserstate
 dist/
 __pycache__/
+xcuserdata/

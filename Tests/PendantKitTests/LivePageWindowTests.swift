@@ -48,6 +48,17 @@ final class LivePageWindowTests: XCTestCase {
         XCTAssertEqual(complete.verified.count, 403)
     }
 
+    func testFreedPagesLeaveTheWindow() {
+        var window = LivePageWindow()
+        for i in 10...14 { window.append(record(i)) }
+        let generation = window.generation
+        window.drop(through: 12)
+        XCTAssertTrue(window.covers(13...14, device: "mac"))
+        XCTAssertNotEqual(window.generation, generation)
+        window.drop(through: 20)
+        XCTAssertTrue(window.records.isEmpty)
+    }
+
     func testThePlanFreesOnlyWhatTheVerifiedRecordsCover() {
         let plan = LivePagePlan(verified: 10...14, outstanding: 15)
         XCTAssertEqual(plan.acknowledgement.freeing(within: plan.coverage(of: (10...14).map { record($0) })), .free(through: 14, pages: 5))

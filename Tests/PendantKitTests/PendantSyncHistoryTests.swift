@@ -58,6 +58,29 @@ final class PendantSyncHistoryTests: XCTestCase {
         XCTAssertNil(old.firstMissingPage)
     }
 
+    func testTheCleanupReportSaysWhyPagesStay() {
+        var check = PendantStorageCheck(requestedThrough: 6, requestedCount: 2, usedBefore: 5, usedAfter: 3, writeCompleted: true)
+        check.stop = PageStop(index: 7, reason: "not confirmed")
+        XCTAssertEqual(check.message, "Pendant reports 2 fewer pages in use (2 pages submitted for cleanup). "
+            + "Page 7 and every later page stay on the Pendant: not confirmed.")
+    }
+
+    func testTheResultOfATestSaysWhatHappened() {
+        let refused = FreeingTestResult(askedThrough: 9, check: PendantStorageCheck(skippedReason: "page 9 is not one of the checked pages 1 to 4"), details: "")
+        XCTAssertFalse(refused.sent)
+        XCTAssertTrue(refused.message.contains("page 9 is not one of"))
+        let notRun = FreeingTestResult(askedThrough: 9, check: nil, details: "Pendant unavailable or already syncing.")
+        XCTAssertFalse(notRun.sent)
+        XCTAssertEqual(notRun.message, "Nothing was freed. Pendant unavailable or already syncing.")
+        let done = FreeingTestResult(askedThrough: 6, check: PendantStorageCheck(requestedThrough: 6, requestedCount: 2, usedBefore: 5, usedAfter: 3,
+                                                                              writeCompleted: true, oldestBefore: 5, oldestAfter: 7, outcome: .exact), details: "")
+        XCTAssertTrue(done.wentAsAsked)
+        XCTAssertFalse(refused.wentAsAsked)
+        XCTAssertTrue(done.sent)
+        XCTAssertEqual([done.oldestBefore, done.oldestAfter, done.usedBefore, done.usedAfter], [5, 7, 5, 3])
+        XCTAssertTrue(done.message.contains("oldest page 5 before, 7 after"))
+    }
+
     func testTheMissingPagesAreSavedAndAnOldReportStillDecodes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

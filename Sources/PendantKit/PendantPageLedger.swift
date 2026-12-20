@@ -61,7 +61,6 @@ public enum PendantPageLedgerError: Error, Equatable, Sendable {
     case payloadCollision(identity: PendantPageIdentity, existingHash: String, incomingHash: String)
     case rawPageHashMismatch(expected: String, supplied: String)
     case missingPage(PendantPageIdentity)
-    case corruptRawPage(PendantPageIdentity)
     case invalidLedger
 }
 
@@ -96,6 +95,8 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// disk itself. A page can be freed only after it arrived, so `flush` needs no others.
     private var unflushed: Set<PendantPageIdentity> = []
     private var flushed: Set<PendantPageIdentity> = []
+    /// Files that were replaced since the running `flush` began: it may have handed over the old file.
+    private var rewritten: Set<PendantPageIdentity> = []
     private var recordsByIdentity: [PendantPageIdentity: PendantPageRecord] { didSet { knownDeviceIDs = nil } }
     private var knownDeviceIDs: Set<String>?
     /// How often `deviceIDs` went through all records. For the tests.
@@ -139,7 +140,9 @@ public final class PendantPageLedger: @unchecked Sendable {
         // What happened since the snapshot. A line cut short by a crash, or naming a page whose file is gone (it was
         // removed after the journal was written), is skipped.
         var lines = 0
-        if let journal = try? Data(contentsOf: journalURL) {
+        if FileManager.default.fileExists(atPath: journalURL.path) {
+            // A journal that cannot be read now is an error. It is never an empty one.
+            let journal = try Data(contentsOf: journalURL)
             journalEndsInsideALine = journal.last.map { $0 != UInt8(ascii: "\n") } ?? false
             for line in journal.split(separator: UInt8(ascii: "\n")) {
                 guard let record = try? decoder.decode(PendantPageRecord.self, from: Data(line)), (try? Self.validate(record.identity)) != nil,
@@ -175,6 +178,44 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// Pages whose name already belonged to a page with other bytes. They are kept for a person to look at, and nothing
     /// may be freed on the pendant while one is here.
     public var conflictingPagesFolder: URL { rootURL.appendingPathComponent("conflicting-pages", isDirectory: true) }
+
+    /// Where a person puts a page from `conflictingPagesFolder` after looking at it. It stays here: it can be the only copy.
+    /// While it is here and whole, the same page is not a clash when the pendant sends it again.
+    var releasedPagesFolder: URL { rootURL.appendingPathComponent("released-pages", isDirectory: true) }
+
+    /// A person accepts that the waiting pages share their numbers with other pages. Moves them to `releasedPagesFolder`
+    /// and returns how many. Moving the files there by hand does the same.
+    func releaseConflictingPages() throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        guard try hasConflictingPages() else { return 0 }
+        try FileManager.default.createDirectory(at: releasedPagesFolder, withIntermediateDirectories: true)
+        let waiting = try FileManager.default.contentsOfDirectory(at: conflictingPagesFolder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "raw" }
+        for file in waiting {
+            // The copy is on the disk itself before the waiting one goes.
+            let released = releasedPagesFolder.appendingPathComponent(file.lastPathComponent)
+            try Data(contentsOf: file).write(to: released, options: .atomic)
+            try disk.handOver(released)
+            try disk.handOver(rootURL)
+            try disk.writeOut(releasedPagesFolder)
+            try FileManager.default.removeItem(at: file)
+        }
+        return waiting.count
+    }
+
+    private func clashFileName(_ identity: PendantPageIdentity, hash: String) -> String { "\(identity.stableKey)-\(hash.prefix(12)).raw" }
+
+    private func isReleased(_ payload: Data, identity: PendantPageIdentity, hash: String) -> Bool {
+        (try? Data(contentsOf: releasedPagesFolder.appendingPathComponent(clashFileName(identity, hash: hash)))) == payload
+    }
+
+    /// The released page has a good file that is on the disk itself, also when a person moved it there by hand.
+    func hasReleasedFile(_ identity: PendantPageIdentity, hash: String) -> Bool {
+        let url = releasedPagesFolder.appendingPathComponent(clashFileName(identity, hash: hash))
+        guard (try? disk.writeOut(url)) != nil, (try? disk.writeOut(releasedPagesFolder)) != nil,
+              let bytes = try? Data(contentsOf: url, options: .uncached) else { return false }
+        return Self.sha256Hex(bytes) == hash
+    }
 
     /// One line for each page in `conflictingPagesFolder`, also after it was moved out.
     static let conflictLogName = "conflicting-pages.log"
@@ -229,7 +270,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// free pages before this has returned without an error. It can take many seconds after a long read, so it is not
     /// part of storing a page, and must not run on the main thread.
     public func flush() throws {
-        let pages = lock.withLock { unflushed }
+        let pages = lock.withLock { rewritten = []; return unflushed }
         // Pages can arrive meanwhile: the files are never changed, so only the list needs the lock.
         var folders: Set<URL> = []
         for identity in pages {
@@ -251,8 +292,28 @@ public final class PendantPageLedger: @unchecked Sendable {
         for list in lists { try disk.handOver(list) }
         // Last, because it also writes out everything above.
         try disk.writeOut(rootURL)
-        unflushed.subtract(pages)
-        flushed.formUnion(pages)
+        unflushed.subtract(pages.subtracting(rewritten))
+        flushed.formUnion(pages.subtracting(rewritten))
+    }
+
+    /// The page has a record with these bytes. Unlike `stillStored`, a page that could not be read as a page counts too.
+    func holds(_ record: PendantPageRecord) -> Bool {
+        lock.withLock { recordsByIdentity[record.identity]?.rawPageHash == record.rawPageHash }
+    }
+
+    /// The record of a page that the pendant still has but did not send whole. The next `flush` includes it.
+    func recordToFree(for identity: PendantPageIdentity) -> PendantPageRecord? {
+        lock.withLock {
+            guard let record = recordsByIdentity[identity] else { return nil }
+            if !flushed.contains(identity) { unflushed.insert(identity) }
+            return record
+        }
+    }
+
+    /// Reads the file of the page now and compares its hash with the record.
+    func hasGoodFile(_ record: PendantPageRecord) -> Bool {
+        guard holds(record), let bytes = try? Data(contentsOf: rawURL(for: record.identity), options: .uncached) else { return false }
+        return Self.sha256Hex(bytes) == record.rawPageHash
     }
 
     func stillStored(_ records: [PendantPageRecord]) -> Bool {
@@ -282,6 +343,10 @@ public final class PendantPageLedger: @unchecked Sendable {
         if let existing = recordsByIdentity[identity] {
             guard existing.rawPageHash == hash else {
                 if let completed = try completeCutOffPage(existing, with: payload, hash: hash, receivedAt: receivedAt) { return .stored(completed) }
+                if isReleased(payload, identity: identity, hash: hash) {
+                    if !flushed.contains(identity) { unflushed.insert(identity) }
+                    return .duplicate(existing)
+                }
                 try rejectClash(payload, identity: identity, existingHash: existing.rawPageHash, hash: hash, receivedAt: receivedAt)
             }
             try ensureRawPage(payload, identity: identity, hash: hash, receivedAt: receivedAt)
@@ -364,16 +429,24 @@ public final class PendantPageLedger: @unchecked Sendable {
             let existing = try Data(contentsOf: url)
             let existingHash = Self.sha256Hex(existing)
             if existingHash == hash { return }
-            // A damaged copy of this very page: its record has the hash of the page that arrived.
-            guard recordsByIdentity[identity] == nil else { throw PendantPageLedgerError.corruptRawPage(identity) }
-            // Without a record: the beginning of this page is replaced below. Any other file can be a different page.
-            if !Self.isCutOff(existing, from: payload) {
+            if recordsByIdentity[identity] != nil {
+                // A damaged copy of this very page: its record has the hash of the page that arrived, so the page repairs it.
+                // Bytes that are not the beginning of the page are kept, because nobody knows what they are.
+                if !Self.isCutOff(existing, from: payload) {
+                    let folder = rootURL.appendingPathComponent("damaged-pages", isDirectory: true)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try existing.write(to: folder.appendingPathComponent(clashFileName(identity, hash: existingHash)), options: .atomic)
+                }
+                changes += 1
+            } else if !Self.isCutOff(existing, from: payload) {
+                // Without a record: the beginning of this page is replaced below. Any other file can be a different page.
                 try rejectClash(payload, identity: identity, existingHash: existingHash, hash: hash, receivedAt: receivedAt)
             }
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try payload.write(to: url, options: .atomic)
         flushed.remove(identity)
+        rewritten.insert(identity)
     }
 
     /// After a power loss a file can hold only the beginning of its page, or nothing, and opening the ledger gives it a
@@ -384,12 +457,14 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// pendant still has the page, because `ingest` did not return, and its next arrival ends here again.
     private func completeCutOffPage(_ old: PendantPageRecord, with payload: Data, hash: String, receivedAt: Date) throws -> PendantPageRecord? {
         let url = rawURL(for: old.identity)
-        guard let stored = try? Data(contentsOf: url) else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let stored = try Data(contentsOf: url) // a read error is not a clash
         if stored != payload {
             guard Self.isCutOff(stored, from: payload), Self.sha256Hex(stored) == old.rawPageHash else { return nil }
             try payload.write(to: url, options: .atomic)
         }
         flushed.remove(old.identity)
+        rewritten.insert(old.identity)
         // A record that says "whole" beside a file that is still short could never be repaired, so this waits for the drive.
         try disk.handOver(url)
         try disk.writeOut(url.deletingLastPathComponent())
@@ -405,7 +480,7 @@ public final class PendantPageLedger: @unchecked Sendable {
     /// Keeps a page whose name belongs to another page beside that one, and then throws. The pendant sends the page again at
     /// every full read, so a copy that is already there and whole is left alone.
     private func rejectClash(_ payload: Data, identity: PendantPageIdentity, existingHash: String, hash: String, receivedAt: Date) throws -> Never {
-        let url = conflictingPagesFolder.appendingPathComponent("\(identity.stableKey)-\(hash.prefix(12)).raw")
+        let url = conflictingPagesFolder.appendingPathComponent(clashFileName(identity, hash: hash))
         if (try? Data(contentsOf: url)) != payload {
             do {
                 try FileManager.default.createDirectory(at: conflictingPagesFolder, withIntermediateDirectories: true)

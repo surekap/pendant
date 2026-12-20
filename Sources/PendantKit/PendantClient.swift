@@ -52,7 +52,7 @@ public final class PendantClient: NSObject, ObservableObject {
     public private(set) var syncPagesReceived = 0
     public private(set) var syncPagesNew = 0
     /// Pages the pendant sent flagged as unreadable (no data, error code set) during this sync. They are skipped,
-    /// not counted as failures, so they do not stop the pendant from being freed up to the last stored page.
+    /// not counted as failures. Freeing stops before such a page, unless an earlier read stored it.
     public private(set) var syncPagesFlagged = 0
     /// Encrypted pages received by the latest sync. They stay on the pendant. Reset when the next sync starts,
     /// not when this one ends, so the app can read it afterwards.
@@ -73,6 +73,9 @@ public final class PendantClient: NSObject, ObservableObject {
     @Published public private(set) var pageVaultError: String?
     private var pageStoreFailureCount = 0
     private var ackTracker = StoredPageAckTracker()
+    private var pagesOfRead = PagesOfRead()
+    /// Set at each sync with freeing on, when freeing cannot go on by itself. For the screen.
+    @Published public private(set) var freeingBlock: FreeingBlock?
     /// True once no new page has arrived for `idleThreshold`, suggesting the pendant has
     /// finished streaming its stored backlog. The device sends no explicit "done" signal.
     @Published public private(set) var isSyncIdle = false
@@ -515,26 +518,58 @@ public final class PendantClient: NSObject, ObservableObject {
     /// `outcome` is nil only when no sync ran: the pendant was not ready, one was already running, the vault could not
     /// open, the Pendant ID could not be settled, or the link changed before the read began. Otherwise it
     /// belongs to this very call, and is also stored in `lastOutcome`.
-    public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> (details: String, outcome: SyncOutcome?) {
+    /// `mayFree` gets the name of a page and the SHA-256 (small hex letters) of its bytes, which were just read from the disk.
+    /// It is asked for each page before anything is freed, two times, so it must be fast and change nothing. Pages are freed
+    /// from the oldest one on, up to the first page that `mayFree` refuses. Without it nothing is freed.
+    public func syncStoredPages(
+        freeAfterSync: @escaping @MainActor () -> Bool,
+        mayFree: @escaping @MainActor (_ page: PendantPageIdentity, _ rawPageHash: String) -> Bool = { _, _ in false }
+    ) async -> (details: String, outcome: SyncOutcome?) {
+        let read = await syncStoredPages(FreeingRequest(isWanted: freeAfterSync, mayFree: mayFree, onlyThrough: nil))
+        return (read.details, read.outcome)
+    }
+
+    /// Reads the pendant, and then frees exactly the pages up to and including `index`, or nothing. It refuses an index that is
+    /// not one of the pages that were checked from the oldest one on, and every rule of a normal sync holds too.
+    /// For the first use on a real pendant, and to end a stop (`FreeingBlock.stopped`).
+    public func testFreeing(
+        through index: Int, mayFree: @escaping @MainActor (_ page: PendantPageIdentity, _ rawPageHash: String) -> Bool
+    ) async -> FreeingTestResult {
+        let read = await syncStoredPages(FreeingRequest(isWanted: { true }, mayFree: mayFree, onlyThrough: index))
+        return FreeingTestResult(askedThrough: index, check: read.check, details: read.details)
+    }
+
+    /// A person accepts that two different pages have the same number. Both stay in the vault (`released-pages`), and the pages
+    /// can be freed again. Returns how many pages waited.
+    public func releaseConflictingPages() async throws -> Int {
+        guard let ingestor = await openVault() else { throw PendantPageLedgerError.invalidLedger }
+        return try await ingestor.releaseConflictingPages()
+    }
+
+    private func syncStoredPages(_ request: FreeingRequest) async -> (details: String, outcome: SyncOutcome?, check: PendantStorageCheck?) {
+        let freeAfterSync = request.isWanted
+        var check: PendantStorageCheck?
         guard state == .ready, let device = connectedPeripheral?.identifier, let source = dataCharacteristic,
-              !syncing else { return ("Pendant unavailable or already syncing.", nil) }
+              !syncing else { return ("Pendant unavailable or already syncing.", nil, check) }
         syncing = true
         defer { syncing = false }
-        guard let ingestor = await openVault() else { return (Self.vaultOpenProblem, nil) }
+        guard let ingestor = await openVault() else { return (Self.vaultOpenProblem, nil, check) }
         let pendantID: String
         do {
             pendantID = try await ingestor.pendantID(connected: device.uuidString)
         } catch {
             let problem = PageStoreFailure.idMessage(error)
             pageVaultError = problem
-            return (problem, nil)
+            return (problem, nil, check)
         }
         if PageStoreFailure.isIDMessage(pageVaultError) { pageVaultError = nil }
-        guard state == .ready, dataCharacteristic === source else { return ("Sync interrupted.", nil) }
+        guard state == .ready, dataCharacteristic === source else { return ("Sync interrupted.", nil, check) }
         let started = Date()
         let startTime = ProcessInfo.processInfo.systemUptime
         lastCleanup = nil
         ackTracker = StoredPageAckTracker()
+        pagesOfRead = PagesOfRead()
+        if !freeAfterSync() { freeingBlock = nil }
         syncPagesReceived = 0
         syncPagesNew = 0
         syncPagesFlagged = 0
@@ -550,7 +585,7 @@ public final class PendantClient: NSObject, ObservableObject {
         let live = await verifiedLivePlan(pendantID: pendantID, source: source, since: startTime, cleanupEnabled: freeAfterSync)
         let plan = live?.plan
         guard state == .ready, dataCharacteristic === source, !Task.isCancelled else {
-            return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: false, planTarget: nil, freeing: freeAfterSync()))
+            return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: false, planTarget: nil, freeing: freeAfterSync()), check)
         }
         let batchNeeded = plan == nil || plan?.outstanding != nil
         var batchRan = false
@@ -563,9 +598,11 @@ public final class PendantClient: NSObject, ObservableObject {
             result.oldestFlashPage = plan.verified.lowerBound
             result.newestFlashPage = plan.outstanding ?? plan.verified.upperBound
             ackTracker = plan.acknowledgement
+            pagesOfRead = PagesOfRead(live.records)
             if freeAfterSync() {
-                livePages.reset()
-                result.storage = await checkCleanup(source: source, coverage: live.coverage, isWanted: freeAfterSync)
+                result.storage = await checkCleanup(source: source, coverage: live.coverage, request: request)
+                check = result.storage
+                if let through = result.storage.requestedThrough { livePages.drop(through: Int(through)) }
                 if dataCharacteristic === source { lastCleanup = result.storage.message }
             }
         }
@@ -595,7 +632,7 @@ public final class PendantClient: NSObject, ObservableObject {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             guard let batch = report else {
-                return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: true, planTarget: nil, freeing: freeAfterSync()))
+                return ("Sync interrupted.", finishOutcome(for: result, batchNeeded: true, batchRan: true, planTarget: nil, freeing: freeAfterSync()), check)
             }
             report = nil
             result = batch
@@ -614,14 +651,15 @@ public final class PendantClient: NSObject, ObservableObject {
         result.averageIngestMilliseconds = transfer.averageIngestMilliseconds
         if plan == nil, freeAfterSync() {
             livePages.reset()
-            result.storage = await checkCleanup(source: source, coverage: syncGate.coverage, isWanted: freeAfterSync)
+            result.storage = await checkCleanup(source: source, coverage: syncGate.coverage, request: request)
+            check = result.storage
             if dataCharacteristic === source { lastCleanup = result.storage.message }
         }
         // Taken before the history is written, so pages that arrive meanwhile are not counted in this outcome.
         let outcome = finishOutcome(for: result, batchNeeded: batchNeeded, batchRan: batchRan, planTarget: plan?.verified.count, freeing: freeAfterSync())
-        guard let history else { return (result.summary + " Sync history unavailable.", outcome) }
-        do { return (try await history.append(result).summary, outcome) }
-        catch { return (result.summary + " Could not save sync history.", outcome) }
+        guard let history else { return (result.summary + " Sync history unavailable.", outcome, check) }
+        do { return (try await history.append(result).summary, outcome, check) }
+        catch { return (result.summary + " Could not save sync history.", outcome, check) }
     }
 
     /// Turns the report of the sync that just ended into its outcome, and keeps it as `lastOutcome`.
@@ -649,7 +687,7 @@ public final class PendantClient: NSObject, ObservableObject {
         lastOutcome = outcome
         // The folder is read here, one time for each sync. If it cannot be read, the cleanup text says so.
         pageVaultError = PageStoreFailure.messageAfterSync(
-            pageVaultError, succeeded: outcome.succeeded, pagesWait: (try? pageIngestor?.hasConflictingPages()) ?? false)
+            pageVaultError, succeeded: outcome.succeeded, pagesWait: pageIngestor.map { try? $0.hasConflictingPages() } ?? false)
         return outcome
     }
 
@@ -657,7 +695,7 @@ public final class PendantClient: NSObject, ObservableObject {
     /// which flash pages the pendant still holds. On any uncertainty use batch mode.
     /// The coverage holds the pages whose bytes were verified here, for the limit of the cleanup.
     private func verifiedLivePlan(pendantID: String, source: CBCharacteristic, since start: Double,
-                                  cleanupEnabled: @MainActor () -> Bool) async -> (plan: LivePagePlan, coverage: PageCoverage)? {
+                                  cleanupEnabled: @MainActor () -> Bool) async -> (plan: LivePagePlan, coverage: PageCoverage, records: [PendantPageRecord])? {
         guard !livePages.records.isEmpty, let pageIngestor else { return nil }
         checkingLivePages = true
         defer { checkingLivePages = false }
@@ -677,7 +715,7 @@ public final class PendantClient: NSObject, ObservableObject {
               fresh.totalPages == status.totalPages,
               livePages.plan(status: fresh, device: pendantID, cleanupEnabled: cleanupEnabled()) == plan,
               pageIngestor.stillStored(records) else { return nil }
-        return (plan, plan.coverage(of: records))
+        return (plan, plan.coverage(of: records), records)
     }
 
     /// Re-reads how many pages the vault holds, e.g. after a recording and its pages were deleted.
@@ -689,51 +727,32 @@ public final class PendantClient: NSObject, ObservableObject {
         }
     }
 
-    /// The only place that sends the delete command. `BeforeFreeing.decide` says whether, and up to which page.
-    private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage,
-                              isWanted: @MainActor () -> Bool) async -> PendantStorageCheck {
-        var check = PendantStorageCheck()
-        guard let pageIngestor else { check.skippedReason = "vault unavailable"; return check }
-        let upper: UInt32, pageCount: Int, firstMissing: Int?
-        switch await BeforeFreeing.decide(
-            coverage: coverage, tracker: { ackTracker },
-            isConnected: { state == .ready && dataCharacteristic === source && !Task.isCancelled },
-            isWanted: isWanted, pagesWait: { try pageIngestor.hasConflictingPages() }, flush: { try await pageIngestor.flush() }
-        ) {
-        case .free(let through, let pages, let missing):
-            (upper, pageCount, firstMissing) = (through, pages, missing)
-        case .skip(let reason, let missing):
-            check.skippedReason = reason
-            check.firstMissingPage = missing
-            return check
-        }
-        let before = storageSample.flatMap { $0.time >= syncStarted ? $0 : nil }
-        check.usedBefore = before?.used
-        check.requestedThrough = upper
-        check.requestedCount = pageCount
-        check.firstMissingPage = firstMissing
-        ackTracker = StoredPageAckTracker()
-        guard send(.deleteFlashPages(olderThanOrEqualToIndex: upper)) else { return check }
-
-        // Wait for all outstanding writes, including the last fragment of the delete.
-        // A BLE write response alone says nothing about the actual flash contents.
-        let deadline = ProcessInfo.processInfo.systemUptime + 5
-        var requestedAt: Double?
-        while state == .ready, dataCharacteristic === source, !Task.isCancelled,
-              ProcessInfo.processInfo.systemUptime < deadline {
-            if let requestedAt {
-                if let sample = storageSample {
-                    check.observe(sample, after: requestedAt, capacity: before?.total)
-                    if let drop = check.reduction, drop >= check.requestedCount { break }
-                }
-            } else if !writeInFlight && outboundQueue.isEmpty {
-                check.writeCompleted = true
-                requestedAt = ProcessInfo.processInfo.systemUptime
-                requestDeviceStatus()
-            }
-            try? await Task.sleep(for: .milliseconds(50))
+    /// The steps are in `FreeingRun`. This only gives it the facts of the read and the connection.
+    private func checkCleanup(source: CBCharacteristic, coverage: PageCoverage, request: FreeingRequest) async -> PendantStorageCheck {
+        guard let pageIngestor else { return PendantStorageCheck(skippedReason: "vault unavailable") }
+        let stop = pageIngestor.freeingStop
+        let check = await FreeingRun(link: BluetoothLink(client: self, source: source), vault: pageIngestor, stop: stop, coverage: coverage,
+                                     pages: pagesOfRead, tracker: { self.ackTracker }, request: request).run()
+        if check.requestedThrough != nil { ackTracker = StoredPageAckTracker() }
+        if stop.isSet {
+            freeingBlock = .stopped
+        } else {
+            freeingBlock = check.stop.flatMap { $0.isUnreadable == true ? .unreadablePage(index: $0.index) : nil }
         }
         return check
+    }
+
+    private struct BluetoothLink: FreeingLink {
+        let client: PendantClient
+        let source: CBCharacteristic
+        var isOpen: Bool { client.state == .ready && client.dataCharacteristic === source && !Task.isCancelled }
+        var isWritten: Bool { !client.writeInFlight && client.outboundQueue.isEmpty }
+        var status: (time: Double, status: PendantDeviceStatus)? {
+            guard let sample = client.storageSample, let status = client.deviceStatus else { return nil }
+            return (sample.time, status)
+        }
+        func askStatus() -> Bool { isOpen && client.send(.getDeviceStatus) }
+        func sendDelete(through index: UInt32) -> Bool { isOpen && client.send(.deleteFlashPages(olderThanOrEqualToIndex: index)) }
     }
 
     @discardableResult
@@ -1222,7 +1241,7 @@ extension PendantClient: CBPeripheralDelegate {
                     self.restartIdleDetection()
                     if case .stored = ingestion.result { self.storedPageCount += 1 }
                     if self.report == nil || self.report?.outstandingPage != nil {
-                        if let summary = ingestion.summary, !summary.hasEncryptedAudio {
+                        if let summary = ingestion.summary, !summary.hasEncryptedAudio, !ingestion.isReleasedClash {
                             switch ingestion.result {
                             case .stored(let record), .duplicate(let record): self.livePages.append(record)
                             }
@@ -1241,6 +1260,7 @@ extension PendantClient: CBPeripheralDelegate {
                     self.notePage(.stored, index: ingestion.storageBuffer.pageIndex)
                     // protobuf3 leaves a 0 off the wire, so the pendant's very first page has no index field; the ingestor reads it as 0 too.
                     if self.report?.outstandingPage == nil {
+                        self.pagesOfRead.note(ingestion)
                         self.ackTracker.recordStored(index: ingestion.storageBuffer.pageIndex ?? 0, summary: ingestion.summary)
                     }
                     if ingestion.summary?.hasEncryptedAudio == true { self.encryptedPagesInLastSync += 1 }
@@ -1257,14 +1277,17 @@ extension PendantClient: CBPeripheralDelegate {
                 guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                 self.livePages.reset()
                 // The pendant itself says it cannot read this page and sent none of its data, so there is
-                // nothing to store. It is not a failure of ours (the ingestor logs it), and it must not stop
-                // the pendant from being freed, or a bad block would keep the flash full for ever.
+                // nothing to store. It is not a failure of ours (the ingestor logs it). A later read may still bring it, so
+                // freeing stops before it (`firstBadPage`), unless an earlier read stored it.
                 self.restartIdleDetection()
+                let copy = await self.vaultOpener.current()?.storedCopy(ofFlagged: payload, deviceID: peripheral.identifier.uuidString)
+                guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                 if self.report != nil, received >= self.syncStarted {
                     self.syncPagesFlagged += 1
                     if let buffer = try? PendantStorageBufferParser.decode(from: payload) {
                         self.report?.note(index: buffer.pageIndex ?? 0, elapsed: received - self.syncStarted, ingestDelay: nil)
                         self.notePage(.flagged, index: buffer.pageIndex)
+                        if self.report?.outstandingPage == nil, let copy { self.pagesOfRead.noteCopy(copy) }
                     }
                 }
                 self.publishProgress(payload.count, "Skipped a page the pendant could not read")

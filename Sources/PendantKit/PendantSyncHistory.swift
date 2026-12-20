@@ -12,6 +12,15 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
     /// The first page that is not on this Mac, when that lowered the limit or left nothing to free. Nil in older reports.
     var firstMissingPage: Int?
 
+    /// The oldest page on the pendant, from its status before and after the command. Nil in older reports.
+    var oldestBefore: Int?
+    var oldestAfter: Int?
+    /// The first page that was kept because of its file or the gate. Nil in older reports.
+    var stop: PageStop?
+
+    /// What the pendant did with the command. Nil when none went out, and in older reports.
+    var outcome: FreeingOutcome?
+
     /// Nothing was freed, and the oldest page on the pendant is missing here.
     var oldestPageMissing: Bool { requestedThrough == nil && firstMissingPage != nil }
 
@@ -26,6 +35,16 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
     }
 
     var message: String {
+        if let requestedThrough, outcome == .wrong {
+            return "The Pendant did not do what it was asked, which was to free \(requestedCount) pages up to page \(requestedThrough). Freeing has stopped."
+        }
+        if requestedThrough != nil, outcome == .unknown {
+            return cleanupText + " The result is not known, so nothing more is freed until the Pendant confirms it."
+        }
+        if let stop, requestedThrough != nil {
+            return cleanupText + " Page \(stop.index) and every later page stay on the Pendant: \(stop.reason)."
+        }
+        if let stop { return cleanupText + " It is page \(stop.index)." }
         guard let firstMissingPage, !cleanupText.isEmpty else { return cleanupText }
         return cleanupText + " Page \(firstMissingPage) is not on this Mac, so it and every later page stay on the Pendant."
     }
@@ -37,6 +56,38 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
             return "Pendant reports \(reduction) fewer pages in use (\(requestedCount) pages submitted for cleanup)."
         }
         return "Cleanup unconfirmed: \(writeCompleted ? "no measured drop in pages used" : "write not confirmed")."
+    }
+}
+
+/// What `PendantClient.testFreeing` did.
+public struct FreeingTestResult: Equatable, Sendable {
+    public let askedThrough: Int
+    /// The command was given to Bluetooth. It can have had an effect even when no drop was measured.
+    public let sent: Bool
+    public let oldestBefore: Int?
+    public let oldestAfter: Int?
+    public let usedBefore: Int?
+    public let usedAfter: Int?
+    /// The pendant showed that exactly the pages that were asked for are gone. Only then may freeing be turned on.
+    public let wentAsAsked: Bool
+    public let message: String
+
+    /// `check` is nil when the sync ended before anything was decided; `details` then says why.
+    init(askedThrough: Int, check: PendantStorageCheck?, details: String) {
+        self.askedThrough = askedThrough
+        sent = check?.requestedThrough != nil
+        oldestBefore = check?.oldestBefore
+        oldestAfter = check?.oldestAfter
+        usedBefore = check?.usedBefore
+        usedAfter = check?.usedAfter
+        wentAsAsked = check?.outcome == .exact
+        func text(_ value: Int?) -> String { value.map(String.init) ?? "unknown" }
+        message = if let check, check.requestedThrough != nil {
+            "\(check.message) Asked up to page \(askedThrough): oldest page \(text(oldestBefore)) before, \(text(oldestAfter)) after; "
+                + "pages in use \(text(usedBefore)) before, \(text(usedAfter)) after."
+        } else {
+            "Nothing was freed. \(check?.message ?? details)"
+        }
     }
 }
 

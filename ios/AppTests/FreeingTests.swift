@@ -1,0 +1,131 @@
+import AVFoundation
+import Domain
+import PendantKit
+import XCTest
+@testable import Pendant
+
+enum AVAudioPlayerLength { static func of(_ file: URL) throws -> TimeInterval { try AVAudioPlayer(contentsOf: file).duration } }
+
+final class FreeingTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000), day: TimeInterval = 86_400
+
+    private func gate(_ isOn: Bool, _ trip: Bool, silence: TimeInterval? = 0, hours: Double? = 0) -> FreeingGate {
+        var settings = FreeingSettings()
+        settings.isOn = isOn
+        settings.alsoWithoutMac = trip
+        return FreeingGate(settings: settings, lastAnswer: silence.map { now.addingTimeInterval(-$0) }, usedPages: hours.map { Int($0 * 3_600 / FreeingGate.secondsOfAPage) })
+    }
+
+    func testBothSwitchesAreOffAtFirstAndTheSecondNeedsTheFirst() throws {
+        let name = "test-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var settings = FreeingSettings(defaults)
+        XCTAssertFalse(settings.isOn || settings.alsoWithoutMac)
+        settings.alsoWithoutMac = true
+        XCTAssertFalse(settings.alsoWithoutMac)
+        settings.isOn = true
+        XCTAssertFalse(settings.alsoWithoutMac)
+        settings.alsoWithoutMac = true
+        settings.save(defaults)
+        XCTAssertEqual(FreeingSettings(defaults), settings)
+        settings.isOn = false
+        XCTAssertFalse(settings.alsoWithoutMac)
+        settings.isOn = true
+        XCTAssertFalse(settings.alsoWithoutMac, "it does not come back by itself")
+    }
+
+    func testOnlyTheHashOfTheMacFreesAPage() {
+        for trip in [false, true] {
+            XCTAssertTrue(gate(true, trip).mayFree(stored: "a", confirmed: "a", at: now))
+            XCTAssertFalse(gate(true, trip).mayFree(stored: "a", confirmed: "b", at: now))
+            XCTAssertFalse(gate(true, trip).mayFree(stored: "a", confirmed: nil, at: now))
+            XCTAssertFalse(gate(false, trip).mayFree(stored: "a", confirmed: "a", at: now))
+        }
+    }
+
+    func testWithoutTheSecondSwitchAPageThatTheMacDoesNotHaveNeverPasses() {
+        for silence in [nil, 0, day, 100 * day] as [TimeInterval?] {
+            for hours in [nil, 0, 7, 1_000] as [Double?] {
+                XCTAssertFalse(gate(true, false, silence: silence, hours: hours).mayFree(stored: "a", confirmed: nil, at: now))
+                XCTAssertFalse(gate(false, true, silence: silence, hours: hours).mayFree(stored: "a", confirmed: nil, at: now))
+            }
+        }
+    }
+
+    func testTheRuleForALongTripNeedsADayWithoutTheMacAndMoreThanSixHours() {
+        func passes(_ silence: TimeInterval?, _ hours: Double?) -> Bool { gate(true, true, silence: silence, hours: hours).mayFree(stored: "a", confirmed: nil, at: now) }
+        XCTAssertTrue(passes(day, 6.1))
+        XCTAssertFalse(passes(day - 1, 6.1))
+        XCTAssertFalse(passes(day, 6))
+        XCTAssertFalse(passes(nil, 6.1), "the Mac was never there")
+        XCTAssertFalse(passes(day, nil), "the Pendant did not say how much it holds")
+        XCTAssertFalse(passes(-day, 6.1), "the clock was set back")
+    }
+
+    func testTheTestRunsOnlyWhenTheMacHasAllPagesOfTheLastRead() {
+        func decide(_ count: Int = 5, used: Int = 20, newestRead: Int = 115, isConfirmed: (Int) -> Bool) -> FreeingTestPlan.Decision {
+            FreeingTestPlan.decide(count: count, oldest: 100, used: used, newestRead: newestRead, isConfirmed: isConfirmed)
+        }
+        XCTAssertEqual(decide { $0 <= 115 }, .free(through: 104), "later pages came during the read")
+        for open in [100, 104, 105, 115] {
+            guard case .wait = decide(isConfirmed: { $0 != open }) else { return XCTFail("\(open)") }
+        }
+        guard case .wait = decide(used: 5, isConfirmed: { _ in true }) else { return XCTFail("the newest page must stay") }
+        XCTAssertEqual(decide(used: 6, isConfirmed: { _ in true }), .free(through: 104))
+        guard case .wait = decide(newestRead: 104, isConfirmed: { _ in true }) else { return XCTFail("too few were read") }
+        for count in [-1, 0, 51, 10_000] { guard case .wait = decide(count, used: 20_000, newestRead: 20_000, isConfirmed: { _ in true }) else { return XCTFail("\(count)") } }
+    }
+
+    func testARequestForATestDoesNotLastForever() {
+        let request = FreeingTestRequest(pages: 5, asked: now)
+        XCTAssertFalse(request.isOver(at: now))
+        XCTAssertFalse(request.isOver(at: now.addingTimeInterval(21_599)))
+        XCTAssertTrue(request.isOver(at: now.addingTimeInterval(21_600)))
+        XCTAssertTrue(request.isOver(at: now.addingTimeInterval(-1)), "the clock was set back")
+    }
+
+    @MainActor
+    func testTheSwitchNeedsATestAndNoStop() throws {
+        let keys = ["Phone.freeing", "Phone.freeingWithoutMac", "Phone.freeingTestPassed", "Phone.freeTestRequest"], defaults = UserDefaults.standard
+        let note = Storage.vault.appendingPathComponent("freeing-stopped.json")
+        func clean() { keys.forEach(defaults.removeObject); try? FileManager.default.removeItem(at: note) }
+        clean()
+        defer { clean() }
+        try FileManager.default.createDirectory(at: Storage.vault, withIntermediateDirectories: true)
+        func start(_ arguments: [String] = []) -> AppModel {
+            let model = AppModel(isUnlocked: { true }, request: LaunchRequest(arguments), makeUploader: { Uploader(journal: $0, makeSession: { _ in URLSession(configuration: .ephemeral) }) })
+            model.launched(forBluetooth: true)
+            return model
+        }
+        XCTAssertFalse(start(["--set-freeing", "on"]).freeing.isOn, "no test")
+        defaults.set(true, forKey: "Phone.freeing")
+        XCTAssertFalse(start().freeing.isOn, "an older app saved it without a test")
+        XCTAssertFalse(defaults.bool(forKey: "Phone.freeing"))
+        defaults.set(true, forKey: "Phone.freeingTestPassed")
+        try Data("{}".utf8).write(to: note)
+        let stopped = start(["--set-freeing", "on"])
+        XCTAssertFalse(stopped.freeing.isOn, "stopped")
+        XCTAssertNotNil(stopped.freeingProblem)
+        try FileManager.default.removeItem(at: note)
+        let good = start(["--set-freeing", "on"])
+        XCTAssertTrue(good.freeing.isOn)
+        XCTAssertFalse(good.freeing.alsoWithoutMac)
+        XCTAssertTrue(start().freeing.isOn, "it stays on")
+        XCTAssertFalse(start(["--set-freeing", "off"]).freeing.isOn)
+        let asked = start(["--free-test", "5"])
+        XCTAssertEqual(asked.freeTest?.pages, 5)
+        XCTAssertEqual(start().freeTest, asked.freeTest, "it waits over a new start")
+    }
+}
+
+final class SignatureTests: XCTestCase {
+    func testTheEndOfTheSignatureComesFromTheProfile() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let list = try PropertyListSerialization.data(fromPropertyList: ["CreationDate": start, "ExpirationDate": start.addingTimeInterval(7 * 86_400)], format: .xml, options: 0)
+        let found = try XCTUnwrap(Signature(Data([0x30, 0x82, 0xFF]) + list + Data([0xFF, 0x00])))
+        XCTAssertEqual(found.end, start.addingTimeInterval(7 * 86_400))
+        XCTAssertEqual(found.warning, start.addingTimeInterval(4 * 86_400))
+        XCTAssertEqual(Signature(start: start, end: start.addingTimeInterval(365 * 86_400)).warning, start.addingTimeInterval(351 * 86_400))
+        XCTAssertNil(Signature(Data("no profile".utf8)))
+    }
+}

@@ -229,23 +229,97 @@ final class PendantPageLedgerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), other)
     }
 
-    /// Both are the same page, so there is no second page to keep.
-    func testADamagedCopyOfTheSamePageIsNotAClash() throws {
+    /// The record has the hash of the page that arrives, so the arriving page takes the place of the damaged file.
+    func testADamagedFileIsRepairedByTheWholePage() throws {
         let root = try PageFixtures.makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let ledger = try PendantPageLedger(rootURL: root)
         let page = Data("the page".utf8), url = try ledger.rawPageURL(for: pageIdentity())
-        func expectCorrupt(_ line: UInt = #line) {
-            XCTAssertThrowsError(try ledger.ingest(page, for: pageIdentity()), line: line) {
-                XCTAssertEqual($0 as? PendantPageLedgerError, .corruptRawPage(pageIdentity()), line: line)
-            }
-        }
         _ = try ledger.ingest(page, for: pageIdentity())
-        for damaged in ["xxx", "the"] { // the record has the hash of the page that arrives
+        try ledger.flush()
+        for damaged in ["", "the", "xxx"] {
             try Data(damaged.utf8).write(to: url)
-            expectCorrupt()
+            let changes = ledger.changeCount
+            guard case .duplicate = try ledger.ingest(page, for: pageIdentity()) else { return XCTFail("the page was known") }
+            XCTAssertEqual(try Data(contentsOf: url), page, damaged)
+            XCTAssertGreaterThan(ledger.changeCount, changes, "the import must look again")
         }
         XCTAssertFalse(try ledger.hasConflictingPages())
+        // Bytes that are not the beginning of the page are kept: nobody knows what they are.
+        let kept = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("damaged-pages"), includingPropertiesForKeys: nil)
+        XCTAssertEqual(try kept.map { try Data(contentsOf: $0) }, [Data("xxx".utf8)])
+    }
+
+    func testARepairedPageIsFlushedAgain() throws {
+        final class Files: @unchecked Sendable { var names: [String] = [] }
+        let root = try PageFixtures.makeRoot(), files = Files()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root, journalCompactionThreshold: 5_000,
+                                           disk: DiskFlush(handOver: { files.names.append($0.lastPathComponent) }, writeOut: { _ in }))
+        let page = Data("the page".utf8), url = try ledger.rawPageURL(for: pageIdentity())
+        _ = try ledger.ingest(page, for: pageIdentity())
+        try ledger.flush()
+        try Data("the".utf8).write(to: url)
+        _ = try ledger.ingest(page, for: pageIdentity())
+        files.names = []
+        try ledger.flush()
+        XCTAssertTrue(files.names.contains(url.lastPathComponent))
+    }
+
+    /// A read error says nothing about the bytes, so it must not look like two different pages.
+    func testAFileThatCannotBeReadIsNotAClash() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root), url = try ledger.rawPageURL(for: pageIdentity())
+        _ = try ledger.ingest(Data("the".utf8), for: pageIdentity())
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        XCTAssertThrowsError(try ledger.ingest(Data("the page".utf8), for: pageIdentity())) {
+            XCTAssertNil($0 as? PendantPageLedgerError)
+            XCTAssertFalse($0 is PendantConflictNotKept)
+        }
+        XCTAssertFalse(try ledger.hasConflictingPages())
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        guard case .stored = try ledger.ingest(Data("the page".utf8), for: pageIdentity()) else { return XCTFail("not completed") }
+    }
+
+    func testAJournalThatCannotBeReadIsNotAnEmptyOne() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try PendantPageLedger(rootURL: root).ingest(Data("page".utf8), for: pageIdentity())
+        let journal = root.appendingPathComponent("pendant-page-ledger.journal")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: journal.path)
+        XCTAssertThrowsError(try PendantPageLedger(rootURL: root))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: journal.path)
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 1)
+    }
+
+    /// The Pendant sends the page again at every full read. A clash that a person released must not come back.
+    func testAReleasedClashStaysReleased() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let first = Data("first".utf8), second = Data("second".utf8)
+        _ = try ledger.ingest(first, for: pageIdentity())
+        XCTAssertEqual(try ledger.releaseConflictingPages(), 0)
+        XCTAssertThrowsError(try ledger.ingest(second, for: pageIdentity()))
+        XCTAssertEqual(try ledger.releaseConflictingPages(), 1)
+        XCTAssertFalse(try ledger.hasConflictingPages())
+
+        let next = try PendantPageLedger(rootURL: root)
+        guard case .duplicate(let record) = try next.ingest(second, for: pageIdentity()) else { return XCTFail("clashes again") }
+        XCTAssertEqual(record.rawPageHash, PendantPageLedger.sha256Hex(first))
+        XCTAssertFalse(try next.hasConflictingPages())
+        XCTAssertEqual(try Data(contentsOf: next.rawPageURL(for: pageIdentity())), first)
+        // Only that page was released.
+        XCTAssertThrowsError(try next.ingest(Data("third".utf8), for: pageIdentity()))
+        XCTAssertTrue(try next.hasConflictingPages())
+        XCTAssertEqual(try next.releaseConflictingPages(), 1)
+        // The released copy is the only one, so without it the page is a clash again.
+        for file in try FileManager.default.contentsOfDirectory(at: next.releasedPagesFolder, includingPropertiesForKeys: nil) {
+            try Data("damaged".utf8).write(to: file)
+        }
+        XCTAssertThrowsError(try next.ingest(second, for: pageIdentity()))
+        XCTAssertTrue(try next.hasConflictingPages())
     }
 
     // MARK: A page that a power loss cut off

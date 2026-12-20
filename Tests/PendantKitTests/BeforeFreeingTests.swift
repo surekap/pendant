@@ -112,8 +112,111 @@ final class BeforeFreeingTests: XCTestCase {
         for n in 5...7 { coverage.stored(n); link.tracker.recordStored(index: UInt64(n)) }
         let result = await BeforeFreeing.decide(
             coverage: coverage, tracker: { link.tracker }, isConnected: { link.connected }, isWanted: { link.wanted },
-            pagesWait: waiting, flush: { flushes += 1; await Task.yield(); try during(&link) })
-        return (result, flushes)
+            pagesWait: waiting, flush: { flushes += 1; await Task.yield(); try during(&link) },
+            firstBadPage: { _ in nil }, mayFree: { _ in true }, statusNow: { Self.status(5, used: 4) })
+        return (result.freeing, flushes)
+    }
+
+    private static func status(_ oldest: Int, used: Int) -> PendantDeviceStatus {
+        PendantDeviceStatus(totalPages: 100, freePages: 100 - used, oldestFlashPage: oldest, newestFlashPage: oldest + used)
+    }
+
+    /// Pages 5 to 9 are stored and on the disk, and the Pendant holds 5 to 9.
+    @MainActor
+    private func gated(only: Int? = nil, bad: Int? = nil, refused: Set<Int> = [], now: PendantDeviceStatus? = status(5, used: 5),
+                       during: @escaping @MainActor (inout Set<Int>) -> Void = { _ in }) async -> FreeingDecision {
+        var coverage = PageCoverage(), tracker = StoredPageAckTracker(), refused = refused
+        coverage.setRange(oldest: 5, newest: 9)
+        for n in 5...9 { coverage.stored(n); tracker.recordStored(index: UInt64(n)) }
+        return await BeforeFreeing.decide(
+            coverage: coverage, tracker: { tracker }, isConnected: { true }, isWanted: { true }, pagesWait: { false }, flush: {}, onlyThrough: only,
+            firstBadPage: { range in bad.flatMap { range.contains($0) ? PageStop(index: $0, reason: "bad file") : nil } },
+            mayFree: { !refused.contains($0) }, statusNow: { during(&refused); return now })
+    }
+
+    @MainActor
+    func testFreeingStopsBeforeTheFirstPageThatFails() async {
+        let all = await gated()
+        XCTAssertEqual(all, FreeingDecision(freeing: .free(through: 8, pages: 4)), "the newest page stays")
+        let one = await gated(only: 9)
+        XCTAssertEqual(one.freeing, .skip(reason: BeforeFreeing.newestStays))
+        let gate = await gated(refused: [8, 6])
+        XCTAssertEqual(gate, FreeingDecision(freeing: .free(through: 5, pages: 1), stop: PageStop(index: 6, reason: BeforeFreeing.gateClosed)))
+        let file = await gated(bad: 7, refused: [9])
+        XCTAssertEqual(file, FreeingDecision(freeing: .free(through: 6, pages: 2), stop: PageStop(index: 7, reason: "bad file")))
+        let oldestRefused = await gated(refused: [5])
+        XCTAssertEqual(oldestRefused.freeing, .skip(reason: BeforeFreeing.gateClosed))
+        let oldestBad = await gated(bad: 5)
+        XCTAssertEqual(oldestBad.freeing, .skip(reason: "bad file"))
+    }
+
+    @MainActor
+    func testThePageNumbersMustStillBeTheSame() async {
+        let wrong: [PendantDeviceStatus?] = [
+            nil, PendantDeviceStatus(), Self.status(0, used: 10), Self.status(4, used: 9), // began again, or other pages
+            Self.status(5, used: 3), Self.status(10, used: 5), // pages that were there are gone
+            PendantDeviceStatus(totalPages: 100, freePages: 95, oldestFlashPage: 5, newestFlashPage: 50),
+        ]
+        for status in wrong {
+            let result = await gated(now: status)
+            XCTAssertEqual(result.freeing, .skip(reason: BeforeFreeing.numbersChanged), "\(String(describing: status))")
+        }
+        let newer = await gated(now: Self.status(5, used: 8))
+        XCTAssertEqual(newer.freeing, .free(through: 9, pages: 5), "new pages came")
+        // The Pendant itself dropped the two oldest pages.
+        let dropped = await gated(now: Self.status(7, used: 5))
+        XCTAssertEqual(dropped.freeing, .free(through: 9, pages: 3))
+        let last = await gated(now: Self.status(9, used: 1))
+        XCTAssertEqual(last.freeing, .skip(reason: BeforeFreeing.newestStays))
+    }
+
+    @MainActor
+    func testTheGateIsAskedAgainAtTheEnd() async {
+        let result = await gated { $0.insert(6) }
+        XCTAssertEqual(result.freeing, .skip(reason: BeforeFreeing.gateClosed))
+    }
+
+    @MainActor
+    func testATestFreesExactlyUpToItsPageOrNothing() async {
+        let exact = await gated(only: 6, bad: 7, refused: [8])
+        XCTAssertEqual(exact, FreeingDecision(freeing: .free(through: 6, pages: 2)), "what comes later does not matter")
+        for index in [-1, 0, 4, 10, Int.max] {
+            let outside = await gated(only: index)
+            XCTAssertEqual(outside.freeing, .skip(reason: "page \(index) is not one of the checked pages 5 to 9"))
+        }
+        let bad = await gated(only: 8, bad: 7)
+        XCTAssertEqual(bad, FreeingDecision(freeing: .skip(reason: "bad file"), stop: PageStop(index: 7, reason: "bad file")))
+        let refused = await gated(only: 8, refused: [7])
+        XCTAssertEqual(refused.freeing, .skip(reason: BeforeFreeing.gateClosed))
+    }
+
+    func testTheFirstBadPageIsFoundOnTheDisk() async throws {
+        let ingestor = try PendantPageIngestor(rootURL: root), ledger = try PendantPageLedger.shared(rootURL: root)
+        var records: [Int: PendantPageRecord] = [:]
+        for n in 5...8 {
+            guard case .stored(let record) = try ledger.ingest(Data("page \(n)".utf8), for: id(n)) else { return XCTFail("not stored") }
+            records[n] = record
+        }
+        func first(_ records: [Int: PendantPageRecord], _ range: ClosedRange<Int> = 5...8) async -> Int? {
+            await ingestor.firstBadPage(in: range, pages: PagesOfRead(Array(records.values)).pages)?.index
+        }
+        let none = await first(records)
+        XCTAssertNil(none)
+        var gap = records
+        gap[6] = nil
+        let notStored = await first(gap)
+        XCTAssertEqual(notStored, 6, "the Pendant could not read it, and there is no copy")
+
+        try Data("page".utf8).write(to: ledger.rawPageURL(for: id(8)))
+        let short = await first(records), before = await first(records, 5...7)
+        XCTAssertEqual(short, 8)
+        XCTAssertNil(before)
+        try FileManager.default.removeItem(at: ledger.rawPageURL(for: id(7)))
+        let missing = await first(records)
+        XCTAssertEqual(missing, 7)
+        try ledger.remove([id(5)])
+        let deleted = await first(records)
+        XCTAssertEqual(deleted, 5)
     }
 
     private struct Link { var tracker = StoredPageAckTracker(), connected = true, wanted = true; init(connected: Bool) { self.connected = connected } }
@@ -195,8 +298,9 @@ final class BeforeFreeingTests: XCTestCase {
         XCTAssertEqual(result, .skip(reason: "sync interrupted"))
         XCTAssertEqual(flushes, 0)
         let none = await BeforeFreeing.decide(coverage: PageCoverage(), tracker: { StoredPageAckTracker() }, isConnected: { true }, isWanted: { true },
-                                              pagesWait: { false }, flush: { XCTFail("there is nothing to free") })
-        XCTAssertEqual(none, .skip(reason: "no eligible pages"))
+                                              pagesWait: { false }, flush: { XCTFail("there is nothing to free") },
+                                              firstBadPage: { _ in nil }, mayFree: { _ in true }, statusNow: { nil })
+        XCTAssertEqual(none.freeing, .skip(reason: "no eligible pages"))
     }
 
     func testUnreadablePagesAreCountedAndDoNotHideAnotherProblem() {

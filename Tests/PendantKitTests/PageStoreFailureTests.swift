@@ -73,6 +73,14 @@ final class PageStoreFailureTests: XCTestCase {
         XCTAssertEqual(PageStoreFailure.messageAfterSync("Disk.", succeeded: false, pagesWait: false), "Disk.")
     }
 
+    func testAClashFolderThatCannotBeReadIsSaid() {
+        let unknown = PageStoreFailure.messageAfterSync(nil, succeeded: true, pagesWait: nil)
+        XCTAssertEqual(unknown, PageStoreFailure.clashUnknownMessage)
+        XCTAssertEqual(PageStoreFailure.messageAfterSync(unknown, succeeded: false, pagesWait: nil), unknown, "said once")
+        XCTAssertEqual(PageStoreFailure.messageAfterSync("Disk.", succeeded: false, pagesWait: nil), "Disk. " + PageStoreFailure.clashUnknownMessage)
+        XCTAssertNil(PageStoreFailure.messageAfterSync(unknown, succeeded: true, pagesWait: false))
+    }
+
     func testAWaitingClashDoesNotHideACurrentError() {
         let disk = PageStoreFailure(CocoaError(.fileWriteOutOfSpace), index: 1).message(count: 1)
         let id = PageStoreFailure.idMessage(PendantIDError.unreadableFile)

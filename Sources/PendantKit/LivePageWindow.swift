@@ -11,6 +11,12 @@ struct LivePageWindow {
         generation &+= 1
     }
 
+    /// The pendant was asked to free these pages. If it did not, its next status names an older page, and the plan fails.
+    mutating func drop(through index: Int) {
+        records.removeAll { $0.identity.pageIndex <= index }
+        generation &+= 1
+    }
+
     mutating func append(_ record: PendantPageRecord) {
         let id = record.identity
         guard record.state != .failed, id.pageIndex >= 0, id.pageIndex <= Int(Int32.max) else {

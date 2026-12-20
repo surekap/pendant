@@ -5,6 +5,7 @@ struct PageStoreFailure {
     private static let clashProblem = "Two different pages from the Pendant have the same number."
     /// "More", because pages that were checked while they arrived can be freed earlier in the same sync.
     static let collisionMessage = "\(clashProblem) Both are kept, and nothing more is erased from the Pendant."
+    static let clashUnknownMessage = "The folder RawPageVault/conflicting-pages could not be read, so nothing is erased from the Pendant."
     private static let idProblem = "Nothing is copied from the Pendant, because its ID is not certain."
 
     let error: Error
@@ -39,9 +40,13 @@ struct PageStoreFailure {
     }
 
     /// A good sync ends every problem but a clash whose pages still wait for a person (`pagesWait`), also from before a
-    /// restart. A problem that is not over stays in front of it.
-    static func messageAfterSync(_ current: String?, succeeded: Bool, pagesWait: Bool) -> String? {
+    /// restart. A problem that is not over stays in front of it. `pagesWait` is nil when the folder could not be read.
+    static func messageAfterSync(_ current: String?, succeeded: Bool, pagesWait: Bool?) -> String? {
         let problem = succeeded ? nil : current
+        guard let pagesWait else {
+            guard let problem else { return clashUnknownMessage }
+            return problem.contains(clashUnknownMessage) ? problem : "\(problem) \(clashUnknownMessage)"
+        }
         guard pagesWait else { return problem }
         guard let problem else { return collisionMessage }
         return problem.contains(clashProblem) ? problem : "\(problem) \(collisionMessage)"
