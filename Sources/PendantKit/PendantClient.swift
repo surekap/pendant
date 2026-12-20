@@ -131,6 +131,8 @@ public final class PendantClient: NSObject, ObservableObject {
     private var linkOpenSince: ContinuousClock.Instant?
     #if os(iOS)
     private var pauseHold: PauseHold?
+    /// Which wait is running. A late expiry of an old pause must not end a newer one.
+    private var pauseNumber = 0
     #endif
     private var readySince: ContinuousClock.Instant?
     private var retryTask: Task<Void, Never>?
@@ -223,6 +225,8 @@ public final class PendantClient: NSObject, ObservableObject {
               hasRememberedPendant, !reconnectPolicy.isStopped else { return }
         guard state != .ready else { return }
         if state == .discoveringServices, !connectionPlan.isStalled(openFor: linkOpenSince.map { .now - $0 }) { return }
+        if isWaitingForPendant, let connectedPeripheral,
+           connectionPlan.keepsRequest(link: Self.link(of: connectedPeripheral), delayed: request?.delay != nil) { return }
         cancelRetry()
         if let connectedPeripheral { central.cancelPeripheralConnection(connectedPeripheral) }
         clearConnection()
@@ -341,15 +345,18 @@ public final class PendantClient: NSObject, ObservableObject {
         needsAddingAgain = false
     }
 
+    private static func link(of peripheral: CBPeripheral) -> ConnectionPlan.Link {
+        switch peripheral.state {
+        case .connected: .connected
+        case .connecting: .connecting
+        default: .disconnected
+        }
+    }
+
     /// Continues with what iOS gave back. The caller then connects to the remembered pendant, if no link is open.
     private func continueRestored(_ peripherals: [CBPeripheral]) {
         for peripheral in peripherals {
-            let link: ConnectionPlan.Link = switch peripheral.state {
-            case .connected: .connected
-            case .connecting: .connecting
-            default: .disconnected
-            }
-            switch ConnectionPlan.restored(id: peripheral.identifier, link: link,
+            switch ConnectionPlan.restored(id: peripheral.identifier, link: Self.link(of: peripheral),
                                            remembered: reconnectPolicy.isStopped ? nil : rememberedIdentifier) {
             case .findServices:
                 beginAttempt(with: peripheral)
@@ -388,6 +395,14 @@ public final class PendantClient: NSObject, ObservableObject {
         #endif
     }
 
+    #if os(iOS)
+    /// iOS wants to suspend the app before the pause is over.
+    private func pauseExpired(_ number: Int) {
+        guard number == pauseNumber else { return }
+        endRetryWait()
+    }
+    #endif
+
     /// The wait before a retry is over. Also called when iOS wants to suspend the app before that.
     private func endRetryWait() {
         guard isRetryPending else { return }
@@ -414,7 +429,9 @@ public final class PendantClient: NSObject, ObservableObject {
         }
         isRetryPending = true
         #if os(iOS)
-        pauseHold = PauseHold(atMost: wait + 5) { [weak self] in self?.endRetryWait() }
+        pauseNumber += 1
+        let number = pauseNumber
+        pauseHold = PauseHold(atMost: wait + 5) { [weak self] in self?.pauseExpired(number) }
         #endif
         retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(wait))
@@ -1347,7 +1364,12 @@ private final class PauseHold: Sendable {
         // The app runs for as long as the block runs. iOS calls the block a second time when the time is over.
         ProcessInfo.processInfo.performExpiringActivity(withReason: "Connect to the Pendant") { isExpired in
             if isExpired {
-                DispatchQueue.main.sync { MainActor.assumeIsolated { expired() } }
+                // Apple does not say on which thread this call comes, and `sync` on the main thread itself would crash.
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { expired() }
+                } else {
+                    DispatchQueue.main.sync { MainActor.assumeIsolated { expired() } }
+                }
                 done.signal()
             } else {
                 _ = done.wait(timeout: .now() + seconds)

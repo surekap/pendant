@@ -112,6 +112,23 @@ final class ConnectionPlanTests: XCTestCase {
         XCTAssertFalse(phone.isStalled(openFor: nil))
     }
 
+    func testALinkThatJustOpenedIsNotDropped() {
+        // iOS woke the app because the Pendant connected, and the app asks to reconnect before it was told about the link.
+        for delayed in [true, false] { XCTAssertTrue(phone.keepsRequest(link: .connected, delayed: delayed)) }
+    }
+
+    func testAnOpenRequestWithoutADelayIsKept() {
+        XCTAssertTrue(phone.keepsRequest(link: .connecting, delayed: false))
+        XCTAssertFalse(phone.keepsRequest(link: .connecting, delayed: true)) // the app is open now: do not wait
+        for delayed in [true, false] { XCTAssertFalse(phone.keepsRequest(link: .disconnected, delayed: delayed)) }
+    }
+
+    func testTheMacMakesItsRequestAgainAfterASleep() {
+        for link in [ConnectionPlan.Link.connected, .connecting, .disconnected] {
+            for delayed in [true, false] { XCTAssertFalse(mac.keepsRequest(link: link, delayed: delayed)) }
+        }
+    }
+
     func testOnlyAnUnknownStateKeepsWhatWasRestored() {
         XCTAssertTrue(ConnectionPlan.keepsRestored(in: .unknown))
         for state in [CBManagerState.resetting, .poweredOff, .unauthorized, .unsupported, .poweredOn] {

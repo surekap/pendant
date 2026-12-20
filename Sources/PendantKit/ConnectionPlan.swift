@@ -109,6 +109,17 @@ struct ConnectionPlan: Sendable {
         return time >= ReconnectPolicy.readyTimeLimit
     }
 
+    /// Asked by `reconnectIfNeeded` while the client waits for the Pendant. When iOS wakes the app for a new link, this can
+    /// be asked before `didConnect` was handled: to cancel would drop the link. A request that waits out a delay is not kept.
+    func keepsRequest(link: Link, delayed: Bool) -> Bool {
+        guard system == .phone else { return false }
+        switch link {
+        case .connected: return true
+        case .connecting: return !delayed
+        case .disconnected: return false
+        }
+    }
+
     // MARK: After iOS started the app again
 
     /// `unknown` says nothing yet. Every other state than on means that the restored links and requests are gone.
