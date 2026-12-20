@@ -32,6 +32,8 @@ public struct LocalTranscriptionJob: Sendable, Equatable {
     public let timeout: TimeInterval
     public let maximumOutputBytes: Int
     public let expectsTimestampedJSON: Bool
+    /// The languages the user speaks. They matter only for a recording whose language is not set (`-l auto`).
+    public var spokenLanguages: [String] = SpokenLanguages.defaults
 
     public init(
         executableURL: URL,

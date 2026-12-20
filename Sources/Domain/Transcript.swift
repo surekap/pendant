@@ -14,23 +14,27 @@ public struct TranscriptSegment: Identifiable, Codable, Hashable, Sendable {
     public let endTime: TimeInterval
     public var text: String
     public var speaker: String?
+    /// The language whisper wrote this line in ("hi"). Nil for a line from an older library: the recording's language is used.
+    public var language: String?
 
     public init(
         id: UUID = UUID(),
         startTime: TimeInterval,
         endTime: TimeInterval,
         text: String,
-        speaker: String? = nil
+        speaker: String? = nil,
+        language: String? = nil
     ) {
         self.id = id
         self.startTime = max(0, startTime)
         self.endTime = max(max(0, startTime), endTime)
         self.text = text
         self.speaker = speaker
+        self.language = language
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startTime, endTime, text, speaker
+        case id, startTime, endTime, text, speaker, language
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,7 +44,8 @@ public struct TranscriptSegment: Identifiable, Codable, Hashable, Sendable {
             startTime: try values.decode(TimeInterval.self, forKey: .startTime),
             endTime: try values.decode(TimeInterval.self, forKey: .endTime),
             text: try values.decode(String.self, forKey: .text),
-            speaker: try values.decodeIfPresent(String.self, forKey: .speaker)
+            speaker: try values.decodeIfPresent(String.self, forKey: .speaker),
+            language: try values.decodeIfPresent(String.self, forKey: .language)
         )
     }
 
@@ -63,7 +68,7 @@ extension Array where Element == TranscriptSegment {
             let continuesRun = i < count && Self.normalized(self[i].text) == Self.normalized(self[runStart].text)
             if !continuesRun {
                 if i - runStart >= minimumRunLength {
-                    result.append(TranscriptSegment(startTime: self[runStart].startTime, endTime: self[i - 1].endTime, text: self[runStart].text, speaker: self[runStart].speaker))
+                    result.append(TranscriptSegment(startTime: self[runStart].startTime, endTime: self[i - 1].endTime, text: self[runStart].text, speaker: self[runStart].speaker, language: self[runStart].language))
                 } else {
                     result.append(contentsOf: self[runStart..<i])
                 }
@@ -121,30 +126,62 @@ extension Array where Element == TranscriptSegment {
     /// repeat-loop `collapsingHallucinatedRepeats` targets. A segment with no letters
     /// in the script of the recording's language is never real output. An unknown
     /// language, or one whose script is not in `scriptRanges`, keeps everything:
-    /// losing real text is worse than keeping some noise.
+    /// losing real text is worse than keeping some noise. Speakers of Indian languages use English words all the time,
+    /// and whisper writes some of those in Latin letters, so Latin text is kept there.
     public func droppingWrongScriptGibberish(language: String?) -> [TranscriptSegment] {
-        guard let language, let ranges = Self.scriptRanges(for: language) else { return self }
-        return filter { segment in
-            segment.text.isEmpty || segment.text.unicodeScalars.contains { scalar in ranges.contains { $0.contains(scalar.value) } }
+        droppingWrongScriptGibberish(languages: language.map { [$0] } ?? [])
+    }
+
+    /// The same, for lines that can be in any of these languages.
+    public func droppingWrongScriptGibberish(languages: [String]) -> [TranscriptSegment] {
+        let known = languages.map(Self.scriptRanges)
+        guard !known.isEmpty, !known.contains(nil) else { return self }
+        var ranges = known.flatMap { $0 ?? [] }
+        if ranges.contains(where: { (0x0900...0x0D7F).contains($0.lowerBound) }) { ranges += Self.latin }
+        return filter { $0.text.isEmpty || $0.isWritten(in: ranges) }
+    }
+
+    /// For an engine that names one language for a whole recording: a line in another script gets the first of the user's
+    /// languages that is written in it, and no language when there is none.
+    public func labelled(heard: String?, spoken: [String]) -> [TranscriptSegment] {
+        map { line in
+            var line = line
+            line.language = ((heard.map { [$0] } ?? []) + spoken).first { language in Self.scriptRanges(for: language).map(line.isWritten) ?? (language == heard) }
+            return line
         }
     }
+
+    private static let latin: [ClosedRange<UInt32>] = [0x41...0x5A, 0x61...0x7A, 0x00C0...0x024F, 0x1E00...0x1EFF] // + Latin Extended Additional (Vietnamese)
 
     // ponytail: hand-written ranges for the common scripts; add a row when another script's recordings lose text.
     private static func scriptRanges(for language: String) -> [ClosedRange<UInt32>]? {
         let maximal = Locale.Language(identifier: language).maximalIdentifier
         switch Locale.Language(identifier: maximal).script?.identifier {
-        case "Latn": return [0x41...0x5A, 0x61...0x7A, 0x00C0...0x024F, 0x1E00...0x1EFF] // + Latin Extended Additional (Vietnamese)
+        case "Latn": return latin
         case "Cyrl": return [0x0400...0x052F]
         case "Grek": return [0x0370...0x03FF, 0x1F00...0x1FFF]
         case "Arab": return [0x0600...0x06FF, 0x0750...0x077F]
         case "Hebr": return [0x0590...0x05FF]
         case "Deva": return [0x0900...0x097F]
+        case "Beng": return [0x0980...0x09FF]
+        case "Guru": return [0x0A00...0x0A7F]
+        case "Gujr": return [0x0A80...0x0AFF]
+        case "Taml": return [0x0B80...0x0BFF]
+        case "Telu": return [0x0C00...0x0C7F]
+        case "Knda": return [0x0C80...0x0CFF]
+        case "Mlym": return [0x0D00...0x0D7F]
         case "Thai": return [0x0E00...0x0E7F]
         case "Hans", "Hant": return [0x4E00...0x9FFF]
         case "Jpan": return [0x3040...0x30FF, 0x4E00...0x9FFF]
         case "Kore": return [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF, 0x4E00...0x9FFF]
         default: return nil
         }
+    }
+}
+
+private extension TranscriptSegment {
+    func isWritten(in ranges: [ClosedRange<UInt32>]) -> Bool {
+        text.unicodeScalars.contains { scalar in ranges.contains { $0.contains(scalar.value) } }
     }
 }
 

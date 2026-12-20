@@ -15,7 +15,7 @@ public struct TranscriptCut: Equatable, Sendable {
 public extension Array where Element == TranscriptSegment {
     /// The same lines `seconds` later (or earlier, if negative), never before 0.
     func shifted(by seconds: TimeInterval) -> [TranscriptSegment] {
-        map { TranscriptSegment(id: $0.id, startTime: $0.startTime + seconds, endTime: $0.endTime + seconds, text: $0.text, speaker: $0.speaker) }
+        map { TranscriptSegment(id: $0.id, startTime: $0.startTime + seconds, endTime: $0.endTime + seconds, text: $0.text, speaker: $0.speaker, language: $0.language) }
     }
 
     /// Splits the transcript at each cut: `cuts.count + 1` pieces. A line belongs to the piece whose cut

@@ -117,10 +117,15 @@ extension Collection where Element == String {
 }
 
 public extension LibraryRecording {
-    /// The transcript with its marks, to read and change as one.
+    /// The transcript with its marks, to read and change as one. Every line says its language here, also a line from an
+    /// older library, so that it keeps it when the line moves to another recording or other languages are added.
     var marked: MarkedTranscript {
         get {
-            MarkedTranscript(lines: transcriptSegments, hidden: hiddenSegmentIDs, names: speakerNames, prints: speakerPrints, guessed: guessedSpeakerLabels)
+            MarkedTranscript(lines: transcriptSegments.map { line in
+                var line = line
+                line.language = line.language ?? language
+                return line
+            }, hidden: hiddenSegmentIDs, names: speakerNames, prints: speakerPrints, guessed: guessedSpeakerLabels)
         }
         set {
             transcriptSegments = newValue.lines
@@ -149,7 +154,7 @@ public extension ClockAnchor {
         }
         return lines.map {
             let start = moved($0.startTime)
-            return TranscriptSegment(id: $0.id, startTime: start, endTime: max(start, moved($0.endTime)), text: $0.text, speaker: $0.speaker)
+            return TranscriptSegment(id: $0.id, startTime: start, endTime: max(start, moved($0.endTime)), text: $0.text, speaker: $0.speaker, language: $0.language)
         }
     }
 }

@@ -1,0 +1,120 @@
+import XCTest
+@testable import Domain
+
+final class SpokenLanguagesTests: XCTestCase {
+    private func line(_ start: TimeInterval, _ end: TimeInterval, _ language: String?, _ text: String = "x", speaker: String? = nil) -> TranscriptSegment {
+        TranscriptSegment(startTime: start, endTime: end, text: text, speaker: speaker, language: language)
+    }
+
+    func testTheLanguageWithTheMostSpeechComesFirst() {
+        let lines = [line(0, 5, "en"), line(5, 9, "hi"), line(9, 12, "hi"), line(12, 13, nil)]
+        XCTAssertEqual(lines.languages(fallback: "ta"), ["hi", "en", "ta"])
+        XCTAssertEqual(lines.languages(fallback: nil), ["hi", "en"])
+        XCTAssertEqual(lines.languages(fallback: "hi"), ["hi", "en"])
+        XCTAssertEqual([line(0, 2, "fr"), line(2, 4, "de")].languages(fallback: nil), ["fr", "de"], "equal: the first one heard")
+    }
+
+    func testALineKeepsItsLanguageInTheLibraryFileAndAnOldOneLoads() throws {
+        let saved = try JSONEncoder().encode(line(0, 1, "te"))
+        XCTAssertEqual(try JSONDecoder().decode(TranscriptSegment.self, from: saved).language, "te")
+        let old = Data(#"{"id":"6F9619FF-8B86-D011-B42D-00CF4FC964FF","startTime":0,"endTime":1,"text":"hej"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(TranscriptSegment.self, from: old).language)
+    }
+
+    func testCutsShiftsRepeatsSpeakersAndMovedPagesKeepTheLanguage() {
+        let lines = [line(0, 5, "en"), line(10, 15, "hi")]
+        XCTAssertEqual(lines.cut(at: [TranscriptCut(time: 8, audioOffset: 8)]).map { $0.map(\.language) }, [["en"], ["hi"]])
+        XCTAssertEqual(lines.shifted(by: 3).map(\.language), ["en", "hi"])
+        XCTAssertEqual([line(0, 1, "hi"), line(1, 2, "hi"), line(2, 3, "hi")].collapsingHallucinatedRepeats().map(\.language), ["hi"])
+        XCTAssertEqual(lines.assigningSpeakers([SpeakerSpan(id: "a", start: 0, end: 15)]).map(\.language), ["en", "hi"])
+        let day = Date(timeIntervalSince1970: 0)
+        let old = [ClockAnchor(audioOffset: 0, wallTime: day.addingTimeInterval(100))]
+        let new = [ClockAnchor(audioOffset: 0, wallTime: day), ClockAnchor(audioOffset: 50, wallTime: day.addingTimeInterval(100))]
+        let moved = ClockAnchor.move(lines, from: old, to: new)
+        XCTAssertEqual(moved.map(\.startTime), [50, 60])
+        XCTAssertEqual(moved.map(\.language), ["en", "hi"])
+    }
+
+    private func recording(_ language: String?, _ lines: [TranscriptSegment]) -> LibraryRecording {
+        LibraryRecording(title: "t", source: .pendant(deviceName: "p"), transcriptSegments: lines, language: language)
+    }
+
+    /// An old Swedish recording gets longer and the new part is mostly Hindi: the old lines stay Swedish.
+    func testAnIncrementalRunKeepsTheLanguageOfOldLinesAndAddsTheNewOnes() {
+        var old = recording("sv", [line(0, 10, nil), line(10, 20, nil)])
+        old.setTranscript(old.marked.adding([line(20, 50, "hi"), line(50, 55, "en")], from: 20, spans: nil), heard: "hi")
+        XCTAssertEqual(old.transcriptSegments.map(\.language), ["sv", "sv", "hi", "en"])
+        XCTAssertEqual(old.language, "hi")
+        XCTAssertEqual(old.languages, ["hi", "sv", "en"])
+    }
+
+    func testAMergeKeepsTheLanguageOfEachRecording() {
+        let first = recording("sv", [line(0, 5, nil)]), second = recording("en", [line(0, 9, nil), line(9, 10, "hi")])
+        var merged = first
+        merged.setTranscript(.joined([(first.marked, 0), (second.marked, 100)]), heard: nil)
+        XCTAssertEqual(merged.transcriptSegments.map(\.language), ["sv", "en", "hi"])
+        XCTAssertEqual(merged.language, "en")
+    }
+
+    func testACutPieceHasItsOwnMainLanguage() {
+        let whole = recording("en", [line(0, 50, "en"), line(50, 60, "hi")])
+        var piece = recording(nil, [])
+        piece.setTranscript(whole.marked.cut(at: [TranscriptCut(time: 50, audioOffset: 50)])[1], heard: whole.language)
+        XCTAssertEqual(piece.language, "hi")
+        piece.setTranscript(MarkedTranscript(), heard: whole.language)
+        XCTAssertEqual(piece.language, "en", "no lines: what is known of the whole")
+    }
+
+    func testHiddenLinesDoNotCountForWhatIsShown() {
+        var one = recording("en", [line(0, 5, "en"), line(5, 60, "nn")])
+        one.hiddenSegmentIDs = [one.transcriptSegments[1].id]
+        XCTAssertEqual(one.languages, ["en"])
+        XCTAssertEqual(recording("sv", []).languages, ["sv"])
+        XCTAssertEqual(recording(nil, []).languages, [])
+    }
+
+    func testTranslationIsOfferedWhenAnyLineIsNotEnglish() {
+        XCTAssertTrue(recording("en", [line(0, 50, "en"), line(50, 51, "ta")]).hasLinesToTranslate)
+        XCTAssertFalse(recording("en", [line(0, 50, "en"), line(50, 51, nil)]).hasLinesToTranslate)
+        XCTAssertTrue(recording(nil, [line(0, 50, nil)]).hasLinesToTranslate, "not known")
+        XCTAssertFalse(recording("sv", []).hasLinesToTranslate, "nothing to translate")
+    }
+
+    func testTheChoiceInSettings() {
+        XCTAssertEqual(SpokenLanguages.valid(nil), ["en", "hi", "ta", "te", "fr", "de"])
+        XCTAssertEqual(SpokenLanguages.valid(["sv", "en", "xx"]), ["en", "sv"])
+        XCTAssertEqual(SpokenLanguages.valid([]), SpokenLanguages.defaults)
+        XCTAssertEqual(SpokenLanguages.setting("sv", true, in: ["en"]), ["en", "sv"])
+        XCTAssertEqual(SpokenLanguages.setting("en", false, in: ["en", "sv"]), ["sv"])
+        XCTAssertEqual(SpokenLanguages.setting("sv", false, in: ["sv"]), ["sv"], "at least one stays")
+        XCTAssertEqual(Set(SpokenLanguages.choices).count, SpokenLanguages.choices.count)
+        for code in SpokenLanguages.choices { XCTAssertNotEqual(SpokenLanguages.name(code), code) }
+    }
+
+    func testNamesForPrompts() {
+        XCTAssertNil(SpokenLanguages.prompt([]))
+        XCTAssertEqual(SpokenLanguages.prompt(["sv"]), "The transcript is in Swedish.")
+        XCTAssertEqual(SpokenLanguages.prompt(["hi", "en", "ta"]), "The transcript is in several languages: Hindi, English and Tamil. Most of it is in Hindi.")
+    }
+
+    func testTheScriptFilterKnowsIndianScriptsAndKeepsTheEnglishInThem() {
+        func kept(_ text: String, _ language: String) -> Bool { ![line(0, 1, nil, text)].droppingWrongScriptGibberish(language: language).isEmpty }
+        XCTAssertTrue(kept("நாளை", "ta"))
+        XCTAssertFalse(kept("రేపు", "ta"))
+        XCTAssertFalse(kept("නැත", "te"), "Sinhala")
+        XCTAssertTrue(kept("Okay, next week.", "hi"), "an English sentence inside Hindi speech")
+        XCTAssertFalse(kept("Привет", "hi"))
+        XCTAssertFalse(kept("नमस्ते", "en"))
+    }
+
+    /// An online service names one language for a whole recording.
+    func testLinesInOtherScriptsOfTheUsersLanguagesAreKeptAndNamed() {
+        let spoken = SpokenLanguages.defaults
+        let lines = ["Good morning", "नमस्ते", "நாளை", "Привет"].map { line(0, 1, nil, $0) }
+        let kept = lines.droppingWrongScriptGibberish(languages: ["en"] + spoken)
+        XCTAssertEqual(kept.map(\.text), ["Good morning", "नमस्ते", "நாளை"])
+        XCTAssertEqual(lines.labelled(heard: "en", spoken: spoken).map(\.language), ["en", "hi", "ta", nil])
+        XCTAssertEqual(lines.labelled(heard: "mr", spoken: spoken).map(\.language), ["en", "mr", "ta", nil])
+        XCTAssertEqual(lines.droppingWrongScriptGibberish(languages: []), lines)
+    }
+}
