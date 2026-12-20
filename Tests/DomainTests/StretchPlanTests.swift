@@ -232,6 +232,10 @@ final class StretchPlanTests: XCTestCase {
         lines((8, 11), (10.4, 13.5), (13, 18))
         XCTAssertEqual(try message(10.5, 13.5), "3.0 s of sound and 1 transcript line are removed permanently. 2 lines that stay lose part of their sound, and 1 line that goes leaves part of its sound." + end)
 
+        lines((9, 21))
+        XCTAssertEqual(try message(12, 18), "6.0 s of sound is removed permanently. No transcript line goes. 1 line that stays loses part of its sound." + end)
+        XCTAssertEqual(try message(12, 19.5), "7.5 s of sound and 1 transcript line are removed permanently. 1 line that goes leaves part of its sound." + end)
+
         lines((0, 5))
         recording.generatedArtifacts = [LibraryGeneratedArtifact(kind: "clean text", text: "t"), LibraryGeneratedArtifact(kind: "summary", text: "s")]
         XCTAssertEqual(try message(15, 18), "3.0 s of sound is removed permanently. No transcript line goes. The summary and the clean text are also removed, because they are about the whole recording." + end)

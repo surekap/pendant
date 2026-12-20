@@ -44,10 +44,95 @@ final class MarkedTranscriptTests: XCTestCase {
     }
 
     /// A cut at a line falls at the start of its page, a little before the line.
-    func testACutAtALineStartsWithThatLine() {
+    func testAShortLineBeforeTheChosenLineGoesWithItsSound() {
         let cut = TranscriptCut(time: 60, audioOffset: 58.9)
         let pieces = [line(55, 59, "before"), line(59, 59.9, "yes"), line(60, 60.4, "chosen")].cut(at: [cut])
         XCTAssertEqual(pieces.map { $0.map(\.text) }, [["before"], ["yes", "chosen"]], "the sound of the short line is in the second piece")
+    }
+
+    func testALineGoesOnlyWhenMoreThanHalfOfItsSoundIsDeleted() {
+        func piece(_ start: Double, _ end: Double, _ cuts: Double..., deleting: Int = 1) -> Int? {
+            [line(start, end)].cut(at: cuts.map { TranscriptCut(time: $0, audioOffset: $0) }, deleting: deleting).firstIndex { !$0.isEmpty }
+        }
+        XCTAssertEqual(piece(10, 20, 13, 17), 0, "3, 4 and 3 s: a tie goes to the earlier piece")
+        XCTAssertEqual(piece(10, 20, 12, 18), 1)
+        XCTAssertEqual(piece(10, 14, 10.5, 13.5), 1)
+        XCTAssertEqual(piece(10, 20, 12, 16), 2, "the later piece has more")
+        XCTAssertEqual(piece(10, 20, 12, 17), 0 + 2, "exactly half is not more than half")
+        XCTAssertEqual(piece(10, 20, 10, 15), 2, "also when the line starts in the deleted sound")
+        XCTAssertEqual(piece(10, 20, 15, deleting: 0), 1)
+        XCTAssertEqual(piece(10, 20, 15.1, deleting: 0), 0)
+        XCTAssertEqual(piece(10, 20, 15, deleting: 1), 0)
+        XCTAssertEqual(piece(13, 13, 12, 18), 1, "a line without length goes with its moment")
+        XCTAssertEqual(piece(18, 18, 12, 18), 2)
+        XCTAssertEqual(piece(10, 20, deleting: 0), 0, "the whole recording")
+        XCTAssertEqual(texts([line(10, 20)], 13, 17), [[], ["x"], []], "a cut without a delete keeps its rule")
+        let stays = [line(10, 20)].cut(at: [13, 17].map { TranscriptCut(time: $0, audioOffset: $0) }, deleting: 1)[0]
+        XCTAssertEqual(stays.map(\.endTime), [13])
+    }
+
+    func testTheTextIsDividedAsItIsSavedNow() throws {
+        let lines = [line(0, 5, "a", "Speaker 1"), line(12, 14, "b", "Speaker 1"), line(20, 25, "c", "Speaker 2")]
+        var shown = LibraryRecording(title: "Old", source: .systemAudio, mediaRelativePath: "x.m4a", startedAt: Date(timeIntervalSince1970: 0), endedAt: Date(timeIntervalSince1970: 60))
+        shown.transcriptSegments = lines
+        let audio = StretchAudio(seconds: 60)
+        func plan(_ from: Double, _ to: Double) -> StretchPlan? {
+            let selection = DateInterval(start: Date(timeIntervalSince1970: from), end: Date(timeIntervalSince1970: to))
+            guard case .plan(let plan) = shown.plan(for: selection, audio: audio) else { return nil }
+            return plan
+        }
+        func cuts(_ times: Double...) -> [TranscriptCut] { times.map { TranscriptCut(time: $0, audioOffset: $0) } }
+        // While the dialog was open the user edited a line, hid one and named a voice.
+        var now = shown
+        now.title = "New"
+        now.notes = "note"
+        now.tags = ["tag"]
+        now.transcriptSegments[2].text = "C"
+        now.hiddenSegmentIDs = [lines[2].id]
+        now.speakerNames = ["Speaker 2": "Bo"]
+        let first = try XCTUnwrap(plan(0, 10)), middle = try XCTUnwrap(plan(10, 16))
+
+        var parts = [now, LibraryRecording(title: "r", source: .systemAudio)]
+        try parts.divideText(cutAt: cuts(10), deleting: first, shown: shown)
+        XCTAssertEqual(parts.map { $0.transcriptSegments.map(\.text) }, [["a"], ["b", "C"]])
+        XCTAssertEqual(parts[1].hiddenSegmentIDs, [lines[2].id])
+        XCTAssertEqual(parts[1].speakerNames, ["Speaker 2": "Bo"])
+        XCTAssertEqual(parts.map(\.title), ["New", "New"])
+        XCTAssertEqual(parts.map(\.notes), ["", "note"])
+        XCTAssertEqual(parts.map(\.tags), [["tag"], ["tag"]])
+
+        let three = [now, LibraryRecording(title: "r", source: .systemAudio), LibraryRecording(title: "s", source: .systemAudio)]
+        parts = three
+        try parts.divideText(cutAt: cuts(10, 16), deleting: middle, shown: shown)
+        XCTAssertEqual(parts.map { $0.transcriptSegments.map(\.text) }, [["a"], ["b"], ["C"]])
+        XCTAssertEqual(parts.map(\.notes), ["note", "", ""], "the first piece that is left has them already")
+        parts = three
+        try parts.divideText(cutAt: cuts(10, 16))
+        XCTAssertEqual(parts.map(\.title), ["New", "r", "s"])
+        XCTAssertEqual(parts.map(\.tags), [["tag"], ["tag"], ["tag"]])
+
+        // A line came into the stretch, or the lines are new ones.
+        for change in [{ $0.append(TranscriptSegment(startTime: 11, endTime: 12, text: "late")) },
+                       { $0 = $0.map { TranscriptSegment(startTime: $0.startTime, endTime: $0.endTime, text: $0.text) } },
+                       { $0.remove(at: 1) }] as [(inout [TranscriptSegment]) -> Void] {
+            parts = three
+            change(&parts[0].transcriptSegments)
+            XCTAssertFalse(middle.takesTheLines(of: shown, in: parts[0], grownAt: nil))
+            XCTAssertThrowsError(try parts.divideText(cutAt: cuts(10, 16), deleting: middle, shown: shown)) { XCTAssertEqual($0 as? CutTextError, .linesChanged) }
+        }
+        // Text outside the stretch is not what the user confirmed, and may change.
+        parts = three
+        parts[0].transcriptSegments.append(line(40, 42, "later"))
+        XCTAssertTrue(middle.takesTheLines(of: shown, in: parts[0], grownAt: nil))
+        XCTAssertThrowsError(try parts.divideText(cutAt: cuts(10))) { XCTAssertEqual($0 as? CutTextError, .notThePieces) }
+        XCTAssertEqual(CutTextError.partsProblem(deleting: true),
+                       "Nothing was deleted, but the recording is now in parts. All its notes and text are still on the first part. Do not delete that part before you copy them.")
+        // New sound after the end that the user saw.
+        let toTheEnd = try XCTUnwrap(plan(18, 60))
+        var grown = shown
+        grown.transcriptSegments.append(line(61, 70, "new"))
+        XCTAssertTrue(toTheEnd.takesTheLines(of: shown, in: grown, grownAt: 60))
+        XCTAssertFalse(toTheEnd.takesTheLines(of: shown, in: grown, grownAt: nil))
     }
 
     func testNoLineIsLostOrDoubled() {
@@ -61,6 +146,7 @@ final class MarkedTranscriptTests: XCTestCase {
             let cuts = [from, from + 1, from + 8.3].map { TranscriptCut(time: $0, audioOffset: $0) }
             let pieces = lines.cut(at: cuts)
             XCTAssertEqual(pieces.flatMap { $0 }.map(\.id), lines.map(\.id))
+            for deleted in 0...3 { XCTAssertEqual(lines.cut(at: cuts, deleting: deleted).flatMap { $0 }.map(\.id).sorted { $0.uuidString < $1.uuidString }, lines.map(\.id).sorted { $0.uuidString < $1.uuidString }) }
             for (index, piece) in pieces.enumerated() where index < cuts.count {
                 let length = cuts[index].audioOffset - (index == 0 ? 0 : cuts[index - 1].audioOffset)
                 XCTAssertTrue(piece.allSatisfy { $0.endTime <= length + 0.0001 }, "\(from)")

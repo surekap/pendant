@@ -1373,11 +1373,12 @@ extension LibraryController {
         let activity = begin(.deleting, recording: recording.id)
         let found = await stillShown(recording, encounterGapMilliseconds: encounterGapMilliseconds)
         self.end(activity)
-        guard let (_, audio, _) = found else { return false }
+        guard let (saved, audio, _) = found else { return false }
         // The times are those of the audio that the user saw.
         let now: StretchAudio
         if let audio { now = audio.stretch } else { now = await captureAudio(of: recording) }
         guard plan.isTrue(of: recording, audio: now) else { errorMessage = now.problem ?? StretchPlan.changedProblem; return false }
+        guard plan.takesTheLines(of: recording, in: saved, grownAt: audio?.grownAt) else { errorMessage = CutTextError.linesProblem; return false }
         let requests = plan.cutTimes.map { ConversationCutRequest(time: $0, title: nil) }
         // The pages of the chosen time, from what the user saw. Only these may be deleted.
         var chosen: [PendantPageIdentity]?
@@ -1459,8 +1460,10 @@ extension LibraryController {
         let activity = begin(.cutting, recording: recording.id)
         defer { end(activity) }
         let shown = recording
-        guard let (recording, _, saved) = await stillShown(shown, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
+        guard let (recording, seen, saved) = await stillShown(shown, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
         guard transcribingID != recording.id else { errorMessage = StretchOutcome.transcribingProblem; return nil }
+        // From here to the write below nothing is transcribed, so this is looked at before the sound is cut.
+        if deletesPiece, let plan, !plan.takesTheLines(of: shown, in: recording, grownAt: seen?.grownAt) { errorMessage = CutTextError.linesProblem; return nil }
         let hadTranscript = recording.processingState == .ready
         // How far the saved audio is transcribed. A recording that has grown waits for its new part only.
         let through = hadTranscript ? saved?.seconds ?? recording.transcribedThrough : recording.transcribedThrough
@@ -1470,23 +1473,16 @@ extension LibraryController {
         let ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)]
         var transcripts: [ShownAudio.PieceTranscript]?
         if case .pendant = recording.source {
-            guard let made = await cutPendantPieces(shown, at: requests, plan: plan, atEnd: atEnd, through: through, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
+            guard let made = await cutPendantPieces(shown, at: requests, plan: plan, atEnd: atEnd, deletesPiece: deletesPiece, through: through, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
             (ids, cuts, transcripts) = (made.ids, made.cuts, made.transcripts)
         } else {
             guard let made = await cutCapturePieces(recording, at: requests, plan: plan) else { return nil }
             (ids, cuts) = made
         }
 
-        // As saved now: the user may have hidden or named something since.
-        let current = await store.recordings().first { $0.id == recording.id } ?? recording
-        let pieces = current.text(cutAt: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) })
         let changedAt = Date() // every piece has new audio or a divided transcript: the text export waits for it to settle
-        func divide(_ latest: inout LibraryRecording, _ index: Int) {
+        func update(_ latest: inout LibraryRecording, _ index: Int, from whole: LibraryRecording) {
             latest.audioChangedAt = changedAt
-            if !current.transcriptSegments.isEmpty || hadTranscript {
-                latest.setTranscript(pieces[index].transcript, heard: current.language)
-                latest.englishSegments = pieces[index].english
-            }
             if let transcript = transcripts?[index] {
                 latest.transcribedThrough = transcript.through
                 if transcript.isComplete { latest.processingState = .ready } else if latest.processingState == .ready { latest.processingState = .captured }
@@ -1497,29 +1493,23 @@ extension LibraryController {
             if skipped && !hadTranscript && through == nil { latest.skipTranscription = true }
             // A summary of the whole recording says nothing true about a part of it.
             latest.generatedArtifacts = []
-            if requests.isEmpty, index == 0 { latest.keepSummary(of: shown, from: current) }
-            if index > 0 {
-                latest.tags = recording.tags
-                if let title = cuts[index - 1].request.title { latest.title = title }
-            }
+            if requests.isEmpty, index == 0 { latest.keepSummary(of: shown, from: whole) }
+            if index > 0, let title = cuts[index - 1].request.title { latest.title = title }
         }
         do {
-            // In one write, so no line and no note can be lost or be in two parts.
+            // In one write, so no line and no note can be lost or be in two parts. The text is the one that is saved
+            // now: the user may have hidden or named something since.
             try await store.update(ids: ids) { latest in
-                for index in latest.indices { divide(&latest[index], index) }
-                if deletesPiece, plan?.leavesNotesBehind == true, latest.count > 1 {
-                    var gone = latest[0]
-                    latest[1].takeNotes(from: &gone)
-                    latest[0] = gone
-                }
+                let whole = latest[0]
+                try latest.divideText(cutAt: cuts.map { TranscriptCut(time: $0.request.time, audioOffset: $0.offset) },
+                                      deleting: deletesPiece ? plan : nil, shown: shown)
+                for index in latest.indices { update(&latest[index], index, from: whole) }
             }
         } catch {
             await reload()
-            if deletesPiece {
-                errorMessage = "The recording was cut, but its text and notes could not be saved with the parts, so nothing was deleted."
-                return nil
-            }
-            errorMessage = "Could not update the parts of the cut recording"
+            let changed = error as? CutTextError == .linesChanged
+            errorMessage = CutTextError.partsProblem(deleting: deletesPiece, then: changed ? "The transcript was changed during the cut." : nil)
+            if deletesPiece { return nil }
         }
         await reload()
         finished = true
@@ -1531,7 +1521,7 @@ extension LibraryController {
     /// creates the new recordings. Cutting never goes into the chosen line: the audio starts at the page boundary at
     /// or just before the time. `recording` is what the user saw. `through` is how far its audio is transcribed now.
     private func cutPendantPieces(
-        _ recording: LibraryRecording, at requests: [ConversationCutRequest], plan: StretchPlan?, atEnd: Bool, through: TimeInterval?, encounterGapMilliseconds: UInt64
+        _ recording: LibraryRecording, at requests: [ConversationCutRequest], plan: StretchPlan?, atEnd: Bool, deletesPiece: Bool, through: TimeInterval?, encounterGapMilliseconds: UInt64
     ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)], transcripts: [ShownAudio.PieceTranscript])? {
         let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         guard let shown = await Task.detached(priority: .utility, operation: { try? pages.pipeline().stillShown(of: [recording])[0] }).value else {
@@ -1564,7 +1554,7 @@ extension LibraryController {
                 errorMessage = "The recording could not be cut. Nothing was changed."
                 return nil
             }
-            errorMessage = "The cut was saved, but some new recordings were not created. Sync again to finish."
+            errorMessage = CutTextError.partsProblem(deleting: deletesPiece, then: "Some new recordings were not created. Sync again to finish.")
             return nil
         }
         let all = recordings.filter { $0.id == recording.id } + later

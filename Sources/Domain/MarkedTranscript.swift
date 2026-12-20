@@ -27,9 +27,9 @@ public struct MarkedTranscript: Equatable, Sendable {
                                 prints: prints.filter { labels.contains($0.key) }, guessed: guessed.intersection(labels))
     }
 
-    /// The pieces after cuts: each has its lines and their marks.
-    public func cut(at cuts: [TranscriptCut]) -> [MarkedTranscript] {
-        lines.cut(at: cuts).map { piece in
+    /// The pieces after cuts: each has its lines and their marks. `deleted` is the piece that is deleted next.
+    public func cut(at cuts: [TranscriptCut], deleting deleted: Int? = nil) -> [MarkedTranscript] {
+        lines.cut(at: cuts, deleting: deleted).map { piece in
             var marked = self
             marked.lines = piece
             return marked.withoutUnusedMarks

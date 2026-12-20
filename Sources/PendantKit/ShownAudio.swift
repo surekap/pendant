@@ -66,6 +66,9 @@ public struct ShownAudio: Equatable, Sendable {
         return onlyGrew ? growingProblem : problem
     }
 
+    /// Where the new pages start in the audio. Nil when there are none.
+    public var grownAt: TimeInterval? { newPages.isEmpty ? nil : seconds }
+
     /// What a plan for a stretch is made from.
     public var stretch: StretchAudio { StretchAudio(seconds: seconds, pageStarts: offsets.map(\.startSeconds)) }
 

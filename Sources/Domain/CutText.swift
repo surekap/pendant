@@ -2,10 +2,10 @@ import Foundation
 
 public extension LibraryRecording {
     /// The transcript with its marks, and its English version, of each piece after these cuts. An English line goes
-    /// where its line goes, and has the same times.
-    func text(cutAt cuts: [TranscriptCut]) -> [(transcript: MarkedTranscript, english: [TranscriptSegment])] {
+    /// where its line goes, and has the same times. `deleted` is the piece that is deleted next.
+    func text(cutAt cuts: [TranscriptCut], deleting deleted: Int? = nil) -> [(transcript: MarkedTranscript, english: [TranscriptSegment])] {
         let english = Dictionary(englishSegments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return marked.cut(at: cuts).map { piece in
+        return marked.cut(at: cuts, deleting: deleted).map { piece in
             (piece, piece.lines.compactMap { line in english[line.id]?.moved(from: line.startTime, to: line.endTime) })
         }
     }
@@ -47,8 +47,7 @@ extension StretchPlan {
     }
 
     func lines(of recording: LibraryRecording) -> Lines {
-        let pieces = recording.transcriptSegments.cut(at: cutTimes.map { TranscriptCut(time: $0, audioOffset: $0) })
-        let gone = Set(pieces[cutStart == nil ? 0 : 1].map(\.id)), enough = 0.05
+        let gone = linesThatGo(of: recording), enough = 0.05
         var result = Lines()
         for line in recording.transcriptSegments {
             let start = cutStart ?? 0, end = cutEnd ?? .infinity
@@ -87,5 +86,72 @@ extension StretchPlan {
         parts.append("This can't be undone.")
         if !isWhole { parts.append("What is left stays in the library.") }
         return parts.compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// Why the text was not divided. Nothing was saved then.
+public enum CutTextError: Error {
+    /// The lines that would go are not those that the user confirmed.
+    case linesChanged
+    /// There is not one recording for each piece.
+    case notThePieces
+
+    public static let linesProblem = "The transcript of this stretch is not the same as when you chose it, so nothing was deleted. Look at it again, then repeat."
+
+    /// What to tell the user when the sound was cut, but the text is not with its parts yet.
+    public static func partsProblem(deleting: Bool, then: String? = nil) -> String {
+        [deleting ? "Nothing was deleted, but the recording is now in parts." : "The recording is now in parts, but its text was not divided.",
+         "All its notes and text are still on the first part. Do not delete that part before you copy them.", then].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+public extension StretchPlan {
+    /// The delete would take exactly the lines of `shown` that the dialog counted. `now` is the recording as it is
+    /// saved, and `grownAt` is where its new sound starts, if it has grown.
+    func takesTheLines(of shown: LibraryRecording, in now: LibraryRecording, grownAt: TimeInterval?) -> Bool {
+        let end = cutEnd == nil ? grownAt.map { [TranscriptCut(time: $0, audioOffset: $0)] } ?? [] : []
+        return goingLines(in: pieces(of: now, cutAt: cuts + end)) == goingLines(in: pieces(of: shown, cutAt: cuts))
+    }
+}
+
+extension StretchPlan {
+    /// The place of the piece that goes.
+    private var deletedPiece: Int { cutStart == nil ? 0 : 1 }
+    private var cuts: [TranscriptCut] { cutTimes.map { TranscriptCut(time: $0, audioOffset: $0) } }
+
+    typealias Pieces = [(transcript: MarkedTranscript, english: [TranscriptSegment])]
+
+    /// The text of each piece when this stretch is deleted. The dialog, the check and the action all divide it here.
+    func pieces(of recording: LibraryRecording, cutAt cuts: [TranscriptCut]) -> Pieces {
+        recording.text(cutAt: cuts, deleting: deletedPiece)
+    }
+
+    private func goingLines(in pieces: Pieces) -> Set<UUID> {
+        deletedPiece < pieces.count ? Set(pieces[deletedPiece].transcript.lines.map(\.id)) : []
+    }
+
+    fileprivate func linesThatGo(of recording: LibraryRecording) -> Set<UUID> { goingLines(in: pieces(of: recording, cutAt: cuts)) }
+
+    fileprivate func takes(_ pieces: Pieces, asShownIn shown: LibraryRecording) -> Bool { goingLines(in: pieces) == linesThatGo(of: shown) }
+}
+
+public extension [LibraryRecording] {
+    /// Gives each piece of a cut recording its text. The first one is the recording as it is saved now, with all of its
+    /// text, and the others are the new pieces. With `plan`, that stretch is deleted next: the lines that go must be
+    /// those of `shown`, what the user saw, and the notes and tasks move to what is left.
+    mutating func divideText(cutAt cuts: [TranscriptCut], deleting plan: StretchPlan? = nil, shown: LibraryRecording? = nil) throws {
+        guard let whole = first, count == cuts.count + 1 else { throw CutTextError.notThePieces }
+        let pieces = plan?.pieces(of: whole, cutAt: cuts) ?? whole.text(cutAt: cuts)
+        if let plan, let shown, !plan.takes(pieces, asShownIn: shown) { throw CutTextError.linesChanged }
+        for index in indices {
+            self[index].setTranscript(pieces[index].transcript, heard: whole.language)
+            self[index].englishSegments = pieces[index].english
+            self[index].tags = whole.tags
+        }
+        if plan?.leavesNotesBehind == true, count > 1 {
+            var gone = self[0]
+            self[1].takeNotes(from: &gone)
+            self[0] = gone
+        }
     }
 }

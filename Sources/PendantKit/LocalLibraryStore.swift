@@ -138,13 +138,13 @@ public actor LocalLibraryStore {
     }
 
     /// Changes several recordings in one write: all of them, or none. They come in the order of `ids`.
-    public func update(ids: [UUID], _ change: (inout [LibraryRecording]) -> Void) throws {
+    public func update(ids: [UUID], _ change: (inout [LibraryRecording]) throws -> Void) throws {
         try locked {
             var all = try ids.map { id in
                 guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
                 return recording
             }
-            change(&all)
+            try change(&all)
             let old = records, now = Date()
             do {
                 for var recording in all {
