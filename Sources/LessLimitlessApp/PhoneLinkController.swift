@@ -201,6 +201,7 @@ final class PhoneLinkController: ObservableObject {
 
     private func audioCopy(of id: UUID) async throws -> URL? {
         await library.waitForStartup()
+        guard library.isOpen else { throw Problem.notReady }
         guard let recording = await library.allRecordings().first(where: { $0.id == id }), recording.mediaRelativePath != nil else { return nil }
         guard let source = await library.mediaURL(for: recording), !source.hasDirectoryPath else { throw Problem.notReady }
         return try await audio.copy(of: source, for: recording)

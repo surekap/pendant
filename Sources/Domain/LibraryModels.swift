@@ -100,6 +100,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// `createdAt` is used then. Edits of text that do not change the audio, such as hiding a line or naming a
     /// speaker, do not change it, so they go out with the next export.
     public var audioChangedAt: Date?
+    /// When the labels of the speakers last changed their meaning: after that, "Speaker 1" can be another person. Nil: not
+    /// since the first transcript, or not known in an older library.
+    public var speakersChangedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -128,7 +131,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         skipTranscription: Bool = false,
         language: String? = nil,
         pendantEncounterKey: String? = nil,
-        audioChangedAt: Date? = nil
+        audioChangedAt: Date? = nil,
+        speakersChangedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -157,11 +161,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.language = language
         self.pendantEncounterKey = pendantEncounterKey
         self.audioChangedAt = audioChangedAt
+        self.speakersChangedAt = speakersChangedAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey, audioChangedAt
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey, audioChangedAt, speakersChangedAt
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -197,7 +202,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             skipTranscription: try values.decodeIfPresent(Bool.self, forKey: .skipTranscription) ?? false,
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey),
-            audioChangedAt: try values.decodeIfPresent(Date.self, forKey: .audioChangedAt)
+            audioChangedAt: try values.decodeIfPresent(Date.self, forKey: .audioChangedAt),
+            speakersChangedAt: try values.decodeIfPresent(Date.self, forKey: .speakersChangedAt)
         )
     }
 

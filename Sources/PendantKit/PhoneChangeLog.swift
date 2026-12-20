@@ -1,6 +1,17 @@
 import Domain
 import Foundation
 
+/// What became of a delete that the iPhone asked for.
+public enum PhoneDeleteOutcome: Equatable, Sendable {
+    /// With a message when not everything went, such as pages that stay.
+    case done(String?)
+    case failed(String)
+    /// Somebody changed the recording meanwhile. Nothing was deleted.
+    case changed
+
+    public init(isDone: Bool, message: String?) { self = isDone ? .done(message) : .failed(message ?? "The Mac could not delete the recording.") }
+}
+
 /// Puts the changes from the iPhone into the library, each of them one time. `phone-changes.json` in the library folder
 /// holds which ones are done, when a person changed a title or a name on the Mac, and which changes of a recording came
 /// from the iPhone itself.
@@ -80,10 +91,10 @@ public actor PhoneChangeLog {
         return nil
     }
 
-    /// `delete` removes the recording with its audio and pages. It returns nil when that worked, or else the reason.
+    /// `delete` removes the recording with its audio and pages.
     /// Throws when the library cannot be read: then the iPhone must keep everything and try again.
     public func apply(_ changes: [PhoneChange], now: Date = Date(),
-                      delete: @escaping @Sendable (LibraryRecording) async -> String?) async throws -> [ChangeAnswer] {
+                      delete: @escaping @Sendable (LibraryRecording) async -> PhoneDeleteOutcome) async throws -> [ChangeAnswer] {
         try await line.run {
             var answers: [ChangeAnswer] = []
             for change in changes { answers.append(try await self.apply(change, now: now, delete: delete)) }
@@ -91,7 +102,7 @@ public actor PhoneChangeLog {
         }
     }
 
-    private func apply(_ change: PhoneChange, now: Date, delete: @Sendable (LibraryRecording) async -> String?) async throws -> ChangeAnswer {
+    private func apply(_ change: PhoneChange, now: Date, delete: @Sendable (LibraryRecording) async -> PhoneDeleteOutcome) async throws -> ChangeAnswer {
         if stored.applied[change.id.uuidString] != nil { return ChangeAnswer(id: change.id, result: .alreadyApplied) }
         // From the file: the store answers with what it had before when the file cannot be read.
         let library = try LocalLibraryStore.readOnlyLibrary(in: libraryFolder)
@@ -109,7 +120,7 @@ public actor PhoneChangeLog {
             return ChangeAnswer(id: change.id, result: .alreadyApplied)
         }
         let isMerged = own == nil
-        let message = isMerged ? "This recording is a part of “\(before.title)” now." : nil
+        var message = isMerged ? "This recording is a part of “\(before.title)” now." : nil
         var result = ChangeResult.applied
         var step: Stored.Step?
         do {
@@ -117,9 +128,16 @@ public actor PhoneChangeLog {
                 // To delete the other one too was not asked.
                 guard !isMerged else { return ChangeAnswer(id: change.id, result: .needsDecision, message: message! + " Delete that one if you want this audio to go.") }
                 guard isCurrent(seen, of: before) else {
-                    return ChangeAnswer(id: change.id, result: .needsDecision, message: "This recording changed on the Mac since you saw it.")
+                    return ChangeAnswer(id: change.id, result: .needsDecision, message: Self.changedMessage)
                 }
-                if let problem = await delete(before) { return ChangeAnswer(id: change.id, result: .failed, message: problem) }
+                switch await delete(before) {
+                case .done(let text): (message, result) = (text, text == nil ? .applied : .merged) // the iPhone shows a message only with `merged`
+                case .failed(let problem): return ChangeAnswer(id: change.id, result: .failed, message: problem)
+                case .changed: return ChangeAnswer(id: change.id, result: .needsDecision, message: Self.changedMessage)
+                }
+                // Without this list the audio would come back.
+                let list = libraryFolder.appendingPathComponent(DeletedEncounterRegistry.fileName)
+                if FileManager.default.fileExists(atPath: list.path) { try disk.writeOut(list) }
             } else {
                 let macEditedAt = Self.field(of: change.edit).flatMap { stored.macEdits["\(before.id.uuidString) \($0.key)"] }
                 let merged = Merged()
@@ -149,6 +167,8 @@ public actor PhoneChangeLog {
         }
         return ChangeAnswer(id: change.id, result: result, message: message)
     }
+
+    private static let changedMessage = "This recording changed on the Mac since you saw it."
 
     private final class Merged: @unchecked Sendable { var result = ChangeResult.failed, before = Date.distantPast }
 

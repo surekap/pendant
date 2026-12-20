@@ -150,9 +150,8 @@ final class LibraryController: ObservableObject {
         let answers: [ChangeAnswer]
         do {
             answers = try await phoneChanges.apply(changes) { [weak self] recording in
-                guard let self else { return "The Mac app is closing." }
-                let count = await self.deleteRecordings([recording], encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
-                return count == 1 ? nil : await self.errorMessage ?? "The Mac could not delete the recording."
+                guard let self else { return .failed("The Mac app is closing.") }
+                return await self.deleteForPhone(recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
             }
         } catch {
             await reload()
@@ -160,6 +159,14 @@ final class LibraryController: ObservableObject {
         }
         await reload()
         return answers
+    }
+
+    private func deleteForPhone(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async -> PhoneDeleteOutcome {
+        // An import can take a while, and a person can write something in that time.
+        await waitForPageWork(alsoCutting: true)
+        guard let now = await store?.recording(id: recording.id), now.updatedAt == recording.updatedAt else { return .changed }
+        let result = await delete([recording], part: .recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
+        return PhoneDeleteOutcome(isDone: result.count == 1, message: result.message)
     }
 
     /// Where the library lives on disk, for "Show in Finder".
@@ -221,6 +228,8 @@ final class LibraryController: ObservableObject {
     private var recapDirectory: URL { rootURL.appendingPathComponent("DayRecaps", isDirectory: true) }
 
     /// The whole library, whatever the Library view is searching for.
+    /// False when the library could not be opened. Then no answer about a recording is right.
+    var isOpen: Bool { store != nil }
     func allRecordings() async -> [LibraryRecording] { await store?.recordings() ?? [] }
 
     /// Every conversation that started on `day`.
@@ -287,7 +296,7 @@ final class LibraryController: ObservableObject {
     func deleteRecordings(
         _ shown: [LibraryRecording], encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Int {
-        await delete(shown, part: .recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
+        await delete(shown, part: .recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend).count
     }
 
     /// Deletes only a recording's audio and the pendant pages it showed. Transcript, summary, tasks, notes and tags
@@ -308,9 +317,9 @@ final class LibraryController: ObservableObject {
     private func delete(
         _ shown: [LibraryRecording], part: RecordingDeletion.Part, encounterGapMilliseconds: UInt64,
         job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
-    ) async -> Int {
+    ) async -> (count: Int, message: String?) {
         let report = await delete(shown.map(\.id), part: part, shown: shown, encounterGapMilliseconds: encounterGapMilliseconds)
-        guard !report.grown.isEmpty else { return report.done.count }
+        guard !report.grown.isEmpty else { return (report.done.count, report.message(for: part)) }
         var count = report.done.count
         var problems = [report.message(for: part)].compactMap { $0 }
         for old in shown {
@@ -326,7 +335,7 @@ final class LibraryController: ObservableObject {
         }
         if !problems.isEmpty { errorMessage = problems.joined(separator: " "); notice = errorMessage }
         restartQueue(job: job, summaryBackend: summaryBackend)
-        return count
+        return (count, problems.isEmpty ? nil : problems.joined(separator: " "))
     }
 
     /// The rules are in `RecordingDeletion`.
@@ -949,6 +958,7 @@ final class LibraryController: ObservableObject {
         await phoneChanges?.noteOtherMacEdit(of: id)
         do {
             try await store.update(id: id) { latest in
+                latest.speakersChangedAt = Date()
                 for index in latest.transcriptSegments.indices where latest.transcriptSegments[index].speaker == from {
                     latest.transcriptSegments[index].speaker = into
                 }

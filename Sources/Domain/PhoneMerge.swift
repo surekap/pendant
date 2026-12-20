@@ -33,9 +33,16 @@ public enum PhoneMerge {
             let current = recording.notes
             if current == new { return .applied }
             if current == old || blank(current) == nil { recording.notes = new; return .applied }
+            // An earlier change of the iPhone put lines at the end, such as another title. They are no edit on the Mac.
+            if let lines = ownLines(after: new, in: current), !lines.isEmpty { return .applied }
+            if let lines = ownLines(after: old, in: current) { recording.notes = new + (new.isEmpty ? "" : "\n") + lines; return .applied }
             if blank(new) == nil { return .merged } // emptied on the iPhone, but written in on the Mac
             let added = "\(notesMark)\n\(new)"
-            if !current.contains(added) { recording.notes = "\(current)\n\n\(added)" }
+            if current.contains(added) { return .merged }
+            // The next version of text that already stands below the Mac's.
+            if blank(old) != nil, let place = current.range(of: "\(notesMark)\n\(old)", options: .backwards) {
+                recording.notes.replaceSubrange(place, with: added)
+            } else { recording.notes = "\(current)\n\n\(added)" }
             return .merged
 
         case .tags(let added, let removed):
@@ -49,6 +56,12 @@ public enum PhoneMerge {
         case .speakerName(let label, let old, let new):
             let current = blank(recording.speakerNames[label]), old = blank(old), new = blank(new)
             let isGuess = recording.guessedSpeakerLabels.contains(label)
+            let isOtherVoice = recording.speakersChangedAt.map { changed in change.seenUpdatedAt.map { $0 < changed } ?? true } ?? false
+            if isOtherVoice || !recording.transcriptSegments.contains(where: { $0.speaker == label }) {
+                guard let new else { return .merged }
+                addNote("Name for \(label) in an earlier transcript", new, to: &recording)
+                return .merged
+            }
             if current != new, current != old, current != nil, !isGuess {
                 if phoneIsNewer { setName(new, of: label, in: &recording) }
                 if let other = phoneIsNewer ? current : new { addNote("Other name for \(label)", other, to: &recording) }
@@ -127,6 +140,15 @@ public enum PhoneMerge {
     private static func setName(_ name: String?, of label: String, in recording: inout LibraryRecording) {
         recording.speakerNames[label] = name
         recording.guessedSpeakerLabels.remove(label) // a typed name is no guess
+    }
+
+    /// What comes after `text` when that is only lines of `addNote`, or nothing. Nil otherwise.
+    private static func ownLines(after text: String, in notes: String) -> String? {
+        guard notes.hasPrefix(text) else { return nil }
+        var rest = String(notes.dropFirst(text.count))
+        if !text.isEmpty, !rest.isEmpty { guard rest.hasPrefix("\n") else { return nil }; rest.removeFirst() }
+        let isOwn = rest.components(separatedBy: "\n").allSatisfy { $0.hasPrefix("Other title: ") || $0.hasPrefix("Other name for ") || $0.hasPrefix("Name for Speaker ") }
+        return rest.isEmpty || isOwn ? rest : nil
     }
 
     private static func addNote(_ what: String, _ text: String, to recording: inout LibraryRecording) {

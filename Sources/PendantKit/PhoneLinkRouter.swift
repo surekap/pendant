@@ -147,6 +147,8 @@ public struct PhoneLogFile: Sendable {
     public static let fileName = "iphone.log"
     private let folder: URL
     private let maximumBytes: Int
+    /// Two requests at the same time must not both put the old log away.
+    private static let lock = NSLock()
 
     public init(folder: URL, maximumBytes: Int = 5_000_000) {
         self.folder = folder
@@ -158,6 +160,8 @@ public struct PhoneLogFile: Sendable {
             scalar == "\n" || scalar == "\t" || !(scalar.properties.generalCategory == .control || scalar == "\u{2028}" || scalar == "\u{2029}")
         }))
         if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         let fm = FileManager.default, file = folder.appendingPathComponent(Self.fileName)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         if let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue, size > maximumBytes {

@@ -113,6 +113,11 @@ final class PhoneLinkRouterTests: XCTestCase {
         let file = mac.root.appendingPathComponent("library.json")
         let gone = await request("GET", "/v1/library", headers: ["if-none-match": "\"old\""], to: mac)
         XCTAssertEqual(gone.status, 503)
+        var imported = ImportedPages()
+        imported.add(ImportedPages([PendantPageIdentity(deviceID: "d", sessionID: "1", runID: "1", sequence: 0, pageIndex: 0)]))
+        try imported.save(in: mac.root)
+        let lost = await request("GET", "/v1/library", to: mac)
+        XCTAssertEqual(lost.status, 503, "this Mac had a library")
         for content in ["", "broken", #"{"version":2,"recordings":[]}"#] {
             try Data(content.utf8).write(to: file)
             let answer = await request("GET", "/v1/library", to: mac)
@@ -472,6 +477,9 @@ final class PhoneLinkSettingsTests: XCTestCase {
         try log.append("a longer line than the limit\n")
         let file = root.appendingPathComponent("iphone.log")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one[0m\ttwo\na longer line than the limit\n")
+        DispatchQueue.concurrentPerform(iterations: 40) { _ in try? PhoneLogFile(folder: root, maximumBytes: 20).append("at the same time") }
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).isEmpty)
+        try log.append(String(repeating: "x", count: 30))
         try log.append("new")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "new\n")
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".old"))

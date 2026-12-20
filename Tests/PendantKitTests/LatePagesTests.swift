@@ -186,7 +186,7 @@ final class LatePagesTests: XCTestCase {
         let changes = [change(.title(old: "x", new: "Mine")), change(.notes(old: "", new: "My notes")), change(.tags(added: ["a"], removed: ["b"])),
                        change(.task(old: nil, new: ActionItem(text: "Call"))), change(.speakerName(label: "Speaker 1", old: nil, new: "Anna")),
                        change(.delete(seenUpdatedAt: two[1].updatedAt, seenEndedAt: nil))]
-        let answers = try await log.apply(changes) { _ in XCTFail("deleted"); return nil }
+        let answers = try await log.apply(changes) { _ in XCTFail("deleted"); return .done(nil) }
         XCTAssertEqual(answers.map(\.result), [.merged, .merged, .merged, .merged, .merged, .needsDecision])
         XCTAssertTrue(answers.allSatisfy { $0.message?.contains("Kept") == true })
         let found = await store.recording(id: two[0].id)

@@ -22,9 +22,9 @@ final class PhoneChangeLogTests: XCTestCase {
 
     private func send(_ changes: [PhoneChange], to log: PhoneChangeLog) async throws -> [ChangeResult] {
         try await log.apply(changes) { [store, deleted] recording in
-            if let problem = deleted.problem { return problem }
+            if let problem = deleted.problem { return .failed(problem) }
             deleted.ids.append(recording.id)
-            do { try await store!.delete(id: recording.id); return nil } catch { return "no" }
+            do { try await store!.delete(id: recording.id); return .done(nil) } catch { return .failed("no") }
         }.map(\.result)
     }
 
@@ -89,6 +89,34 @@ final class PhoneChangeLogTests: XCTestCase {
         deleted.problem = nil
         let worked = try await send([delete], to: log)
         XCTAssertEqual(worked, [.applied])
+    }
+
+    func testWhatADeleteAnswers() async throws {
+        let delete = change(.delete(seenUpdatedAt: try XCTUnwrap(seen()).updatedAt, seenEndedAt: nil)), log = log()
+        let changed = try await log.apply([delete]) { _ in .changed }
+        XCTAssertEqual(changed.map(\.result), [.needsDecision])
+        var report = RecordingDeletion.Report()
+        report.done = [recording.id]
+        report.pagesKept = [recording.id]
+        let text = try XCTUnwrap(report.message(for: .recording))
+        let kept = try await log.apply([delete]) { [store] in
+            try? await store!.delete(id: $0.id)
+            return PhoneDeleteOutcome(isDone: true, message: text)
+        }
+        XCTAssertEqual(kept, [ChangeAnswer(id: delete.id, result: .merged, message: text)], "the person reads that the audio can come back")
+        XCTAssertEqual(PhoneDeleteOutcome(isDone: true, message: nil), .done(nil))
+        XCTAssertEqual(PhoneDeleteOutcome(isDone: false, message: "x"), .failed("x"))
+    }
+
+    func testTheListOfDeletedPagesIsOnTheDiskBeforeTheAnswer() async throws {
+        final class Written: @unchecked Sendable { var names: [String] = [] }
+        let written = Written(), list = root.appendingPathComponent(DeletedEncounterRegistry.fileName)
+        try Data("{}".utf8).write(to: list)
+        let log = log(DiskFlush(handOver: { _ in }, writeOut: { written.names.append($0.lastPathComponent) }))
+        let delete = change(.delete(seenUpdatedAt: try XCTUnwrap(seen()).updatedAt, seenEndedAt: nil))
+        let result = try await send([delete], to: log)
+        XCTAssertEqual(result, [.applied])
+        XCTAssertTrue(written.names.contains(DeletedEncounterRegistry.fileName))
     }
 
     func testADiskErrorIsNotConfirmedAndTheNextTryChangesNothingTwice() async throws {

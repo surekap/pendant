@@ -87,12 +87,16 @@ public struct PhoneChange: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
     public var recordingID: UUID
     public var madeAt: Date
+    /// `updatedAt` of the recording in the library from the Mac that the user saw. After a new transcription, "Speaker 1"
+    /// can be another person, and this tells which one the user meant. Nil: not known.
+    public var seenUpdatedAt: Date?
     public var edit: PhoneEdit
 
-    public init(id: UUID = UUID(), recordingID: UUID, madeAt: Date = Date(), edit: PhoneEdit) {
+    public init(id: UUID = UUID(), recordingID: UUID, madeAt: Date = Date(), seenUpdatedAt: Date? = nil, edit: PhoneEdit) {
         self.id = id
         self.recordingID = recordingID
         self.madeAt = madeAt
+        self.seenUpdatedAt = seenUpdatedAt
         self.edit = edit
     }
 }

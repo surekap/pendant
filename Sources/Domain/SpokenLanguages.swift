@@ -77,10 +77,24 @@ public extension LibraryRecording {
     /// A translation to English has something to do: a line is not English, or its language is not known.
     var hasLinesToTranslate: Bool { transcriptSegments.contains { ($0.language ?? language) != "en" } }
 
+    /// Each label of the old lines still has a line of its own there, and no line got another label.
+    private static func keepsSpeakers(_ old: [TranscriptSegment], in new: [TranscriptSegment]) -> Bool {
+        let now = Dictionary(new.map { ($0.id, $0.speaker) }, uniquingKeysWith: { $1 })
+        var kept: Set<String> = []
+        for line in old {
+            guard let speaker = line.speaker, let found = now[line.id] else { continue }
+            guard found == speaker else { return false }
+            kept.insert(speaker)
+        }
+        return Set(old.compactMap(\.speaker)).isSubset(of: kept)
+    }
+
     /// Replaces the transcript. `heard` is the language of the recording for lines that have none of their own.
     /// `language` becomes the one with the most speech.
     mutating func setTranscript(_ transcript: MarkedTranscript, heard: String?) {
+        let old = transcriptSegments
         marked = transcript
+        if !Self.keepsSpeakers(old, in: transcriptSegments) { speakersChangedAt = Date() }
         language = heard ?? language
         language = transcriptSegments.languages(fallback: language).first ?? language
     }

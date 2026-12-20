@@ -109,7 +109,8 @@ public enum PhoneSnapshot {
         let revision = "\"\(PhoneLink.version)-\(PendantPageLedger.sha256Hex(source).prefix(32))\""
         if known == revision { return nil }
         guard let library else {
-            guard known == nil else { throw Problem.libraryIsMissing }
+            // Pages were imported before, so this Mac is not a new one.
+            guard known == nil, imported.highest.isEmpty else { throw Problem.libraryIsMissing }
             return LibrarySnapshot(revision: revision, recordings: [], importedPages: imported.highest)
         }
         let recordings = library.recordings.map { recording in

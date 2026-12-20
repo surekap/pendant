@@ -8,6 +8,7 @@ final class PhoneMergeTests: XCTestCase {
 
     private func recording(_ change: (inout LibraryRecording) -> Void = { _ in }) -> LibraryRecording {
         var recording = LibraryRecording(title: "Old", source: .pendant(deviceName: "Pendant"))
+        recording.transcriptSegments = [TranscriptSegment(startTime: 0, endTime: 1, text: "a", speaker: "Speaker 1")]
         change(&recording)
         return recording
     }
@@ -46,6 +47,51 @@ final class PhoneMergeTests: XCTestCase {
         XCTAssertEqual(made.notes, "mac\n\n--- From the iPhone ---\nphone"); XCTAssertEqual(result, .merged)
         (made, result) = apply(.notes(old: "a", new: ""), to: recording { $0.notes = "mac" })
         XCTAssertEqual(made.notes, "mac"); XCTAssertEqual(result, .merged)
+    }
+
+    /// Several edits that waited on the iPhone, after something changed on the Mac.
+    func testWaitingNotesDoNotRepeatText() {
+        var made = recording { $0.notes = "mac" }
+        for (old, new) in [("", "one"), ("one", "one two"), ("one two", "one two three")] { made = apply(.notes(old: old, new: new), to: made).0 }
+        XCTAssertEqual(made.notes, "mac\n\n--- From the iPhone ---\none two three")
+
+        made = apply(.title(old: "Old", new: "Phone"), to: recording { $0.title = "Mac"; $0.notes = "n" }).0
+        let (after, result) = apply(.notes(old: "n", new: "n more"), to: made)
+        XCTAssertEqual(after.notes, "n more\nOther title: Mac"); XCTAssertEqual(result, .applied)
+    }
+
+    /// After a new transcription, "Speaker 1" can be another person.
+    func testANameForALabelOfAnOlderTranscript() {
+        func name(seen: Date?, changed: Date?) -> (LibraryRecording, ChangeResult) {
+            var made = recording { $0.speakersChangedAt = changed }
+            let result = PhoneMerge.apply(PhoneChange(recordingID: made.id, seenUpdatedAt: seen, edit: .speakerName(label: "Speaker 1", old: nil, new: "Anna")), to: &made, macEditedAt: nil)
+            return (made, result)
+        }
+        for (made, result) in [name(seen: noon.addingTimeInterval(-1), changed: noon), name(seen: nil, changed: noon)] {
+            XCTAssertEqual(result, .merged); XCTAssertEqual(made.speakerNames, [:]); XCTAssertEqual(made.notes, "Name for Speaker 1 in an earlier transcript: Anna")
+        }
+        for (made, result) in [name(seen: noon, changed: noon), name(seen: nil, changed: nil)] {
+            XCTAssertEqual(result, .applied); XCTAssertEqual(made.speakerNames, ["Speaker 1": "Anna"]); XCTAssertEqual(made.notes, "")
+        }
+        let (gone, result) = apply(.speakerName(label: "Speaker 9", old: nil, new: "Anna"), to: recording())
+        XCTAssertEqual(result, .merged); XCTAssertEqual(gone.speakerNames, [:]); XCTAssertTrue(gone.notes.contains("Anna"))
+    }
+
+    func testWhenLabelsChangeTheirMeaning() {
+        func line(_ text: String, _ speaker: String?) -> TranscriptSegment { TranscriptSegment(startTime: 0, endTime: 1, text: text, speaker: speaker) }
+        let a = line("a", "Speaker 1"), b = line("b", "Speaker 2")
+        var made = recording { $0.transcriptSegments = [] }
+        made.setTranscript(MarkedTranscript(lines: [a, b]), heard: nil)
+        XCTAssertNil(made.speakersChangedAt, "the first transcript")
+        made.setTranscript(MarkedTranscript(lines: [a, b, line("c", "Speaker 3")]), heard: nil)
+        XCTAssertNil(made.speakersChangedAt, "only more lines")
+        var other = made
+        other.setTranscript(MarkedTranscript(lines: [line("a", "Speaker 1"), line("b", "Speaker 2")]), heard: nil)
+        XCTAssertNotNil(other.speakersChangedAt, "transcribed again")
+        var moved = a
+        moved.speaker = "Speaker 2"
+        made.setTranscript(MarkedTranscript(lines: [moved, b]), heard: nil)
+        XCTAssertNotNil(made.speakersChangedAt)
     }
 
     func testTags() {
