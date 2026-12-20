@@ -48,6 +48,8 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 - The in-app updater and the release process are removed. You build the app yourself.
 - The app has its own name, bundle identifier and library folder.
 
+**Setting it up with an AI agent?** Go to [Install with an AI agent](#install-with-an-ai-agent).
+
 > [!IMPORTANT]
 > This is an unofficial, personal project. It has no connection to Limitless, and it comes with no warranty and no promise of support. Keep your own backup of `~/Library/Application Support/Pendant`. Leave **Free pendant storage after syncing** off until you have checked that your recordings are complete on the Mac. A reset of the pendant erases all recordings on it.
 >
@@ -64,6 +66,67 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 The screenshots are from the original app.
 
 Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
+
+## Install with an AI agent
+
+Give your agent (Claude Code, Codex or another one that can run commands on your Mac) the address of this repository and say: *"Install this app for me. Follow 'Install with an AI agent' in the README."*
+
+| App | State |
+|---|---|
+| Mac app | Ready. The agent builds and installs it with the steps below. |
+| iPhone app | **Not available yet.** It is being developed, and there is nothing here to install on an iPhone. |
+
+### Steps for the agent
+
+**Rules.** Ask the person before you install software, quit a running app or change a pairing. Never reset the pendant: a reset erases every recording on it. Never turn on **Free pendant storage after syncing**. Do not delete or move `~/Library/Application Support/Pendant`, which holds the recordings. If a step fails, show the error and stop. Do not work around it.
+
+1. **Check the Mac.** This needs macOS 26 or later, Xcode 26.4 or later and [Homebrew](https://brew.sh). If one is missing, tell the person what to install. Only they can accept the Xcode license or type a password.
+
+   ```sh
+   sw_vers -productVersion
+   xcodebuild -version
+   brew --version
+   ```
+
+2. **Install the build tools.**
+
+   ```sh
+   brew install opus pkg-config cmake
+   ```
+
+3. **Get the source.** Use the branch `pendant`. The branch `main` is the original app. If the folder is already there, run `git pull --ff-only` in it instead.
+
+   ```sh
+   git clone --branch pendant https://github.com/surekap/pendant.git
+   cd pendant
+   ```
+
+4. **Check if the app is running.** The process is named `LessLimitlessApp`. If this prints a number, ask the person to quit Pendant. If it prints nothing, go on (the exit code is then 1, which is not an error).
+
+   ```sh
+   pgrep -x LessLimitlessApp
+   ```
+
+5. **Build and install.** The first build also compiles whisper.cpp and takes several minutes. The app goes to `/Applications/Pendant.app`.
+
+   ```sh
+   SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')" ./scripts/build-macos.sh --install
+   ```
+
+   Without an Apple Development certificate, the app gets a local signature. It works, but macOS can ask for the permissions again after each update. A free Apple Account is enough for a certificate: the person adds it in Xcode > Settings > Accounts.
+
+6. **Check and open it.**
+
+   ```sh
+   codesign --verify --deep --strict /Applications/Pendant.app && open /Applications/Pendant.app
+   ```
+
+7. **Hand over to the person.** These steps need them:
+   - Allow Bluetooth when macOS asks.
+   - Connect the pendant on the Pendant page. A pendant keeps only one pairing. If it was used with a phone, first turn off Bluetooth for the Limitless app and forget the pendant in the phone's Bluetooth settings. If it still does not connect, read [docs/PENDANT_HARDWARE.md](docs/PENDANT_HARDWARE.md) together. Do not go on to the reset.
+   - Download a transcription model, and choose **Languages you speak** in Settings.
+
+Tell the person at the end what you installed, which signature it has, and what is left for them to do.
 
 ## Features
 
