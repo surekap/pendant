@@ -356,7 +356,8 @@ public final class PendantClient: NSObject, ObservableObject {
 
     /// Snapshot the batch before optional cleanup, so pages recorded while waiting for
     /// status cannot change its counts or extend the request to free storage.
-    /// `outcome` is nil only when no sync ran (the pendant was not ready, or one was already running); otherwise it
+    /// `outcome` is nil only when no sync ran: the pendant was not ready, one was already running, the vault could not
+    /// open, the Pendant ID could not be settled, or the link changed before the read began. Otherwise it
     /// belongs to this very call, and is also stored in `lastOutcome`.
     public func syncStoredPages(freeAfterSync: @MainActor () -> Bool) async -> (details: String, outcome: SyncOutcome?) {
         guard state == .ready, let device = connectedPeripheral?.identifier, let source = dataCharacteristic,

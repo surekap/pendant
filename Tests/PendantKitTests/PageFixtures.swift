@@ -2,6 +2,11 @@ import COpus
 import Foundation
 @testable import PendantKit
 
+extension PendantPageIngestor {
+    /// Names the pages with the connected ID. Not in the app, where leaving out the ID store would make duplicates.
+    init(rootURL: URL) throws { try self.init(rootURL: rootURL, idStore: nil) }
+}
+
 /// Builders for the page-level tests: temporary folders, real Opus packets, and raw flash pages.
 enum PageFixtures {
     static func makeRoot(_ name: String = "PageFixtures") throws -> URL {

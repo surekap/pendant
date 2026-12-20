@@ -3,6 +3,7 @@ import Foundation
 public enum PendantIDError: Error, Equatable, Sendable {
     case unreadableFile
     case severalPendants(Int)
+    case unreadableDeletedPages
 }
 
 extension PendantIDError: CustomStringConvertible {
@@ -12,7 +13,13 @@ extension PendantIDError: CustomStringConvertible {
         case .unreadableFile:
             "The file \(PendantIDStore.fileName) in the library folder could not be read."
         case .severalPendants(let count):
-            "The stored pages have \(count) different Pendant IDs, and the app does not guess which one to use."
+            "The pages in this library have \(count) different Pendant IDs, and the app does not guess which one to use. "
+                + "Write the file \(PendantIDStore.fileName) in the library folder with the ID to use: "
+                + #"{"version":1,"pendantID":"<ID>"}. "#
+                + "The IDs are the names of the folders in RawPageVault/raw-pages. "
+                + "Nothing stored is lost, and nothing is erased from the Pendant."
+        case .unreadableDeletedPages:
+            "The list of deleted recordings in the library folder could not be read. Open the app again."
         }
     }
 }
@@ -34,24 +41,22 @@ public struct PendantIDStore: Sendable {
 
     /// Nil only when the file does not exist.
     public func saved() throws -> String? {
-        let data: Data
-        do {
-            data = try Data(contentsOf: file)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return nil
-        } catch {
-            throw PendantIDError.unreadableFile
-        }
+        let data: Data?
+        do { data = try Self.contents(of: file) } catch { throw PendantIDError.unreadableFile }
+        guard let data else { return nil }
         guard let document = try? JSONDecoder().decode(Document.self, from: data), document.version == 1,
               PendantPageLedger.isSafeIdentifier(document.pendantID) else { throw PendantIDError.unreadableFile }
         return document.pendantID
     }
 
-    /// The saved ID; else the one ID in the vault; else `connected`. Saves the result before it returns.
-    public func resolve(vaultIDs: Set<String>, connected: String) throws -> String {
+    /// The saved ID; else the one ID in the vault; else the one ID of the deleted pages, which must not come back under
+    /// another name; else `connected`. Saves the result before it returns. `vaultIDs` is read only without a saved ID.
+    public func resolve(vaultIDs: @autoclosure () throws -> Set<String>, connected: String) throws -> String {
         if let saved = try saved() { return saved }
-        guard vaultIDs.count <= 1 else { throw PendantIDError.severalPendants(vaultIDs.count) }
-        let id = vaultIDs.first ?? connected
+        var known = try vaultIDs()
+        if known.isEmpty { known = try deletedIDs() }
+        guard known.count <= 1 else { throw PendantIDError.severalPendants(known.count) }
+        let id = known.first ?? connected
         // It could not be read back, and then every later sync would stop.
         guard PendantPageLedger.isSafeIdentifier(id) else { throw PendantPageLedgerError.unsafeIdentifier(id) }
         let encoder = JSONEncoder()
@@ -59,5 +64,24 @@ public struct PendantIDStore: Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try encoder.encode(Document(version: 1, pendantID: id)).write(to: file, options: .atomic)
         return id
+    }
+
+    /// Only reads. `DeletedEncounterRegistry.init` would move a damaged list, and then the library could not report it.
+    private func deletedIDs() throws -> Set<String> {
+        do {
+            guard let data = try Self.contents(of: folder.appendingPathComponent(DeletedEncounterRegistry.fileName)) else { return [] }
+            return try DeletedEncounterRegistry.deviceIDs(in: data)
+        } catch {
+            throw PendantIDError.unreadableDeletedPages
+        }
+    }
+
+    /// Nil only when there is no such file. Any other problem throws, so that it is never taken for "no file".
+    private static func contents(of file: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
     }
 }

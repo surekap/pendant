@@ -38,6 +38,9 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
         var bursts: [Burst]
     }
 
+    /// In the library folder.
+    public static let fileName = "deleted-pendant-encounters.json"
+
     private let file: GuardedFile
     /// Keys of the old format.
     public private(set) var oldKeys: Set<String> = []
@@ -48,24 +51,28 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     public init(fileURL: URL) {
         var old: Set<String> = []
         var known: [PendantPageIdentity: [DeletedPage]] = [:]
-        file = GuardedFile(fileURL) { data in
-            if let keys = try? JSONDecoder().decode([String].self, from: data) { old = Set(keys); return }
-            let stored = try JSONDecoder().decode(Stored.self, from: data)
-            var pages: [PendantPageIdentity: [DeletedPage]] = [:]
-            for burst in stored.bursts {
-                for (index, page) in burst.pages.enumerated() {
-                    guard stored.version == 2, page.count == 3, burst.hashes.map({ $0.count == burst.pages.count }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
-                    let identity = PendantPageIdentity(deviceID: burst.device, sessionID: burst.session, runID: burst.run,
-                                                       sequence: Int(page[0]), pageIndex: Int(page[1]))
-                    let hash = burst.hashes.flatMap { $0[index].isEmpty ? nil : $0[index] }
-                    pages[identity, default: []].append(DeletedPage(identity: identity, time: page[2] < 0 ? nil : UInt64(page[2]), rawPageHash: hash))
-                }
-            }
-            old = Set(stored.keys)
-            known = pages
-        }
+        file = GuardedFile(fileURL) { data in (old, known) = try Self.read(data) }
         oldKeys = old
         noted = known
+    }
+
+    /// The Pendant IDs of the deleted pages. A list in the oldest format does not tell them.
+    static func deviceIDs(in data: Data) throws -> Set<String> { Set(try read(data).pages.keys.map(\.deviceID)) }
+
+    private static func read(_ data: Data) throws -> (oldKeys: Set<String>, pages: [PendantPageIdentity: [DeletedPage]]) {
+        if let keys = try? JSONDecoder().decode([String].self, from: data) { return (Set(keys), [:]) }
+        let stored = try JSONDecoder().decode(Stored.self, from: data)
+        var pages: [PendantPageIdentity: [DeletedPage]] = [:]
+        for burst in stored.bursts {
+            for (index, page) in burst.pages.enumerated() {
+                guard stored.version == 2, page.count == 3, burst.hashes.map({ $0.count == burst.pages.count }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
+                let identity = PendantPageIdentity(deviceID: burst.device, sessionID: burst.session, runID: burst.run,
+                                                   sequence: Int(page[0]), pageIndex: Int(page[1]))
+                let hash = burst.hashes.flatMap { $0[index].isEmpty ? nil : $0[index] }
+                pages[identity, default: []].append(DeletedPage(identity: identity, time: page[2] < 0 ? nil : UInt64(page[2]), rawPageHash: hash))
+            }
+        }
+        return (Set(stored.keys), pages)
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool { lhs.noted == rhs.noted && lhs.oldKeys == rhs.oldKeys }

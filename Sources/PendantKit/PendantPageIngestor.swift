@@ -21,8 +21,8 @@ public actor PendantPageIngestor {
     private let idStore: PendantIDStore?
     private var settledID: String?
 
-    /// With `idStore` nil, the ID of a page is the connected one.
-    public init(rootURL: URL, parser: FlashPageParser? = nil, idStore: PendantIDStore? = nil) throws {
+    /// With `idStore` nil, the ID of a page is the connected one. Only tests do that, so it must be said.
+    public init(rootURL: URL, parser: FlashPageParser? = nil, idStore: PendantIDStore?) throws {
         self.idStore = idStore
         self.errorLogURL = rootURL.appendingPathComponent("device-page-errors.log")
         self.ledger = try PendantPageLedger.shared(rootURL: rootURL)

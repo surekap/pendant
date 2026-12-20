@@ -69,7 +69,7 @@ final class LibraryController: ObservableObject {
         let root = AppIdentity.libraryRoot()
         rootURL = root
         ownerProfile = OwnerProfile.load(root: root)
-        deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent("deleted-pendant-encounters.json"))
+        deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent(DeletedEncounterRegistry.fileName))
         do { store = try LocalLibraryStore(rootURL: root) }
         catch { store = nil; errorMessage = "Could not open the local library" }
         noteDamagedFiles([deletedEncounters.damagedFile, ConversationBoundaries(fileURL: root.appendingPathComponent("conversation-boundaries.json")).damagedFile])
