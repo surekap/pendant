@@ -15,7 +15,7 @@
 
 </div>
 
-Pendant is a private fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app. The screenshots above are from the original app.
+Pendant is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app. The screenshots above are from the original app.
 
 Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
 

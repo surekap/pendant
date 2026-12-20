@@ -1,6 +1,6 @@
 # Pendant
 
-This is a private fork of the Less Limitless app (see `LICENSE` for the original author). It is called Pendant, has bundle identifier `capital.sureka.pendant`, and keeps its library in `~/Library/Application Support/Pendant`, separate from the original app. `AppIdentity` (in `Sources/Domain`) holds these names; use it, never a hardcoded folder. The Swift targets and executables keep their old names (`LessLimitlessApp`, `lesslimitless`).
+This is a fork of the Less Limitless app (see `LICENSE` for the original author). It is called Pendant, has bundle identifier `capital.sureka.pendant`, and keeps its library in `~/Library/Application Support/Pendant`, separate from the original app. `AppIdentity` (in `Sources/Domain`) holds these names; use it, never a hardcoded folder. The Swift targets and executables keep their old names (`LessLimitlessApp`, `lesslimitless`).
 
 A local-first macOS 26 app for the Limitless Pendant: SwiftUI, SwiftPM (no Xcode project), libopus, whisper.cpp, FluidAudio. There is no in-app updater. Keep features local-first and non-destructive, never call Limitless endpoints, and add tests for protocol, storage or processing changes.
 

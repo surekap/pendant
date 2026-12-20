@@ -1,8 +1,8 @@
 # Pendant for macOS — Product & Architecture Specification
 
-Pendant is a private fork of Less Limitless by Erik Lindberg. This document comes from the original project. The statements about names, folders, releases and features are corrected for the fork. The product plan (sections 3 to 17) is the plan of the original project, and the fork does not promise all of it.
+Pendant is a fork of Less Limitless by Erik Lindberg. This document comes from the original project. The statements about names, folders, releases and features are corrected for the fork. The product plan (sections 3 to 17) is the plan of the original project, and the fork does not promise all of it.
 
-**Status:** In use as a private app. Filters and onboarding are not built
+**Status:** In use as a personal app. Filters and onboarding are not built
 **Target:** macOS 26+  
 **Principle:** The app never calls Limitless APIs or web endpoints. Pendant access is direct over Bluetooth Low Energy.
 
@@ -459,7 +459,7 @@ Speaker diarization is done by FluidAudio on the Mac (labels "Speaker 1", "Speak
 - Explicit OpenAI-compatible text provider, endpoint policy, redirect blocking, Keychain key storage, Settings UI, and persisted summary artifacts are implemented.
 - Claude/Codex CLI backends, action-item schema and Tasks UI are done. Remaining: live provider validation, provenance display, and consent/audit report.
 
-### Phase 5 — Release hardening — **not needed for a private fork**
+### Phase 5 — Release hardening — **not needed for this fork**
 
 - The build script can sign, notarize and make a DMG. There is a CI definition for tests and no release definition.
 - Not done: notarization, macOS hardware matrix, accessibility pass, sandbox and privacy report.
