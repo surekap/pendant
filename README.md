@@ -31,6 +31,7 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 - The pendant is told to free storage only up to the pages that are checked and fully written to the Mac's disk. Encrypted or missing pages stop it. The setting is off at first, and the app asks before it turns on.
 - Silent or encrypted audio is never deleted automatically.
 - A delete removes only the audio that you saw. New speech that arrives meanwhile stays as its own recording.
+- You can delete a part of a recording. The app first says exactly which time goes, how much sound and how many transcript lines. The title, notes, tasks and tags stay with what is left.
 - A cut or a merge keeps names and hidden lines with the correct words.
 - Only one copy of the app can use a library at a time.
 

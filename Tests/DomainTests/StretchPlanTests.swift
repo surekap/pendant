@@ -1,0 +1,198 @@
+@testable import Domain
+import XCTest
+
+final class StretchPlanTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func time(_ seconds: Double) -> Date { start.addingTimeInterval(seconds) }
+    private func stretch(_ from: Double, _ to: Double) -> DateInterval { DateInterval(start: time(from), end: time(to)) }
+
+    private func capture(_ seconds: Double = 60, source: RecordingSource = .systemAudio, at: Double = 0) -> LibraryRecording {
+        LibraryRecording(title: "C", source: source, mediaRelativePath: "x.m4a", startedAt: time(at), endedAt: time(at + seconds))
+    }
+
+    /// A Pendant recording of pages of 1.5 s, in parts that each start at a time on the clock.
+    private func pendant(_ parts: [(pages: Int, wall: Double)]) -> (recording: LibraryRecording, audio: StretchAudio) {
+        var recording = LibraryRecording(title: "P", source: .pendant(deviceName: "P"), mediaRelativePath: "x.wav", startedAt: time(parts[0].wall))
+        var starts: [Double] = []
+        for part in parts {
+            for page in 0..<part.pages {
+                let audio = Double(starts.count) * 1.5
+                recording.clockAnchors.append(ClockAnchor(audioOffset: audio, wallTime: time(part.wall + Double(page) * 1.5)))
+                starts.append(audio)
+            }
+        }
+        return (recording, StretchAudio(seconds: Double(starts.count) * 1.5, pageStarts: starts))
+    }
+
+    private func plan(_ outcome: StretchOutcome, line: UInt = #line) throws -> StretchPlan {
+        guard case .plan(let plan) = outcome else { XCTFail("\(outcome)", line: line); throw CancellationError() }
+        return plan
+    }
+
+    private func check(_ outcome: StretchOutcome, _ cutStart: Double?, _ cutEnd: Double?, outside: Double = 0, kept: Double = 0, line: UInt = #line) throws {
+        let plan = try plan(outcome, line: line)
+        XCTAssertEqual(plan.cutStart ?? -1, cutStart ?? -1, accuracy: 0.0001, "start", line: line)
+        XCTAssertEqual(plan.cutEnd ?? -1, cutEnd ?? -1, accuracy: 0.0001, "end", line: line)
+        XCTAssertEqual(plan.outside, outside, accuracy: 0.0001, "outside", line: line)
+        XCTAssertEqual(plan.kept, kept, accuracy: 0.0001, "kept", line: line)
+    }
+
+    // MARK: - One limit
+
+    func testExactlyOneSecondIsAPieceOfItsOwn() throws {
+        let audio = StretchAudio(seconds: 60)
+        for from in stride(from: 1.0, to: 58, by: 0.1) {
+            let plan = try plan(capture().plan(for: stretch(from, from + 1), audio: audio))
+            let left = 60 - plan.to
+            XCTAssertEqual(captureCuts(at: plan.cutTimes, seconds: 60).count, left < 0.999 ? 1 : 2, "\(from)")
+        }
+        XCTAssertEqual(captureCuts(at: [10, 11], seconds: 60), [0, 1])
+        XCTAssertEqual(captureCuts(at: [11, 10], seconds: 60), [1, 0])
+        XCTAssertEqual(captureCuts(at: [0.5, 10, 10.5, 59.5], seconds: 60), [1], "no piece shorter than a second")
+        XCTAssertEqual(captureCuts(at: [1, 59], seconds: 60), [0, 1])
+    }
+
+    // MARK: - The snap
+
+    func testOnlyLessThanASecondIsTakenAlongAtTheStartAndTheEnd() throws {
+        let audio = StretchAudio(seconds: 60)
+        try check(capture().plan(for: stretch(1.9, 10), audio: audio), 1.9, 10)
+        try check(capture().plan(for: stretch(1, 10), audio: audio), 1, 10)
+        try check(capture().plan(for: stretch(0.9, 10), audio: audio), nil, 10, outside: 0.9)
+        try check(capture().plan(for: stretch(30, 58.1), audio: audio), 30, 58.1)
+        try check(capture().plan(for: stretch(30, 59.2), audio: audio), 30, nil, outside: 0.8)
+        XCTAssertTrue(try plan(capture().plan(for: stretch(0.5, 59.5), audio: audio)).isWhole)
+        XCTAssertFalse(try plan(capture().plan(for: stretch(1.9, 58.1), audio: audio)).isWhole)
+    }
+
+    func testTheSnapNeverCrossesAGap() throws {
+        var first = capture(21.9)
+        first.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: start), ClockAnchor(audioOffset: 1.9, wallTime: time(3_600))]
+        try check(first.plan(for: stretch(3_000, 4_000), audio: StretchAudio(seconds: 21.9)), 1.9, nil)
+        // Less than a second of sound, but on the other side of the gap.
+        first.clockAnchors[1] = ClockAnchor(audioOffset: 0.6, wallTime: time(3_600))
+        try check(first.plan(for: stretch(3_000, 4_000), audio: StretchAudio(seconds: 21.9)), 0.6, nil)
+        try check(first.plan(for: stretch(3_600.5, 4_000), audio: StretchAudio(seconds: 21.9)), 1.1, nil)
+        var last = capture(20.6)
+        last.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: start), ClockAnchor(audioOffset: 20, wallTime: time(3_600))]
+        try check(last.plan(for: stretch(-10, 100), audio: StretchAudio(seconds: 20.6)), nil, 20)
+        let (recording, audio) = pendant([(1, 0), (10, 3_600)])
+        try check(recording.plan(for: stretch(3_000, 4_000), audio: audio), 1.5, nil)
+    }
+
+    func testWholeRecordingsAreCoveredOnlyWithoutAGap() {
+        XCTAssertTrue(capture().isCovered(by: stretch(0, 60), audioSeconds: 60))
+        XCTAssertTrue(capture().isCovered(by: stretch(0.9, 59.1), audioSeconds: 60))
+        XCTAssertFalse(capture().isCovered(by: stretch(1.1, 60), audioSeconds: 60))
+        XCTAssertTrue(capture(0.5).isCovered(by: stretch(-1, 1), audioSeconds: 0.5), "a very short recording")
+        var gap = capture(20.2)
+        gap.clockAnchors = [ClockAnchor(audioOffset: 0, wallTime: start), ClockAnchor(audioOffset: 0.2, wallTime: time(1.5))]
+        XCTAssertFalse(gap.isCovered(by: stretch(0.9, 100), audioSeconds: 20.2), "the sound before the gap is not selected")
+        XCTAssertTrue(gap.isCovered(by: stretch(0, 100), audioSeconds: 20.2))
+    }
+
+    // MARK: - Pages
+
+    func testAStretchInsideOnePageIsRefusedBeforeTheDialog() {
+        let (recording, audio) = pendant([(40, 0)])
+        for action in [StretchSound.Action.cut, .delete] {
+            XCTAssertEqual(recording.plan(for: stretch(10.6, 11.8), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
+            XCTAssertEqual(recording.plan(for: stretch(0, 1.2), audio: audio).problem(for: action), StretchOutcome.lessThanOnePageProblem)
+        }
+        let (one, page) = pendant([(1, 0)])
+        XCTAssertEqual(one.plan(for: stretch(0, 1), audio: StretchAudio(seconds: 3, pageStarts: page.pageStarts)).problem(for: .delete), StretchOutcome.onePageProblem)
+        XCTAssertEqual(one.plan(for: stretch(2.5, 9), audio: StretchAudio(seconds: 10, pageStarts: [0, 8])).problem(for: .delete), StretchOutcome.firstPageProblem)
+    }
+
+    func testThePlanHasTheRealEdges() throws {
+        let (recording, audio) = pendant([(40, 0)])
+        let plan = try plan(recording.plan(for: stretch(10.6, 20), audio: audio))
+        try check(.plan(plan), 10.5, 19.5, outside: 0.1, kept: 0.5)
+        XCTAssertEqual(plan.seconds, 9, accuracy: 0.0001)
+        XCTAssertEqual(plan.start.timeIntervalSince(start), 10.5, accuracy: 0.001)
+        XCTAssertEqual(plan.end.timeIntervalSince(start), 19.5, accuracy: 0.001)
+        // An edge exactly on a page is on that page, whatever the rounding of the date.
+        for page in 1..<30 {
+            try check(recording.plan(for: stretch(Double(page) * 1.5, Double(page + 3) * 1.5), audio: audio), Double(page) * 1.5, Double(page + 3) * 1.5)
+        }
+        // The last sound that goes is before the gap, and not where the clock goes on after it.
+        let (two, pages) = pendant([(10, 0), (10, 3_600)])
+        let first = try self.plan(two.plan(for: stretch(3, 1_000), audio: pages))
+        XCTAssertEqual(first.cutEnd, 15)
+        XCTAssertEqual(first.end.timeIntervalSince(start), 15, accuracy: 0.001)
+    }
+
+    // MARK: - What the user is told
+
+    func testTheDialogSaysWhatGoes() throws {
+        let (recording, audio) = pendant([(40, 0)])
+        XCTAssertEqual(try plan(recording.plan(for: stretch(10.6, 20), audio: audio)).deleteMessage,
+                       "9.0 s of sound, and the transcript lines in it, are removed permanently. This takes 0.1 s of sound outside your selection. The last 0.5 s of your selection stay. This can't be undone. What is left stays in the library.")
+        let whole = recording.plan(for: stretch(1.2, 59.8), audio: audio)
+        XCTAssertEqual(try plan(whole).deleteMessage,
+                       "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently. This takes 1.4 s of sound outside your selection. This can't be undone.")
+        XCTAssertEqual(whole.problem(for: .cut), "That is the whole recording")
+        XCTAssertNil(whole.problem(for: .delete))
+        XCTAssertNil(try plan(recording.plan(for: stretch(15, 30), audio: audio)).difference)
+    }
+
+    func testAPlanIsNotTrueOfOtherAudio() throws {
+        let (recording, audio) = pendant([(40, 0)])
+        let chosen = try plan(recording.plan(for: stretch(10.6, 20), audio: audio))
+        XCTAssertTrue(chosen.isTrue(of: recording, audio: audio))
+        XCTAssertFalse(chosen.isTrue(of: recording, audio: StretchAudio(seconds: 60, pageStarts: audio.pageStarts!.filter { $0 != 10.5 })))
+        XCTAssertFalse(chosen.isTrue(of: recording, audio: StretchAudio(seconds: 60, pageStarts: audio.pageStarts, problem: "no")))
+        let toTheEnd = try plan(recording.plan(for: stretch(30, 60), audio: audio))
+        XCTAssertFalse(toTheEnd.isTrue(of: recording, audio: StretchAudio(seconds: 75, pageStarts: audio.pageStarts)))
+        var moved = recording
+        moved.clockAnchors = moved.clockAnchors.map { ClockAnchor(audioOffset: $0.audioOffset, wallTime: $0.wallTime.addingTimeInterval(5)) }
+        XCTAssertFalse(chosen.isTrue(of: moved, audio: audio))
+    }
+
+    // MARK: - The selection in the Day view
+
+    private func select(_ interval: DateInterval, _ recordings: [LibraryRecording], audio: [UUID: StretchAudio]? = nil) -> DaySelection {
+        let blocks = DayBlock.blocks(of: recordings, in: stretch(-1_000, 80_000)) { _ in 60 }
+        let all = audio ?? Dictionary(uniqueKeysWithValues: recordings.map { ($0.id, StretchAudio(seconds: 60)) })
+        return DaySelection(interval, blocks: blocks, audio: all) { _ in 60 }
+    }
+
+    func testTheDeleteKeyHasTheBlockersOfTheButton() throws {
+        let mac = capture()
+        guard case .stretch(let found, let plan)? = select(stretch(10, 20), [mac]).delete(whileCutting: false) else { return XCTFail() }
+        XCTAssertEqual(found.id, mac.id)
+        XCTAssertEqual(plan.cutTimes, [10, 20])
+        XCTAssertNil(select(stretch(10, 20), [mac]).delete(whileCutting: true), "another cut is running")
+        XCTAssertNil(select(stretch(10, 10.5), [mac]).delete(whileCutting: false))
+
+        let imported = capture(source: .imported)
+        XCTAssertNil(select(stretch(10, 20), [imported]).delete(whileCutting: false))
+        XCTAssertEqual(select(stretch(10, 20), [imported]).problem(for: .delete), "Imported recordings can't be cut.")
+        XCTAssertEqual(select(stretch(-1, 61), [imported]).delete(whileCutting: true), .recordings([imported]), "a whole one can be deleted")
+
+        let unread = select(stretch(10, 20), [mac], audio: [:])
+        XCTAssertNil(unread.delete(whileCutting: false))
+        XCTAssertEqual(unread.problem(for: .delete), "The audio of this recording is still being read.")
+    }
+
+    func testTheSelectionIsInOneRecording() {
+        let two = [capture(), capture(at: 100)]
+        XCTAssertEqual(select(stretch(-50, 20), two).block?.id, two[0].id)
+        XCTAssertNil(select(stretch(30, 130), two).block)
+        XCTAssertNil(select(stretch(30, 130), two).problem(for: .delete))
+        XCTAssertNil(select(stretch(30, 130), two).delete(whileCutting: false))
+        XCTAssertEqual(select(stretch(10, 10.5), two).problem(for: .delete), "Select at least one second of sound.")
+        XCTAssertEqual(select(stretch(0, 160), two).delete(whileCutting: false), .recordings(two))
+        XCTAssertEqual(select(stretch(0, 130), two).delete(whileCutting: false), .recordings([two[0]]))
+    }
+
+    func testTheBlocksAskOnceForEachLength() {
+        var asked = 0
+        let recordings = [capture(at: 100), capture(), capture(at: 90_000)]
+        let blocks = DayBlock.blocks(of: recordings, in: stretch(0, 80_000)) { _ in asked += 1; return 60 }
+        XCTAssertEqual(blocks.map(\.id), [recordings[1].id, recordings[0].id])
+        XCTAssertEqual(asked, 3)
+        XCTAssertEqual(blocks[0].span, stretch(0, 60))
+    }
+}

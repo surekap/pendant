@@ -38,6 +38,11 @@ public struct ConversationBoundaries: Sendable, Equatable {
         try save(split: result.split, join: result.join)
     }
 
+    /// Back to how it was, after a cut that made no recordings.
+    public mutating func restore(_ earlier: ConversationBoundaries) throws {
+        try save(split: earlier.splitBefore, join: earlier.joinBefore)
+    }
+
     private static func joined(_ split: Set<String>, _ join: Set<String>, _ keys: [String]) -> (split: Set<String>, join: Set<String>) {
         var split = split, join = join
         for key in keys {
@@ -63,6 +68,15 @@ public struct ConversationBoundaries: Sendable, Equatable {
             encounterGapMilliseconds: encounterGapMilliseconds,
             forcedSplitKeys: result.split,
             suppressedSplitKeys: result.join
+        )
+    }
+
+    /// An assembler for how things would be after `split(at: keys)`.
+    func assembler(encounterGapMilliseconds: UInt64, afterSplitting keys: [String]) -> PendantSessionAssembler {
+        PendantSessionAssembler(
+            encounterGapMilliseconds: encounterGapMilliseconds,
+            forcedSplitKeys: splitBefore.union(keys),
+            suppressedSplitKeys: joinBefore.subtracting(keys)
         )
     }
 

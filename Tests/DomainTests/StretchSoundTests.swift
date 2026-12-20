@@ -104,7 +104,16 @@ final class StretchSoundTests: XCTestCase {
     }
     /// The first 4 s of sound are on pages without a time.
     private var lateAnchor: Shape { Shape(name: "late anchor", recording: recording(pages(48, audio: 4, wall: 104)), seconds: 100) }
-    private var shapes: [Shape] { [steady, gap, drift, step, setBack(30), setBack(3_600), shortAfterSetBack, lateAnchor] }
+    private var alwaysBehind: Shape { Shape(name: "a little behind on each page", recording: recording(pages(30, audio: 0, wall: 0, wallStep: 1.98)), seconds: 60) }
+    private var oneAnchor: Shape { Shape(name: "one anchor", recording: recording([(audio: 0, wall: 5)]), seconds: 60) }
+    /// Each page has two anchors, and the second one is 0.5 s later.
+    private var duplicates: Shape {
+        let anchors = pages(30, audio: 0, wall: 0).flatMap { [$0, (audio: $0.audio, wall: $0.wall + 0.5)] }
+        return Shape(name: "duplicate anchors", recording: recording(anchors), seconds: 60)
+    }
+    private var shapes: [Shape] {
+        [steady, gap, drift, step, setBack(30), setBack(3_600), shortAfterSetBack, lateAnchor, alwaysBehind, oneAnchor, duplicates]
+    }
 
     private func selections(of shape: Shape) -> [DateInterval] {
         let starts = shape.recording.clockAnchors.map { $0.wallTime.timeIntervalSince(start) }
@@ -129,7 +138,7 @@ final class StretchSoundTests: XCTestCase {
                 }
                 if !outside.isEmpty { return XCTFail("\(shape.name): \(selection) gives \(from)-\(to), outside at \(outside)") }
             }
-            XCTAssertGreaterThan(accepted, 50, shape.name)
+            XCTAssertGreaterThan(accepted, shape.recording.clockAnchors.count, shape.name)
         }
     }
 
@@ -256,12 +265,5 @@ final class StretchSoundTests: XCTestCase {
             XCTAssertEqual(StretchSound.outside.problem(for: action), "Select a stretch inside one recording")
             XCTAssertEqual(StretchSound.unclear.problem(for: action), "The clock times of this recording do not fit its audio there, so the stretch cannot be found for certain.")
         }
-    }
-
-    func testTheLengthOfTheSoundIsGivenWhenTheClockSaysMore() {
-        XCTAssertEqual(StretchSound.range(from: 45, to: 55).soundSeconds(differingFrom: 33), 10)
-        XCTAssertNil(StretchSound.range(from: 45, to: 55).soundSeconds(differingFrom: 10))
-        XCTAssertNil(StretchSound.range(from: 45, to: 55).soundSeconds(differingFrom: 11), "a second is no difference")
-        XCTAssertNil(StretchSound.noSound.soundSeconds(differingFrom: 20))
     }
 }

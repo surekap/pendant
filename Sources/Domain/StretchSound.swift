@@ -25,12 +25,6 @@ public enum StretchSound: Equatable, Sendable {
         case .unclear: "The clock times of this recording do not fit its audio there, so the stretch cannot be found for certain."
         }
     }
-
-    /// The length of the sound, when it differs by more than a second from the length on the clock.
-    public func soundSeconds(differingFrom clock: TimeInterval) -> TimeInterval? {
-        guard case .range(let from, let to) = self, abs(clock - (to - from)) > 1 else { return nil }
-        return to - from
-    }
 }
 
 public extension LibraryRecording {
@@ -47,7 +41,7 @@ public extension LibraryRecording {
     /// stretch. A stretch is never made longer to find sound. `audioSeconds` is the length of the audio file when known.
     func sound(in stretch: DateInterval, audioSeconds: TimeInterval? = nil) -> StretchSound {
         // A time of day is exact to a few ten-millionths of a second only, so one second needs a little room.
-        let enough = 1 - Self.clockTolerance
+        let enough = StretchPlan.minimumSeconds - StretchPlan.tolerance
         let runs = audioRuns(in: stretch, audioSeconds: audioSeconds)
         guard let first = runs.first, let last = runs.last else {
             guard let span = wallSpan(audioSeconds: audioSeconds), stretch.start < span.end, stretch.end > span.start else { return .outside }
@@ -63,8 +57,6 @@ public extension LibraryRecording {
         return runs.map(length).reduce(0, +) >= enough ? .unclear : .tooShort
     }
 
-    private static var clockTolerance: TimeInterval { 0.001 }
-
     /// The parts of the audio whose clock times are in the stretch, in the order of the audio. Pages that follow each
     /// other there are one run, also over a gap on the clock.
     private func audioRuns(in stretch: DateInterval, audioSeconds: TimeInterval?) -> [ClosedRange<TimeInterval>] {
@@ -73,12 +65,12 @@ public extension LibraryRecording {
             let from = piece.audioStart + max(0, stretch.start.timeIntervalSince(piece.wallStart))
             let to = min(piece.audioEnd, piece.audioStart + stretch.end.timeIntervalSince(piece.wallStart))
             guard to > from else { continue }
-            if let run = runs.last, from - run.upperBound <= Self.clockTolerance {
+            if let run = runs.last, from - run.upperBound <= StretchPlan.tolerance {
                 runs[runs.count - 1] = run.lowerBound...to
             } else {
                 runs.append(from...to)
             }
         }
-        return runs.filter { $0.upperBound - $0.lowerBound > Self.clockTolerance }
+        return runs.filter { $0.upperBound - $0.lowerBound > StretchPlan.tolerance }
     }
 }

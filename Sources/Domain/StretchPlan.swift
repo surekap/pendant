@@ -1,0 +1,176 @@
+import Foundation
+
+/// The audio that a plan is made for. The Day view and the action read it in the same way, so they get the same plan.
+public struct StretchAudio: Equatable, Sendable {
+    public let seconds: TimeInterval
+    /// Where each Pendant page with sound starts. A cut can only fall there. Nil for audio that can be cut anywhere.
+    public let pageStarts: [TimeInterval]?
+    /// Why the audio cannot be cut. Nil when it can.
+    public let problem: String?
+
+    public init(seconds: TimeInterval, pageStarts: [TimeInterval]? = nil, problem: String? = nil) {
+        self.seconds = seconds
+        self.pageStarts = pageStarts
+        self.problem = problem
+    }
+}
+
+/// The audio that really goes when a selected stretch is deleted or cut out: after the edges have moved to where a cut
+/// can fall. The buttons, the dialog and the action all use this, and nothing else.
+public struct StretchPlan: Equatable, Sendable {
+    /// The shortest stretch. The cut of a Mac capture has the same limit.
+    public static let minimumSeconds: TimeInterval = 1
+    /// A time of day is exact to a few ten-millionths of a second only, so every limit needs a little room.
+    static let tolerance: TimeInterval = 0.001
+
+    public static let changedProblem = "The recording is not the same as when you chose this stretch, so nothing was changed. Look at it again, then repeat."
+
+    /// What the user selected on the clock.
+    public let selection: DateInterval
+    /// The audio that goes.
+    public let from: TimeInterval
+    public let to: TimeInterval
+    /// The cuts that this needs. Nil where the stretch goes to the start or the end of the recording.
+    public let cutStart: TimeInterval?
+    public let cutEnd: TimeInterval?
+    /// The time of day of the first and the last sound that goes.
+    public let start: Date
+    public let end: Date
+    /// Sound that goes although it was not selected, and selected sound that stays.
+    public let outside: TimeInterval
+    public let kept: TimeInterval
+
+    public var seconds: TimeInterval { to - from }
+    public var isWhole: Bool { cutStart == nil && cutEnd == nil }
+    public var cutTimes: [TimeInterval] { [cutStart, cutEnd].compactMap { $0 } }
+
+    /// The plan is still what the user confirmed.
+    public func isTrue(of recording: LibraryRecording, audio: StretchAudio) -> Bool {
+        recording.plan(for: selection, audio: audio) == .plan(self)
+    }
+
+    /// How the sound that goes differs from the selection. Nil when it does not.
+    public var difference: String? {
+        let parts = [
+            outside >= 0.05 ? String(format: "This takes %.1f s of sound outside your selection.", outside) : nil,
+            kept >= 0.05 ? String(format: "The last %.1f s of your selection stay.", kept) : nil
+        ].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The text of the question before a delete.
+    public var deleteMessage: String {
+        let first = isWhole
+            ? "This is the whole recording. Its audio, transcript, summary and tasks are removed permanently."
+            : String(format: "%.1f s of sound, and the transcript lines in it, are removed permanently.", seconds)
+        return [first, difference, "This can't be undone.", isWhole ? nil : "What is left stays in the library."].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// The plan for a selected stretch, or why there is none.
+public enum StretchOutcome: Equatable, Sendable {
+    public enum Refusal: Equatable, Sendable {
+        case sound(StretchSound)
+        case audio(String)
+        case notRead
+        case lessThanOnePage
+        case onePage
+        case firstPage
+    }
+
+    case plan(StretchPlan)
+    case refused(Refusal)
+
+    public static let lessThanOnePageProblem = "Select a longer stretch. It must have at least one Pendant page (about 1.5 seconds)."
+    public static let onePageProblem = "This recording has only one Pendant page with sound, and a page cannot be cut."
+    public static let firstPageProblem = "A cut cannot fall inside the first Pendant page with sound. Move the edge of the stretch to the start of the recording, or to a later time."
+
+    public func problem(for action: StretchSound.Action) -> String? {
+        switch self {
+        case .plan(let plan): action == .cut && plan.isWhole ? "That is the whole recording" : nil
+        case .refused(.sound(let sound)): sound.problem(for: action)
+        case .refused(.audio(let problem)): problem
+        case .refused(.notRead): "The audio of this recording is still being read."
+        case .refused(.lessThanOnePage): Self.lessThanOnePageProblem
+        case .refused(.onePage): Self.onePageProblem
+        case .refused(.firstPage): Self.firstPageProblem
+        }
+    }
+}
+
+public extension LibraryRecording {
+    /// Why this recording cannot be cut (or have a stretch deleted), or nil if it can.
+    var cutBlocker: String? {
+        guard mediaRelativePath != nil else { return "The audio was deleted, so this recording can't be cut." }
+        if case .imported = source { return "Imported recordings can't be cut." }
+        return nil
+    }
+
+    /// The audio that really goes when `selection` is cut out or deleted. A cut in a Pendant recording falls at the start
+    /// of the page that has the time. An edge goes to the start or the end of the recording only when less than a second
+    /// of sound would be left over there, and never over a gap on the clock.
+    func plan(for selection: DateInterval, audio: StretchAudio) -> StretchOutcome {
+        if let problem = audio.problem { return .refused(.audio(problem)) }
+        let sound = sound(in: selection, audioSeconds: audio.seconds)
+        guard case .range(let from, let to) = sound else { return .refused(.sound(sound)) }
+        let snap = snaps(from: from, to: to, audioSeconds: audio.seconds)
+        var cutStart = snap.start ? nil : from, cutEnd = snap.end ? nil : to
+        if let pages = audio.pageStarts {
+            // Nil in the first page: that is the start of the recording.
+            func page(_ time: TimeInterval) -> TimeInterval? { pages.dropFirst().last { $0 <= time + StretchPlan.tolerance } }
+            let toTheMiddle = cutEnd != nil
+            cutEnd = cutEnd.flatMap(page)
+            if toTheMiddle, cutEnd == nil { return .refused(pages.count > 1 ? .lessThanOnePage : .onePage) }
+            let wanted = cutStart
+            cutStart = cutStart.flatMap(page)
+            // A first page has about 1.5 s. If it is longer, the start would move too far from the selection.
+            if cutStart == nil, let wanted, wanted > 2 { return .refused(pages.count > 1 ? .firstPage : .onePage) }
+            if let cutStart, let cutEnd, cutEnd - cutStart <= StretchPlan.tolerance { return .refused(.lessThanOnePage) }
+        }
+        let first = cutStart ?? 0, last = cutEnd ?? max(audio.seconds, to)
+        return .plan(StretchPlan(
+            selection: selection, from: first, to: last, cutStart: cutStart, cutEnd: cutEnd,
+            start: wallClock(atOffset: first), end: soundEnd(at: last, audioSeconds: audio.seconds),
+            outside: max(0, from - first) + max(0, last - to), kept: max(0, to - last)
+        ))
+    }
+
+    /// Whether the sound before `from`, and the sound after `to`, is too short to be left over.
+    private func snaps(from: TimeInterval, to: TimeInterval, audioSeconds: TimeInterval?) -> (start: Bool, end: Bool) {
+        let none = StretchPlan.tolerance, enough = StretchPlan.minimumSeconds - none
+        let bursts = bursts(audioSeconds: audioSeconds)
+        let length = bursts.last?.audioEnd ?? 0
+        let gaps = bursts.dropFirst().map(\.audioStart)
+        let before = from, after = length - to
+        return (before <= none || before < enough && !gaps.contains { $0 > none && $0 <= from + none },
+                after <= none || after < enough && !gaps.contains { $0 >= to - none && $0 < length - none })
+    }
+
+    /// The time of day where the sound before `offset` ends. After a gap `wallClock(atOffset:)` gives the time of the
+    /// sound that follows.
+    private func soundEnd(at offset: TimeInterval, audioSeconds: TimeInterval?) -> Date {
+        guard let piece = clockPieces(audioSeconds: audioSeconds).last(where: { $0.audioStart < offset }) else { return wallClock(atOffset: offset) }
+        return piece.wallStart.addingTimeInterval(offset - piece.audioStart)
+    }
+
+    /// The selection has all the sound of this recording, but for less than a second that a plan would take along too.
+    func isCovered(by selection: DateInterval, audioSeconds: TimeInterval?) -> Bool {
+        guard let span = wallSpan(audioSeconds: audioSeconds) else { return false }
+        if selection.start <= span.start, selection.end >= span.end { return true }
+        guard case .range(let from, let to) = sound(in: selection, audioSeconds: audioSeconds) else { return false }
+        let snap = snaps(from: from, to: to, audioSeconds: audioSeconds)
+        return snap.start && snap.end
+    }
+}
+
+/// Where the audio of a Mac capture is cut for these times: their places in `times`, in time order. A cut that would
+/// leave a piece shorter than `StretchPlan.minimumSeconds` is left out.
+public func captureCuts(at times: [TimeInterval], seconds: TimeInterval) -> [Int] {
+    let enough = StretchPlan.minimumSeconds - StretchPlan.tolerance
+    var previous: TimeInterval = 0
+    return times.indices.sorted { times[$0] < times[$1] }.filter { index in
+        guard times[index] - previous >= enough, seconds - times[index] >= enough else { return false }
+        previous = times[index]
+        return true
+    }
+}

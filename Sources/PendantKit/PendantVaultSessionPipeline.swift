@@ -585,6 +585,9 @@ public struct PendantVaultSessionPipeline {
         metadataSessions().sessions.first { Self.pageKeys(for: $0).contains(key) }.map { ShownAudio($0) }
     }
 
+    /// The pages of every encounter in the vault, in order.
+    func encounterPages() -> [[PendantPageIdentity]] { metadataSessions().sessions.map { $0.contributions.map(\.identity) } }
+
     /// Every encounter in the vault with its page keys and its pages' audio offsets, from one load of the vault.
     public func allEncounterPageOffsets() -> [(pageKeys: Set<String>, offsets: [PendantPageAudioOffset])] {
         metadataSessions().sessions.map { (Self.pageKeys(for: $0), Self.audioOffsets(of: $0)) }

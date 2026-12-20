@@ -888,6 +888,62 @@ final class RecordingDeletionTests: XCTestCase {
         XCTAssertEqual(owned, [[0, 1], [2, 20, 3], [4, 5]], "the cut is made, and everything is there")
     }
 
+    /// The plan that the dialog shows, and the pages that the delete may take, are from the same page starts.
+    func testTheCutBeforeNewPagesWorksWithAndWithoutSoundInThem() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<4 { try send(n, at: Double(n)) }
+        let shown = try await sync()
+        try send(4, at: 4, silent: true)
+        for sound in [false, true] {
+            if sound { try send(5, at: 5) }
+            let found = try await context().pipeline().stillShown(of: shown)
+            let audio = try XCTUnwrap(found[0])
+            let cuts = audio.cuts(at: [0.09], atEnd: true)
+            XCTAssertEqual(cuts.map(\.hasSound), [true, sound])
+            let works = try await context().wouldCut(audio, at: cuts)
+            XCTAssertTrue(works, "\(sound)")
+        }
+    }
+
+    func testThePlanNamesThePagesThatGo() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<100 { try send(n, at: Double(n) * 0.04, packet: n % 40) }
+        let shown = try await sync()[0]
+        let found = try await context().pipeline().shownAudio(of: [shown])
+        let audio = try XCTUnwrap(found[0])
+        XCTAssertEqual(audio.stretch.pageStarts?.count, 100)
+        let first = shown.wallClock(atOffset: 0)
+        let outcome = shown.plan(for: DateInterval(start: first.addingTimeInterval(1.21), end: first.addingTimeInterval(2.83)), audio: audio.stretch)
+        guard case .plan(let plan) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(plan.from, 1.2, accuracy: 0.0001)
+        XCTAssertEqual(plan.to, 2.8, accuracy: 0.0001)
+        XCTAssertEqual(audio.cuts(at: plan.cutTimes).map(\.startSeconds), plan.cutTimes, "a cut falls exactly where the plan says")
+        XCTAssertEqual(audio.pages(from: plan.cutStart, to: plan.cutEnd), (30..<70).map(id))
+        XCTAssertTrue(plan.isTrue(of: shown, audio: audio.stretch))
+    }
+
+    func testACutIsLookedAtBeforeItIsStored() async throws {
+        try usePagesOfEqualLength()
+        for n in 0..<6 { try send(n, at: Double(n)) }
+        let shown = try await sync()
+        let found = try await context().pipeline().shownAudio(of: shown)
+        let audio = try XCTUnwrap(found[0])
+        let cuts = audio.cuts(at: [0.09, 0.17])
+        XCTAssertEqual(cuts.count, 2)
+        var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+        var works = try await context().wouldCut(audio, at: cuts)
+        XCTAssertTrue(works)
+        XCTAssertEqual(boundaries.splitBefore, [], "looking changes nothing")
+        try send(20, at: 2.5)
+        works = try await context().wouldCut(audio, at: cuts)
+        XCTAssertFalse(works, "a late page would be in the middle piece")
+        let before = boundaries
+        try boundaries.split(at: cuts.map(\.pageKey))
+        XCTAssertNotEqual(boundaries, before)
+        try boundaries.restore(before)
+        XCTAssertEqual(boundaries, before)
+    }
+
     func testAStretchInsideOnePageIsNoPiece() async throws {
         try usePagesOfEqualLength()
         for n in 0..<4 { try send(n, at: Double(n)) }

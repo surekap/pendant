@@ -26,10 +26,9 @@ public struct ShownAudio: Equatable, Sendable {
     public static let changedProblem = "The recording is different now: Pendant pages arrived, or the time between recordings was changed. Nothing was cut, merged or deleted. Look at the recording again, then repeat."
     public static let pagesProblem = "The stored Pendant pages are not exactly the audio of this recording, so nothing was cut, merged or deleted. You can still play or delete the whole recording."
     public static let growingProblem = "A selected recording is still growing. Wait until it ends, or disconnect the Pendant, then merge again."
-    public static let shortProblem = "Select a longer stretch. It must have at least one Pendant page (about 1.5 seconds)."
-
-    static let onePageProblem = "This recording has only one Pendant page with sound, and a page cannot be cut."
-    static let firstPageProblem = "A cut cannot fall inside the first Pendant page with sound. Move the edge of the stretch to the start of the recording, or to a later time."
+    public static let shortProblem = StretchOutcome.lessThanOnePageProblem
+    static let onePageProblem = StretchOutcome.onePageProblem
+    static let firstPageProblem = StretchOutcome.firstPageProblem
 
     /// Every page that the user saw, also the ones without sound.
     public let pages: [PendantPageIdentity]
@@ -66,6 +65,9 @@ public struct ShownAudio: Equatable, Sendable {
         let onlyGrew = audio.count == shown.count && audio.allSatisfy { $0 != nil } && shown.allSatisfy { old in now.contains { $0.id == old.id } }
         return onlyGrew ? growingProblem : problem
     }
+
+    /// What a plan for a stretch is made from.
+    public var stretch: StretchAudio { StretchAudio(seconds: seconds, pageStarts: offsets.map(\.startSeconds)) }
 
     /// Why there is no piece between these times.
     public func stretchProblem(from: TimeInterval?, to: TimeInterval?) -> String {

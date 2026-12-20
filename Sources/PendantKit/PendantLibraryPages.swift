@@ -33,6 +33,19 @@ public struct PendantLibraryPages: Sendable {
             assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterJoining: keys),
             deleted: deleted, library: library, checksOldFiles: checksOldFiles)
     }
+
+    /// Each of these cuts would start a recording of its own, and the pages between two cuts would be one recording. To
+    /// look at before the cuts are stored.
+    public func wouldCut(_ audio: ShownAudio, at cuts: [ShownAudio.Cut]) throws -> Bool {
+        let assembler = boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterSplitting: cuts.map(\.pageKey))
+        let pipeline = try PendantVaultSessionPipeline(
+            vaultRootURL: vaultRootURL, assembler: assembler, deleted: deleted, library: library, checksOldFiles: checksOldFiles)
+        let all = audio.pages + audio.newPages
+        let starts = [0] + cuts.compactMap { cut in all.firstIndex { $0.stableKey == cut.pageKey } } + [all.count]
+        guard starts.count == cuts.count + 2, zip(starts, starts.dropFirst()).allSatisfy(<) else { return false }
+        let made = pipeline.encounterPages()
+        return zip(starts, starts.dropFirst()).allSatisfy { made.contains(Array(all[$0..<$1])) }
+    }
 }
 
 /// Deletes recordings, or only their audio, so that exactly the pages they showed go and no others.

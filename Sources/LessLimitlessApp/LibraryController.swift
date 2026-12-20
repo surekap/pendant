@@ -1260,26 +1260,49 @@ struct ConversationCutRequest: Equatable {
 extension LibraryController {
     private var boundariesURL: URL { rootURL.appendingPathComponent("conversation-boundaries.json") }
 
-    /// Cuts the stretch between two times of day out of a recording as its own conversation. What lies before and
-    /// after it is left as separate recordings that are not transcribed (unless the recording already has a
-    /// transcript, which is then divided as usual). Needs no transcript.
+    /// Cuts a stretch out of a recording as its own conversation, exactly as `plan` says. What lies before and after it
+    /// is left as separate recordings that are not transcribed (unless the recording already has a transcript, which is
+    /// then divided as usual). Needs no transcript.
     func cutRange(
-        of recording: LibraryRecording, from start: Date, to end: Date, title: String?,
+        of recording: LibraryRecording, plan: StretchPlan, title: String?,
         encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
-        guard let (from, to, seconds) = await audioRange(of: recording, from: start, to: end, for: .cut) else { return false }
+        if let problem = StretchOutcome.plan(plan).problem(for: .cut) { errorMessage = problem; return false }
         let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (clean?.isEmpty ?? true) ? nil : clean
         var requests: [ConversationCutRequest] = []
-        if from > 2 { requests.append(ConversationCutRequest(time: from, title: name, skipBefore: true)) }
-        if to < seconds - 2 { requests.append(ConversationCutRequest(time: to, title: nil, skipAfter: true)) }
-        guard !requests.isEmpty else { errorMessage = "That is the whole recording"; return false }
+        if let time = plan.cutStart { requests.append(ConversationCutRequest(time: time, title: name, skipBefore: true)) }
+        if let time = plan.cutEnd { requests.append(ConversationCutRequest(time: time, title: nil, skipAfter: true)) }
         // Up to the end that the user saw: what the Pendant has added since stays a recording of its own.
-        let done = await splitPieces(recording, at: requests, atEnd: to >= seconds - 2, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend) != nil
+        let done = await splitPieces(recording, at: requests, plan: plan, atEnd: plan.cutEnd == nil, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend) != nil
         // With no cut at the start, the conversation is the original recording: it takes the name itself.
-        if done, from <= 2, let name { _ = try? await store?.update(id: recording.id) { $0.title = name }; await reload() }
+        if done, plan.cutStart == nil, let name { _ = try? await store?.update(id: recording.id) { $0.title = name }; await reload() }
         return done
+    }
+
+    /// What the plan for a stretch is made from, for each of these recordings. The action reads the same again, so it can
+    /// see that the plan is still true.
+    func stretchAudio(of recordings: [LibraryRecording], encounterGapMilliseconds: UInt64) async -> [UUID: StretchAudio] {
+        var result: [UUID: StretchAudio] = [:]
+        var fromPendant: [LibraryRecording] = []
+        for recording in recordings {
+            if case .pendant = recording.source { fromPendant.append(recording) } else { result[recording.id] = await captureAudio(of: recording) }
+        }
+        guard !fromPendant.isEmpty else { return result }
+        let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds), wanted = fromPendant
+        let found = await Task.detached(priority: .utility) { (try? pages.pipeline().stillShown(of: wanted)) ?? wanted.map { _ in nil } }.value
+        for (recording, audio) in zip(wanted, found) {
+            result[recording.id] = audio?.stretch ?? StretchAudio(seconds: 0, problem: ShownAudio.pagesProblem)
+        }
+        return result
+    }
+
+    private func captureAudio(of recording: LibraryRecording) async -> StretchAudio {
+        guard let url = await mediaURL(for: recording), let seconds = AudioFiles.seconds(of: url) else {
+            return StretchAudio(seconds: 0, problem: "Could not read this recording's audio")
+        }
+        return StretchAudio(seconds: seconds)
     }
 
     /// A cut and the delete of a stretch work only on the pages that the recording showed. This imports first, with the
@@ -1328,60 +1351,44 @@ extension LibraryController {
         Task { await processPendingTranscriptions(job: job, summaryBackend: summaryBackend) }
     }
 
-    /// The stretch between two times of day as positions in the recording's audio, and the audio's length. `shownSeconds`
-    /// is that length if it is known: the file of audio that has grown since may be gone.
-    private func audioRange(
-        of recording: LibraryRecording, from start: Date, to end: Date, for action: StretchSound.Action, shownSeconds: TimeInterval? = nil
-    ) async -> (from: TimeInterval, to: TimeInterval, seconds: TimeInterval)? {
-        var length = shownSeconds
-        if length == nil, let url = await mediaURL(for: recording) { length = AudioFiles.seconds(of: url) }
-        guard let seconds = length else {
-            errorMessage = errorMessage ?? "Could not read this recording's audio"
-            return nil
-        }
-        let sound = recording.sound(in: DateInterval(start: start, end: max(start, end)), audioSeconds: seconds)
-        guard case .range(let from, let to) = sound else { errorMessage = sound.problem(for: action); return nil }
-        return (from, to, seconds)
-    }
-
-    /// Deletes the stretch between two times of day from a recording: cuts around it, then deletes the piece in the middle. What is left on either side stays as its own recording. Cuts fall on the pendant's pages, so each
-    /// edge can be off by about a page (1.5 seconds).
+    /// Deletes a stretch from a recording: cuts around it, then deletes the piece in the middle. What is left on either
+    /// side stays as its own recording. `plan` is what the user confirmed. If it is not true any more, nothing changes.
     func deleteRange(
-        of recording: LibraryRecording, from start: Date, to end: Date,
+        of recording: LibraryRecording, plan: StretchPlan,
         encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
     ) async -> Bool {
         errorMessage = nil
         guard !isCuttingConversations else { errorMessage = "Wait until the other cut or merge is finished"; return false }
+        if let blocker = recording.cutBlocker { errorMessage = blocker; return false }
         var finished = false
         defer { if !finished { restartQueue(job: job, summaryBackend: summaryBackend) } }
         let activity = begin(.deleting, recording: recording.id)
         let found = await stillShown(recording, encounterGapMilliseconds: encounterGapMilliseconds)
         self.end(activity)
+        guard let (_, audio, _) = found else { return false }
         // The times are those of the audio that the user saw.
-        guard let (_, audio, _) = found, let (from, to, seconds) = await audioRange(of: recording, from: start, to: end, for: .delete, shownSeconds: audio?.seconds) else { return false }
-        var requests: [ConversationCutRequest] = []
-        if from > 2 { requests.append(ConversationCutRequest(time: from, title: nil)) }
-        let atEnd = to >= seconds - 2
-        if !atEnd { requests.append(ConversationCutRequest(time: to, title: nil)) }
+        let now: StretchAudio
+        if let audio { now = audio.stretch } else { now = await captureAudio(of: recording) }
+        guard plan.isTrue(of: recording, audio: now) else { errorMessage = now.problem ?? StretchPlan.changedProblem; return false }
+        let requests = plan.cutTimes.map { ConversationCutRequest(time: $0, title: nil) }
         // The pages of the chosen time, from what the user saw. Only these may be deleted.
         var chosen: [PendantPageIdentity]?
         if let audio {
-            let edges = (from: from > 2 ? from : nil, to: atEnd ? nil : to)
-            chosen = audio.pages(from: edges.from, to: edges.to)
-            guard chosen != nil else { errorMessage = audio.stretchProblem(from: edges.from, to: edges.to); return false }
+            chosen = audio.pages(from: plan.cutStart, to: plan.cutEnd)
+            guard chosen != nil else { errorMessage = audio.stretchProblem(from: plan.cutStart, to: plan.cutEnd); return false }
         }
         // A recording that has grown is never deleted whole: the new pages are cut off first.
         guard !requests.isEmpty || audio?.newPages.isEmpty == false else {
             return await delete([recording.id], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds).done.count == 1
         }
         // Nothing is transcribed yet: the middle piece is about to go, and the rest is done once it has.
-        guard let pieces = await splitPieces(recording, at: requests, atEnd: atEnd, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
+        guard let pieces = await splitPieces(recording, at: requests, plan: plan, atEnd: plan.cutEnd == nil, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
         // One more piece when there are new pages at the end.
         guard pieces.count > requests.count else {
-            errorMessage = "The stretch was cut apart, but could not be deleted. Delete the middle recording from the Library."
+            errorMessage = "The recording was not cut as expected, so nothing was deleted."
             return false
         }
-        let middle = from > 2 ? pieces[1] : pieces[0]
+        let middle = plan.cutStart == nil ? pieces[0] : pieces[1]
         let deleted = await delete([middle], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds).done.count == 1
         let problem = errorMessage
         finished = true
@@ -1392,13 +1399,7 @@ extension LibraryController {
 
     /// Why a recording cannot be cut (or have a stretch deleted), or nil if it can. A pendant recording is cut at the
     /// pendant's pages; a Mac capture is cut out of its audio file.
-    func cutBlocker(for recording: LibraryRecording) -> String? {
-        guard recording.mediaRelativePath != nil else { return "The audio was deleted, so this recording can't be cut." }
-        switch recording.source {
-        case .pendant, .macApplication, .systemAudio: return nil
-        case .imported: return "Imported recordings can't be cut."
-        }
-    }
+    func cutBlocker(for recording: LibraryRecording) -> String? { recording.cutBlocker }
 
     /// Why a recording cannot be merged, or nil if it can. Joining works on the pendant's pages, so only pendant recordings.
     func conversationEditBlocker(for recording: LibraryRecording) -> String? {
@@ -1422,10 +1423,11 @@ extension LibraryController {
 
     /// The pieces the recording became, in time order (the first is the recording itself), or nil when nothing was cut.
     /// `recording` is what the user saw, and the times are in its audio. With `atEnd`, pages that arrived since then
-    /// become a piece of their own.
+    /// become a piece of their own. With `plan`, it cuts exactly as that says, or not at all.
     private func splitPieces(
         _ recording: LibraryRecording,
         at requests: [ConversationCutRequest],
+        plan: StretchPlan? = nil,
         atEnd: Bool = false,
         encounterGapMilliseconds: UInt64,
         job: TranscriptionChoice?,
@@ -1457,10 +1459,10 @@ extension LibraryController {
         let ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)]
         var transcripts: [ShownAudio.PieceTranscript]?
         if case .pendant = recording.source {
-            guard let made = await cutPendantPieces(shown, at: requests, atEnd: atEnd, through: through, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
+            guard let made = await cutPendantPieces(shown, at: requests, plan: plan, atEnd: atEnd, through: through, encounterGapMilliseconds: encounterGapMilliseconds) else { return nil }
             (ids, cuts, transcripts) = (made.ids, made.cuts, made.transcripts)
         } else {
-            guard let made = await cutCapturePieces(recording, at: requests) else { return nil }
+            guard let made = await cutCapturePieces(recording, at: requests, plan: plan) else { return nil }
             (ids, cuts) = made
         }
 
@@ -1504,15 +1506,20 @@ extension LibraryController {
     /// creates the new recordings. Cutting never goes into the chosen line: the audio starts at the page boundary at
     /// or just before the time. `recording` is what the user saw. `through` is how far its audio is transcribed now.
     private func cutPendantPieces(
-        _ recording: LibraryRecording, at requests: [ConversationCutRequest], atEnd: Bool, through: TimeInterval?, encounterGapMilliseconds: UInt64
+        _ recording: LibraryRecording, at requests: [ConversationCutRequest], plan: StretchPlan?, atEnd: Bool, through: TimeInterval?, encounterGapMilliseconds: UInt64
     ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)], transcripts: [ShownAudio.PieceTranscript])? {
         let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         guard let shown = await Task.detached(priority: .utility, operation: { try? pages.pipeline().stillShown(of: [recording])[0] }).value else {
             errorMessage = ShownAudio.pagesProblem
             return nil
         }
+        if let plan, !plan.isTrue(of: recording, audio: shown.stretch) { errorMessage = StretchPlan.changedProblem; return nil }
         let allCuts = shown.cuts(at: requests.map(\.time), atEnd: atEnd)
         guard !allCuts.isEmpty else { errorMessage = "Nothing to cut there. A cut falls between two Pendant pages (about 1.5 seconds each)."; return nil }
+
+        // Looked at before anything is stored: each cut must give its own recording.
+        let works = await Task.detached(priority: .utility) { (try? pages.wouldCut(shown, at: allCuts)) ?? false }.value
+        guard works, plan == nil || allCuts.filter({ $0.index < requests.count }).count == requests.count else { errorMessage = ShownAudio.changedProblem; return nil }
 
         var stored = pages.boundaries
         do { try stored.split(at: allCuts.map(\.pageKey)) } catch { errorMessage = "Could not save the cut"; return nil }
@@ -1525,6 +1532,13 @@ extension LibraryController {
         let cuts = allCuts.filter { $0.hasSound || piece($0) != nil }
         let later = cuts.compactMap(piece)
         guard later.count == cuts.count else {
+            // The import did nothing at all: take the cut back, so nothing has changed. Not while another import runs,
+            // because that one can have read the cut already.
+            let same = recordings.contains { $0.id == recording.id && $0.mediaRelativePath == recording.mediaRelativePath }
+            if later.isEmpty, same, !isChangingPages, (try? stored.restore(pages.boundaries)) != nil {
+                errorMessage = "The recording could not be cut. Nothing was changed."
+                return nil
+            }
             errorMessage = "The cut was saved, but some new recordings were not created. Sync again to finish."
             return nil
         }
@@ -1541,19 +1555,17 @@ extension LibraryController {
     /// piece. Only then is the old capture folder, with its raw segments, removed. If anything fails, the original is
     /// left as it was.
     private func cutCapturePieces(
-        _ recording: LibraryRecording, at requests: [ConversationCutRequest]
+        _ recording: LibraryRecording, at requests: [ConversationCutRequest], plan: StretchPlan?
     ) async -> (ids: [UUID], cuts: [(request: ConversationCutRequest, offset: TimeInterval)])? {
         guard let store, let source = await mediaURL(for: recording), let seconds = AudioFiles.seconds(of: source) else {
             errorMessage = "Could not read this recording's audio"
             return nil
         }
-        // Cuts a second or less from an end or from each other would make an empty piece: left out.
-        var cuts: [(request: ConversationCutRequest, offset: TimeInterval)] = []
-        var previous: TimeInterval = 0
-        for request in requests.sorted(by: { $0.time < $1.time }) where request.time > previous + 1 && request.time < seconds - 1 {
-            cuts.append((request, request.time))
-            previous = request.time
-        }
+        if let plan, !plan.isTrue(of: recording, audio: StretchAudio(seconds: seconds)) { errorMessage = StretchPlan.changedProblem; return nil }
+        // A plan has every cut in order, with a piece between them. Of other cuts, those too close to an end or to each
+        // other are left out.
+        let places = plan == nil ? captureCuts(at: requests.map(\.time), seconds: seconds) : Array(requests.indices)
+        let cuts = places.map { (request: requests[$0], offset: requests[$0].time) }
         guard !cuts.isEmpty else { errorMessage = "Nothing to cut there"; return nil }
 
         let edges = [0] + cuts.map(\.offset) + [seconds]
