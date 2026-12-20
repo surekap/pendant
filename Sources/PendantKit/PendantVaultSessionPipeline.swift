@@ -105,14 +105,22 @@ public struct PendantLibrarySyncReport: Equatable, Sendable {
     public let diagnostics: [PendantSessionDiagnostic]
     public let exportedSessions: [PendantLibraryExportedSession]
     public let skippedEmptySessions: [PendantSkippedEmptySession]
+    /// Every page that was looked at, also one without sound or one that cannot be read. Not the ones that wait.
+    public let seenPages: [PendantPageIdentity]
+    /// When pages that wait for missing ones before them may be imported. Nil when none wait.
+    public let nextLook: Date?
 
     public init(
         loadedPageIdentities: [PendantPageIdentity],
         failedPages: [PendantVaultSessionPageFailure],
         diagnostics: [PendantSessionDiagnostic],
         exportedSessions: [PendantLibraryExportedSession],
-        skippedEmptySessions: [PendantSkippedEmptySession]
+        skippedEmptySessions: [PendantSkippedEmptySession],
+        seenPages: [PendantPageIdentity] = [],
+        nextLook: Date? = nil
     ) {
+        self.seenPages = seenPages
+        self.nextLook = nextLook
         self.loadedPageIdentities = loadedPageIdentities
         self.failedPages = failedPages
         self.diagnostics = diagnostics
@@ -215,8 +223,9 @@ public struct PendantVaultSessionPipeline {
     /// Encounters are worked out from what is known about each page (`PendantPageIndex`), so pages that were read
     /// before are not read again. Encounters with no sound are reported as skipped.
     /// Pages the user deleted are left out, so they do not come back when the pendant sends them again.
-    public func describeForLibrary() -> PendantLibrarySyncReport {
-        let load = metadataSessions()
+    /// With `waitingAt` (the time now), pages after a missing page are left out for a while: see `LatePages`.
+    public func describeForLibrary(waitingAt now: Date? = nil) -> PendantLibrarySyncReport {
+        let load = metadataSessions(waitingAt: now)
         var exported: [PendantLibraryExportedSession] = []
         var skipped: [PendantSkippedEmptySession] = []
         var lostByBurst: [GroupKey: Int] = [:]
@@ -243,7 +252,9 @@ public struct PendantVaultSessionPipeline {
             failedPages: load.failures,
             diagnostics: load.diagnostics,
             exportedSessions: exported,
-            skippedEmptySessions: skipped
+            skippedEmptySessions: skipped,
+            seenPages: load.seen,
+            nextLook: load.nextLook
         )
     }
 
@@ -358,14 +369,19 @@ public struct PendantVaultSessionPipeline {
         let diagnostics: [PendantSessionDiagnostic]
         /// Every usable page, also the deleted ones that are still in the vault.
         let map: VaultPageMap
+        let seen: [PendantPageIdentity]
+        let nextLook: Date?
     }
+
+    var ledgerRecords: [PendantPageRecord] { ledger.records }
 
     /// The encounters, from what is known about each page. Pages the index has not seen are read once. A page that
     /// failed, is gone, was changed or cannot be parsed is left out on its own, and reported.
-    func metadataSessions() -> MetadataLoad {
+    func metadataSessions(waitingAt now: Date? = nil) -> MetadataLoad {
         var failures: [PendantVaultSessionPageFailure] = []
         var candidates: [PendantPageRecord] = []
-        for record in ledger.records {
+        let records = ledger.records
+        for record in records {
             if record.state == .failed {
                 var reason = "ledger record is failed"
                 if case .failed(let value) = record.verification { reason = value }
@@ -414,7 +430,18 @@ public struct PendantVaultSessionPipeline {
                       samples: (counts[page.identity] ?? []).reduce(0, +))
         }, isDeleted: { registry?.contains($0.identity, rawPageHash: $0.rawPageHash, key: $0.key) ?? false })
         let left = deletedPages(in: map)
-        let assembly = assembler.assemble(pages, deleted: left.pages, notDeleted: left.numberUsedAgain)
+        var late: LatePages?
+        if let now {
+            var found = LatePages(records, deleted: Set(deleted?.pages.map(\.identity.pageIndex) ?? []), now: now)
+            if !found.held.isEmpty {
+                let holders = PageHolders(library, in: map)
+                found.release(holders.mayBeHeld)
+            }
+            late = found
+        }
+        let waiting = late?.held ?? []
+        let assembly = assembler.assemble(waiting.isEmpty ? pages : pages.filter { !waiting.contains($0.identity) },
+                                          deleted: left.pages, notDeleted: left.numberUsedAgain)
         let sessions = assembly.sessions.map { session in
             PendantSessionManifest(
                 index: session.index,
@@ -425,7 +452,8 @@ public struct PendantVaultSessionPipeline {
                 closingBoundary: session.closingBoundary
             )
         }
-        return MetadataLoad(sessions: sessions, failures: failures, diagnostics: assembly.diagnostics, map: map)
+        return MetadataLoad(sessions: sessions, failures: failures, diagnostics: assembly.diagnostics, map: map,
+                            seen: records.map(\.identity).filter { !waiting.contains($0) }, nextLook: late?.until)
     }
 
     /// The pages to leave out: every deleted page, with its place in time. A page that a recording in the library

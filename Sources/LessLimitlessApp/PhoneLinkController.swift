@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Domain
 import Foundation
@@ -31,6 +32,7 @@ final class PhoneLinkController: ObservableObject {
     private var failedImports = 0
     private var started = false
     private var subscriptions: Set<AnyCancellable> = []
+    private var nextLook: Task<Void, Never>?
     private let activity = BackgroundActivityHold(
         // Without this, macOS slows down an app that has no window, and the iPhone waits for its answers.
         begin: { ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for the iPhone") },
@@ -47,6 +49,7 @@ final class PhoneLinkController: ObservableObject {
         contact = .load(from: defaults)
         keyFile = PhoneLinkKeyFile(libraryFolder: library.libraryFolder)
         audio = PhoneAudioCache(libraryFolder: library.libraryFolder)
+        library.waitsForLatePages = collector == .iPhone
         do { key = try keyFile.load() } catch { keyProblem = "The key of the iPhone (\(PhoneLinkKeyFile.fileName) in the library folder) could not be read. Make a new key." }
     }
 
@@ -62,6 +65,12 @@ final class PhoneLinkController: ObservableObject {
             guard library.hasLoaded else { return }
             Task { await audio.removeAll(except: recordings) }
         }.store(in: &subscriptions)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
+            Task { @MainActor in
+                guard let server = self?.server else { return }
+                await server.renew()
+            }
+        }.store(in: &subscriptions)
         startServer()
         if collector == .iPhone { imports?.request() }
     }
@@ -72,6 +81,7 @@ final class PhoneLinkController: ObservableObject {
         guard new != collector else { return }
         collector = new
         new.save(to: defaults)
+        library.waitsForLatePages = new == .iPhone
         if new == .iPhone {
             client.disable()
             if key == nil, keyProblem == nil { makeNewKey() }
@@ -115,7 +125,7 @@ final class PhoneLinkController: ObservableObject {
         let id = UUID()
         serverID = id
         let new = PhoneLinkServer(port: port, key: key, handlers: handlers()) { [weak self] state in
-            Task { @MainActor in if self?.serverID == id { self?.state = state } }
+            Task { @MainActor in if self?.serverID == id { self?.changed(to: state) } }
         }
         server = new
         Task {
@@ -124,6 +134,17 @@ final class PhoneLinkController: ObservableObject {
         }
     }
     private var serverID = UUID()
+
+    private func changed(to new: PhoneLinkServer.State) {
+        state = new
+        let text = switch new {
+        case .stopped: "The server stopped."
+        case .waitingForAddress: "Tailscale is not connected. The server waits."
+        case .listening(_, let port): "The server listens on port \(port)."
+        case .failed(let reason): "The server cannot listen on port \(port): \(reason). It tries again."
+        }
+        try? logFile.append("\(Date().ISO8601Format()) [Mac] \(text)")
+    }
 
     private enum Problem: Error { case notReady }
 
@@ -189,11 +210,17 @@ final class PhoneLinkController: ObservableObject {
     /// with a lasting problem reads all of it every time.
     private func importPages() async -> Bool {
         await library.waitForStartup()
-        guard let store = try? await pages() else { return false }
         let root = library.libraryFolder
-        // Noted before the import, so that a page that arrives while it runs does not count as seen.
-        let seen = await store.highestPages(deleted: library.deletedPages)
-        guard await sync.importFromPhone(library: library, settings: settings) else {
+        let result = await sync.importFromPhone(library: library, settings: settings)
+        nextLook?.cancel()
+        nextLook = result?.nextLook.map { date in
+            // Pages wait for missing ones before them. When the time is over, they are imported without them.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(1, date.timeIntervalSinceNow + 1)))
+                if !Task.isCancelled { self?.imports?.request() }
+            }
+        }
+        guard let result, result.error == nil else {
             failedImports += 1
             guard failedImports >= 3 else { return false }
             failedImports = 0
@@ -202,7 +229,8 @@ final class PhoneLinkController: ObservableObject {
         failedImports = 0
         var imported = ImportedPages(folder: root)
         let before = imported
-        imported.add(seen)
+        // Only what the import looked at: the iPhone shows the others as "Waiting for text".
+        imported.add(ImportedPages((result.seen ?? []) + (result.seen == nil ? [] : library.deletedPages.pages.map(\.identity))))
         if imported != before { try? imported.save(in: root) }
         return true
     }
@@ -214,7 +242,7 @@ extension PhoneLinkController {
         if key == nil { return .problem(keyProblem ?? "No iPhone is linked. Open Settings to link it.") }
         switch state {
         case .waitingForAddress: return .problem("The iPhone cannot reach this Mac: Tailscale is not connected.")
-        case .failed: return .problem("The iPhone cannot reach this Mac: the port \(port) could not be opened. Trying again.")
+        case .failed(let reason): return .problem("The iPhone cannot reach this Mac on port \(port): \(reason). Trying again.")
         case .stopped, .listening: return .ready
         }
     }

@@ -12,6 +12,10 @@ public actor PhoneChangeLog {
         var applied: [String: Date] = [:]
         var macEdits: [String: Date] = [:]
         var steps: [String: [Step]] = [:]
+        // Newer than the first version of the file.
+        var generatedTitles: [String: String]?
+        /// A person changed something on the Mac that nothing in the recording shows.
+        var otherEdits: [String: Date]?
     }
 
     public static let fileName = "phone-changes.json"
@@ -44,6 +48,38 @@ public actor PhoneChangeLog {
         try? save(new, now: now)
     }
 
+    /// Call this before the change is made, so that the row is never taken for one that nobody changed.
+    public func noteOtherMacEdit(of recordingID: UUID, at now: Date = Date()) {
+        var new = stored
+        new.otherEdits = (new.otherEdits ?? [:]).merging([recordingID.uuidString: now]) { $1 }
+        try? save(new, now: now)
+    }
+
+    /// A summary gave the recording this title. Any other title is one that a person typed.
+    public func noteGeneratedTitle(_ title: String, of recordingID: UUID) {
+        var new = stored
+        new.generatedTitles = (new.generatedTitles ?? [:]).merging([recordingID.uuidString: title]) { $1 }
+        try? save(new, now: Date())
+    }
+
+    /// Nil when a person changed the recording, here or on the iPhone. Otherwise the title from its summary, or "".
+    func generatedTitleIfUntouched(_ id: UUID) -> String? {
+        let key = id.uuidString
+        guard stored.steps[key] == nil, stored.otherEdits?[key] == nil, !stored.macEdits.keys.contains(where: { $0.hasPrefix(key + " ") }) else { return nil }
+        return stored.generatedTitles?[key] ?? ""
+    }
+
+    /// The recording that has the audio of a merged one now.
+    private func holder(of id: UUID, in recordings: [LibraryRecording]) throws -> LibraryRecording? {
+        let entries = try MergedRecordings(root: libraryFolder).entries
+        var id = id, seen: Set<UUID> = []
+        while seen.insert(id).inserted, let next = entries.last(where: { $0.id == id })?.into {
+            if let found = recordings.first(where: { $0.id == next }) { return found }
+            id = next
+        }
+        return nil
+    }
+
     /// `delete` removes the recording with its audio and pages. It returns nil when that worked, or else the reason.
     /// Throws when the library cannot be read: then the iPhone must keep everything and try again.
     public func apply(_ changes: [PhoneChange], now: Date = Date(),
@@ -59,16 +95,27 @@ public actor PhoneChangeLog {
         if stored.applied[change.id.uuidString] != nil { return ChangeAnswer(id: change.id, result: .alreadyApplied) }
         // From the file: the store answers with what it had before when the file cannot be read.
         let library = try LocalLibraryStore.readOnlyLibrary(in: libraryFolder)
-        guard let before = library?.recordings.first(where: { $0.id == change.recordingID }) else {
-            // No file at all is not the same as a library without this recording.
-            guard library != nil else { throw LocalLibraryStoreError.corruptStore }
+        // No file at all is not the same as a library without this recording.
+        guard let library else { throw LocalLibraryStoreError.corruptStore }
+        let own = library.recordings.first { $0.id == change.recordingID }
+        var other: LibraryRecording?
+        if own == nil {
+            do { other = try holder(of: change.recordingID, in: library.recordings) } catch {
+                return ChangeAnswer(id: change.id, result: .failed, message: "The list of merged recordings could not be read.")
+            }
+        }
+        guard let before = own ?? other else {
             guard case .delete = change.edit else { return ChangeAnswer(id: change.id, result: .notFound) }
             return ChangeAnswer(id: change.id, result: .alreadyApplied)
         }
+        let isMerged = own == nil
+        let message = isMerged ? "This recording is a part of “\(before.title)” now." : nil
         var result = ChangeResult.applied
         var step: Stored.Step?
         do {
             if case .delete(let seen, _) = change.edit {
+                // To delete the other one too was not asked.
+                guard !isMerged else { return ChangeAnswer(id: change.id, result: .needsDecision, message: message! + " Delete that one if you want this audio to go.") }
                 guard isCurrent(seen, of: before) else {
                     return ChangeAnswer(id: change.id, result: .needsDecision, message: "This recording changed on the Mac since you saw it.")
                 }
@@ -78,7 +125,7 @@ public actor PhoneChangeLog {
                 let merged = Merged()
                 let after = try await store.update(id: before.id) {
                     merged.before = $0.updatedAt // not from `before`: the Mac may have changed it since
-                    merged.result = PhoneMerge.apply(change, to: &$0, macEditedAt: macEditedAt)
+                    merged.result = isMerged ? PhoneMerge.applyToHolder(change, &$0) : PhoneMerge.apply(change, to: &$0, macEditedAt: macEditedAt)
                 }
                 result = merged.result
                 step = .init(before: merged.before, after: after.updatedAt, at: now)
@@ -100,7 +147,7 @@ public actor PhoneChangeLog {
             // Doing it again does no harm.
             return ChangeAnswer(id: change.id, result: .failed, message: "The Mac could not save the change.")
         }
-        return ChangeAnswer(id: change.id, result: result)
+        return ChangeAnswer(id: change.id, result: result, message: message)
     }
 
     private final class Merged: @unchecked Sendable { var result = ChangeResult.failed, before = Date.distantPast }
@@ -126,6 +173,7 @@ public actor PhoneChangeLog {
         let limit = now.addingTimeInterval(-Self.kept)
         new.applied = new.applied.filter { $0.value > limit }
         new.macEdits = new.macEdits.filter { $0.value > limit }
+        new.otherEdits = new.otherEdits?.filter { $0.value > limit }
         new.steps = new.steps.mapValues { $0.filter { $0.at > limit } }.filter { !$0.value.isEmpty }
         try file.write(PhoneLink.encoder.encode(new))
         try disk.writeOut(file.url)

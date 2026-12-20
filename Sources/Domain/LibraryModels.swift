@@ -278,6 +278,17 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         title == "Pendant recording" || title == "Mac audio capture" || title.hasSuffix(" capture")
     }
 
+    /// Nothing in it comes from a person: only what the import, the transcription and the automatic summary put there.
+    /// When in doubt, false. `generatedTitle` is the title that a summary gave it.
+    public func isAsImported(generatedTitle: String?) -> Bool {
+        (title == "Pendant recording" || title == generatedTitle)
+            && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty
+            && hiddenSegmentIDs.isEmpty && englishSegments.isEmpty && !skipTranscription
+            && Set(speakerNames.keys).isSubset(of: guessedSpeakerLabels)
+            && generatedArtifacts.allSatisfy { $0.kind.hasPrefix("summary · ") && !$0.isEditedByUser }
+            && actionItems.allSatisfy { $0.editedFrom == nil && $0.state == .open && $0.sentToReminders == nil }
+    }
+
     /// Fully transcribed but whisper found no speech — a pendant paging on a
     /// noise blip, not a processing failure. Distinct from `.captured`/`.processing`,
     /// which just haven't run yet.

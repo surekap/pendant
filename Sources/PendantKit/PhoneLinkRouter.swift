@@ -78,6 +78,9 @@ public struct PhoneLinkHandlers: Sendable {
 
 /// The wire contract, without the network.
 struct PhoneLinkRouter: Sendable {
+    /// The Mac asks itself, only to see that the server answers.
+    static let selfCheckHeader = "x-self-check"
+
     let key: String
     let handlers: PhoneLinkHandlers
 
@@ -97,6 +100,7 @@ struct PhoneLinkRouter: Sendable {
     }
 
     func answer(_ head: HTTPRequestHead, body: Data) async -> HTTPAnswer {
+        if head.headers[Self.selfCheckHeader] != nil, head.target == "/v1/hello" { return .json([String: String]()) }
         handlers.contact()
         do {
             switch (head.method, head.target) {

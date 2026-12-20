@@ -67,7 +67,7 @@ private struct PhoneLinkLines: View {
         switch phone.state {
         case .listening: "Ready for the iPhone"
         case .waitingForAddress: "Tailscale is not connected on this Mac"
-        case .failed: "The port could not be opened. Trying again."
+        case .failed(let reason): "\(reason). Trying again."
         case .stopped: phone.key == nil ? "No iPhone is linked" : "Starting"
         }
     }

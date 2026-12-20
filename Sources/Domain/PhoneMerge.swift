@@ -62,6 +62,31 @@ public enum PhoneMerge {
         }
     }
 
+    /// The recording of the change was merged into this one. Its labels, title and old values say nothing about this one, so
+    /// only what the person wrote goes in, and nothing is removed.
+    public static func applyToHolder(_ change: PhoneChange, _ recording: inout LibraryRecording) -> ChangeResult {
+        switch change.edit {
+        case .title(_, let new):
+            if recording.hasGeneratedTitle, blank(new) != nil { recording.title = new } else if recording.title != new { addNote("Other title", new, to: &recording) }
+        case .notes(_, let new):
+            guard blank(new) != nil, recording.notes != new else { break }
+            let added = "\(notesMark)\n\(new)"
+            if blank(recording.notes) == nil { recording.notes = new } else if !recording.notes.contains(added) { recording.notes += "\n\n\(added)" }
+        case .tags(let added, _):
+            for tag in added where !recording.tags.contains(tag) { recording.tags.append(tag) }
+        case .task(let old, let new):
+            guard let new else { break }
+            _ = applyTask(old: nil, new: ActionItem(id: old == nil ? new.id : change.id, text: new.text, owner: new.owner, state: new.state,
+                                                    editedFrom: new.editedFrom ?? new.text, sentToReminders: new.sentToReminders),
+                          changeID: change.id, to: &recording)
+        case .speakerName(let label, _, let new):
+            if let new = blank(new) { addNote("Name for \(label) in a part that was a recording of its own", new, to: &recording) }
+        case .delete:
+            return .failed
+        }
+        return .merged
+    }
+
     private static func applyTask(old: ActionItem?, new: ActionItem?, changeID: UUID, to recording: inout LibraryRecording) -> ChangeResult {
         func same(_ a: ActionItem, _ b: ActionItem) -> Bool { a.text == b.text && a.owner == b.owner && a.state == b.state }
         /// The Mac's list finds the recording of an item by `recordingID`, and a new summary keeps only items that are the

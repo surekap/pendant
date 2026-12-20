@@ -75,10 +75,10 @@ final class PendantSyncCoordinator: ObservableObject {
         return imported
     }
 
-    /// Imports the pages that the iPhone sent, and starts the transcription. Returns false when it must be tried again.
-    func importFromPhone(library: LibraryController, settings: AppSettingsController) async -> Bool {
+    /// Imports the pages that the iPhone sent, and starts the transcription. Nil when it could not start: try again.
+    func importFromPhone(library: LibraryController, settings: AppSettingsController) async -> PendantImportResult? {
         await waitUntilIdle()
-        guard phase == nil, !library.isCuttingConversations else { return false }
+        guard phase == nil, !library.isCuttingConversations else { return nil }
         phase = .importing
         statusText = nil
         let imported = await library.syncPendant(deviceName: "Pendant", encounterGapMilliseconds: settings.encounterGapMilliseconds)
@@ -87,7 +87,7 @@ final class PendantSyncCoordinator: ObservableObject {
         let job = settings.transcriptionChoice
         let backend = settings.autoSummarize ? settings.summaryBackend : nil
         Task { await library.processPendingTranscriptions(job: job, summaryBackend: backend) }
-        return imported.error == nil
+        return imported
     }
 
     /// Only used for background syncs. Permission was asked after the first good sync; without it nothing is shown.

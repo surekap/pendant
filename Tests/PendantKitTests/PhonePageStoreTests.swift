@@ -122,14 +122,13 @@ final class PhonePageStoreTests: XCTestCase {
         let folder = try PageFixtures.makeRoot()
         let (store, ledger) = try makeStore(folder)
         _ = try await store.store(PageBundle.encode([page(0), page(5)]))
-        let none = DeletedEncounterRegistry(fileURL: folder.appendingPathComponent("deleted.json"))
         var imported = ImportedPages(folder: folder)
         XCTAssertEqual(imported.highest, [:])
-        imported.add(await store.highestPages(deleted: none))
+        imported.add(ImportedPages(ledger.records.map(\.identity)))
         XCTAssertEqual(imported.highest, ["5/6": 15])
         try imported.save(in: folder)
         _ = try ledger.remove(ledger.records.map(\.identity))
-        imported.add(await store.highestPages(deleted: none))
+        imported.add(ImportedPages(ledger.records.map(\.identity)))
         XCTAssertEqual(imported, ImportedPages(folder: folder))
     }
 }

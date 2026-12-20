@@ -180,6 +180,15 @@ public actor LocalLibraryStore {
         try locked { try applyDelete(id: id) }
     }
 
+    /// Deletes it only if `condition` is true for what is stored now. Returns whether it did.
+    func delete(id: UUID, if condition: @Sendable (LibraryRecording) -> Bool) throws -> Bool {
+        try locked {
+            guard let recording = records[id], condition(recording) else { return false }
+            try applyDelete(id: id)
+            return true
+        }
+    }
+
     private func applyDelete(id: UUID) throws {
         guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
         var trashedURL: URL?

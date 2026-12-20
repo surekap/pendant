@@ -12,6 +12,10 @@ struct PendantImportResult {
     var created = 0
     /// Set when this import failed, wholly or in part.
     var error: String?
+    /// The pages that this import, or the last one when nothing changed, looked at.
+    var seen: [PendantPageIdentity]?
+    /// Ask for another import then: pages wait for missing ones before them.
+    var nextLook: Date?
 }
 
 @MainActor
@@ -40,7 +44,9 @@ final class LibraryController: ObservableObject {
     /// result of the other.
     private var isChangingPages = false
     /// What the last good import was made from. Nil after launch and after a failed import, so the next sync imports.
-    private var lastImport: (inputs: ImportInputs, at: Date)?
+    private var lastImport: (inputs: ImportInputs, at: Date, seen: [PendantPageIdentity], nextLook: Date?)?
+    /// Pages come from the iPhone, so they can come in another order than they were recorded (`LatePages`).
+    var waitsForLatePages = false
     private var hasCheckedOldFiles = false
     /// A message about a damaged file or a delete, shown as an alert until the user closes it.
     @Published var notice: String?
@@ -448,12 +454,13 @@ final class LibraryController: ObservableObject {
             return PendantImportResult(count: 0, error: importError)
         }
         if let lastImport, Date().timeIntervalSince(lastImport.at) < ImportInputs.validSeconds,
-           lastImport.inputs == ImportInputs(pages, vaultChanges: vaultChanges) {
-            return PendantImportResult(count: 0, error: nil)
+           lastImport.nextLook.map({ Date() < $0 }) ?? true, lastImport.inputs == ImportInputs(pages, vaultChanges: vaultChanges) {
+            return PendantImportResult(count: 0, error: nil, seen: lastImport.seen, nextLook: lastImport.nextLook)
         }
         lastImport = nil
         pages.checksOldFiles = !hasCheckedOldFiles
         let report: PendantLibrarySyncReport
+        let lookedAt = Date(), waits = waitsForLatePages
         do {
             // Audio deleted by an older version: its pages were not noted then, and would come back now.
             let before = pages
@@ -468,7 +475,7 @@ final class LibraryController: ObservableObject {
                 let pipeline = try now.pipeline()
                 // Only pages that the user deleted are removed. Silent pages stay on the Mac.
                 _ = try? pipeline.removeDeletedPages(receivedBefore: Date().addingTimeInterval(-86_400))
-                return pipeline.describeForLibrary()
+                return pipeline.describeForLibrary(waitingAt: waits ? lookedAt : nil)
             }.value
         } catch {
             fail("Could not sync pendant pages to the library")
@@ -486,6 +493,18 @@ final class LibraryController: ObservableObject {
             do { try merges.addAll(ids, into: target) } catch {
                 fail("Two recordings now hold the same audio, and this could not be noted in \(MergedRecordings.fileName).")
             }
+        }
+        var nextLook = report.nextLook
+        var removedLeftovers = false
+        /// A row that exists only because pages before it came too late, and that nobody changed, goes.
+        func removeLeftovers(_ leftovers: [LibraryRecording], of session: PendantLibraryExportedSession) async {
+            guard waits, importError == nil, let phoneChanges, !leftovers.isEmpty else { return }
+            let free = leftovers.filter { recording in recording.mediaRelativePath.map { pathsInTranscription[$0] == nil } ?? true && !activities.contains { $0.recordingID == recording.id } }
+            // One that is being transcribed now goes a little later.
+            if free.count < leftovers.count { nextLook = min(nextLook ?? .distantFuture, Date().addingTimeInterval(600)) }
+            let gone = await LateLeftovers(store: store, log: phoneChanges).remove(free, in: session, pages: pages)
+            known.removeAll { gone.contains($0.id) }
+            if !gone.isEmpty { removedLeftovers = true }
         }
         var importedCount = 0
         var createdCount = 0
@@ -506,7 +525,10 @@ final class LibraryController: ObservableObject {
                 let grew = existing.mediaRelativePath != relative
                 // It stands on its own here, so an old note that another recording has its audio is out of date.
                 let separated = MergedRecordings.isMergedAway(existing, entries: mergeEntries ?? [])
-                if !grew { noteLeftovers(leftovers, into: existing.id) }
+                if !grew {
+                    noteLeftovers(leftovers, into: existing.id)
+                    await removeLeftovers(leftovers, of: session)
+                }
                 guard grew || separated || existing.pendantEncounterKey == nil || (existing.clockAnchors.isEmpty && !anchors.isEmpty) else { continue }
                 // Pages that can no longer be read (a changed or missing file) make the new export shorter than the
                 // one the recording has. The old audio still holds them, so keep it rather than lose them.
@@ -537,6 +559,7 @@ final class LibraryController: ObservableObject {
                     if let index = known.firstIndex(where: { $0.id == existing.id }) { known[index] = updated }
                     if grew {
                         noteLeftovers(leftovers, into: existing.id)
+                        await removeLeftovers(leftovers, of: session)
                         importedCount += 1
                         removeSupersededExport(existing.mediaRelativePath, keeping: known)
                     }
@@ -553,6 +576,7 @@ final class LibraryController: ObservableObject {
                 mediaRelativePath: relative,
                 startedAt: firstSound ?? plausibleStart ?? Date(),
                 endedAt: ended,
+                createdAt: lookedAt, // a page that arrives from now on is not in it
                 processingState: .captured,
                 clockAnchors: anchors,
                 pendantEncounterKey: session.encounterKey,
@@ -569,11 +593,11 @@ final class LibraryController: ObservableObject {
         }
         hasCheckedOldFiles = true
         if importError == nil {
-            lastImport = (ImportInputs(await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds), vaultChanges: vaultChanges), Date())
+            lastImport = (ImportInputs(await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds), vaultChanges: vaultChanges), Date(), report.seenPages, nextLook)
         }
-        if importedCount > 0 { await reload() }
+        if importedCount > 0 || removedLeftovers { await reload() }
         await prunePendantAudio()
-        return PendantImportResult(count: importedCount, created: createdCount, error: importError)
+        return PendantImportResult(count: importedCount, created: createdCount, error: importError, seen: report.seenPages, nextLook: nextLook)
     }
 
     /// Deletes the audio export a recording just moved off, unless another recording
@@ -905,6 +929,7 @@ final class LibraryController: ObservableObject {
     /// already written stays until it is generated again.
     func deleteSegments(_ segmentIDs: Set<UUID>, in id: UUID) async {
         guard let store else { return }
+        await phoneChanges?.noteOtherMacEdit(of: id)
         do {
             try await store.update(id: id) { latest in
                 latest.transcriptSegments.removeAll { segmentIDs.contains($0.id) }
@@ -921,6 +946,7 @@ final class LibraryController: ObservableObject {
     /// The name given to `from` moves over when `into` has none.
     func mergeSpeakers(of id: UUID, from: String, into: String) async {
         guard let store, from != into else { return }
+        await phoneChanges?.noteOtherMacEdit(of: id)
         do {
             try await store.update(id: id) { latest in
                 for index in latest.transcriptSegments.indices where latest.transcriptSegments[index].speaker == from {
@@ -1105,7 +1131,8 @@ final class LibraryController: ObservableObject {
         do {
             let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, languages: recording.languages, notes: recording.notes, recordedOn: recording.startedAt)
             let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: parsed.summary)
-            try await store.update(id: recording.id) { latest in
+            var given: String?
+            let saved = try await store.update(id: recording.id) { latest in
                 latest.generatedArtifacts.append(artifact)
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
@@ -1115,8 +1142,10 @@ final class LibraryController: ObservableObject {
                 })
                 if let title = parsed.title, latest.hasGeneratedTitle {
                     latest.title = String(title.prefix(80))
+                    given = latest.title
                 }
             }
+            if let given { await phoneChanges?.noteGeneratedTitle(given, of: saved.id) }
             await reload()
         } catch {
             // A recording deleted while the summary was running needs no error.

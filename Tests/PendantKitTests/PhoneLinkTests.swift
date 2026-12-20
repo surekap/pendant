@@ -135,18 +135,20 @@ final class PhoneLinkServerTests: XCTestCase {
         XCTFail("waited too long: \(what)")
     }
 
-    private func start(_ mac: TestMac, address: Address = Address(), limits: PhoneLinkServer.Limits = .init(), peers: Bool = true) async throws -> (PhoneLinkServer, Int, States) {
+    private func start(_ mac: TestMac, address: Address = Address(), limits: PhoneLinkServer.Limits = .init(), peers: Bool = true, port wanted: Int = 0, waits: Bool = true,
+                       handlers: PhoneLinkHandlers? = nil, answers: (@Sendable (String, Int) async -> Bool)? = nil) async throws -> (PhoneLinkServer, Int, States) {
         let states = States()
-        let server = PhoneLinkServer(port: 0, key: key, handlers: mac.handlers, address: { address.host }, allowsPeer: { peers && $0 == "127.0.0.1" }, limits: limits) { states.add($0) }
+        let server = PhoneLinkServer(port: wanted, key: key, handlers: handlers ?? mac.handlers, address: { address.host }, allowsPeer: { peers && $0 == "127.0.0.1" },
+                                     limits: limits, answers: answers) { states.add($0) }
         await server.start()
         addTeardownBlock { await server.stop() }
         var port = 0
-        try await wait("start") { if case .listening(_, let found) = await server.state { port = found; return true }; return false }
+        if waits { try await wait("start") { if case .listening(_, let found) = await server.state { port = found; return true }; return false } }
         return (server, port, states)
     }
 
-    private func call(_ port: Int, _ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:], key: String = key) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    private func call(_ port: Int, _ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:], key: String = key, host: String = "127.0.0.1") async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: URL(string: "http://\(host):\(port)\(path)")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = method
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -261,16 +263,132 @@ final class PhoneLinkServerTests: XCTestCase {
 
         var limits = PhoneLinkServer.Limits()
         limits.connections = 2
-        limits.idle = 0.5
+        limits.head = 1.5
         let (server, port, _) = try await start(mac, limits: limits)
         var silent: [FileHandle] = []
         for _ in 0..<4 { silent.append(try connect(port)) }
         try await wait("the limit") { await server.openConnections == 2 }
-        // Silent connections are closed after a while, and then the next client gets in.
-        try await wait("idle connections to end") { await server.openConnections == 0 }
+        // They do not keep the iPhone out, and are closed after a while.
         let hello = try await call(port, "GET", "/v1/hello")
         XCTAssertEqual(hello.1.statusCode, 200)
+        try await wait("silent connections to end") { await server.openConnections == 0 }
         withExtendedLifetime(silent) {}
+    }
+
+    func testPlacesForRequestsWithTheKey() async throws {
+        let mac = try TestMac()
+        var limits = PhoneLinkServer.Limits(), handlers = mac.handlers
+        limits.connections = 1
+        limits.work = 0.5
+        handlers.log = { _ in try await Task.sleep(for: .seconds(3)) }
+        let (server, port, _) = try await start(mac, limits: limits, handlers: handlers)
+        async let slow = call(port, "POST", "/v1/log", body: Data("x".utf8))
+        try await wait("the slow request") { await server.openConnections == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        let busy = try await call(port, "GET", "/v1/hello")
+        XCTAssertEqual(busy.1.statusCode, 503)
+        let late = try await slow
+        XCTAssertEqual(late.1.statusCode, 503, "the time for the work is over")
+        try await wait("the end") { await server.openConnections == 0 }
+        let after = try await call(port, "GET", "/v1/hello")
+        XCTAssertEqual(after.1.statusCode, 200)
+    }
+
+    func testTheServerAsksItself() async throws {
+        let mac = try TestMac()
+        var limits = PhoneLinkServer.Limits()
+        limits.addressCheck = 0.02
+        let (server, port, states) = try await start(mac, limits: limits)
+        try await Task.sleep(for: .milliseconds(500))
+        let made = await server.listenersMade
+        XCTAssertEqual(made, 1)
+        XCTAssertEqual(mac.counts.contacts, 0, "this is no contact from the iPhone")
+        XCTAssertEqual(states.last, .listening(host: "127.0.0.1", port: port))
+    }
+
+    func testAListenerThatDoesNotAnswerIsMadeAgain() async throws {
+        final class Answers: @unchecked Sendable { var list = [true, false, true, false, false], asked = 0 }
+        let mac = try TestMac(), answers = Answers()
+        var limits = PhoneLinkServer.Limits()
+        limits.addressCheck = 0.1
+        let (server, _, states) = try await start(mac, limits: limits) { _, _ in
+            answers.asked += 1
+            return answers.list.isEmpty ? true : answers.list.removeFirst()
+        }
+        try await wait("four checks") { answers.asked >= 4 }
+        let before = await server.listenersMade
+        XCTAssertEqual(before, 1, "one failure is not enough")
+        try await wait("a new listener") { await server.listenersMade == 2 }
+        guard case .listening(_, let port) = states.last else { return XCTFail("not listening") }
+        let hello = try await call(port, "GET", "/v1/hello")
+        XCTAssertEqual(hello.1.statusCode, 200)
+    }
+
+    /// The port must be free as soon as `stop` returns, also with connections that are open.
+    func testStopRenewAndABusyPort() async throws {
+        let mac = try TestMac()
+        let (first, port, _) = try await start(mac)
+        let silent = try connect(port)
+        try await wait("the connection") { await first.openConnections == 1 }
+        let other = try await start(mac, port: port, waits: false)
+        try await wait("the busy port") { other.2.last == .failed("Another program uses the port") }
+        await other.0.stop()
+        await first.stop()
+        XCTAssertEqual(try silent.readToEnd() ?? Data(), Data(), "the connection ended")
+        await first.start()
+        let stopped = await first.state
+        XCTAssertEqual(stopped, .stopped, "a stopped server stays stopped")
+
+        let (second, same, _) = try await start(mac, port: port)
+        XCTAssertEqual(same, port)
+        await second.renew()
+        try await wait("the new listener") { await second.listenersMade == 2 }
+        let hello = try await call(port, "GET", "/v1/hello")
+        XCTAssertEqual(hello.1.statusCode, 200)
+    }
+
+    func testABrokenConnectionAndASlowOneDoNoHarm() async throws {
+        var mac = try TestMac()
+        let file = mac.root.appendingPathComponent("a.m4a")
+        try Data(count: 20_000_000).write(to: file)
+        mac.audio = file
+        let (server, port, _) = try await start(mac)
+        let request = Data("GET /v1/audio/\(UUID()) HTTP/1.1\r\nAuthorization: Bearer \(key)\r\n\r\n".utf8)
+        for _ in 0..<5 {
+            let gone = try connect(port)
+            try gone.write(contentsOf: request)
+            _ = try gone.read(upToCount: 1_000)
+            try gone.close() // with most of the file not read
+        }
+        try await wait("the broken ones to end") { await server.openConnections == 0 }
+
+        let slow = try connect(port)
+        for byte in Data("GET /v1/hello HTTP/1.1\r\nAuthorization: Bearer \(key)\r\n\r\n".utf8) { try slow.write(contentsOf: [byte]); usleep(500) }
+        let answer = try slow.readToEnd() ?? Data()
+        XCTAssertTrue(String(decoding: answer, as: UTF8.self).hasPrefix("HTTP/1.1 200 OK"))
+    }
+
+    /// Loopback does not show everything: a listener of Network.framework works there, and not on a Tailscale address.
+    func testOnTheRealTailscaleAddress() async throws {
+        guard let host = TailscaleAddress.current() else { throw XCTSkip("Tailscale is not connected") }
+        let mac = try TestMac()
+        var limits = PhoneLinkServer.Limits()
+        limits.addressCheck = 0.1
+        let states = States()
+        let server = PhoneLinkServer(port: 0, key: key, handlers: mac.handlers, address: { TailscaleAddress.current() }, allowsPeer: { PhoneLinkCode.isTailscale($0) },
+                                     limits: limits) { states.add($0) }
+        await server.start()
+        addTeardownBlock { await server.stop() }
+        try await wait("start") { if case .listening = states.last { return true }; return false }
+        guard case .listening(_, let port) = states.last else { return }
+        let hello = try await call(port, "GET", "/v1/hello", host: host)
+        XCTAssertEqual(hello.1.statusCode, 200)
+        let large = try await call(port, "POST", "/v1/pages", body: Data(count: 4_000_000), headers: ["X-SHA256": key], host: host)
+        XCTAssertEqual(large.1.statusCode, 422)
+        try await Task.sleep(for: .seconds(1))
+        let made = await server.listenersMade
+        XCTAssertEqual(made, 1, "the check of the server by itself works here too")
+        do { _ = try await call(port, "GET", "/v1/hello"); XCTFail("it must not answer on 127.0.0.1") } catch {}
     }
 
     func testFollowsTheAddressAndStops() async throws {

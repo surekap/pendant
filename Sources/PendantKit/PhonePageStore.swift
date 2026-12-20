@@ -70,11 +70,6 @@ public actor PhonePageStore {
         }
         return Result(answer: PagesAnswer(pages: answers), newPages: newPages)
     }
-
-    /// Everything that is in the vault now or was deleted from it. Ask before an import, and save it after the import worked.
-    public func highestPages(deleted: DeletedEncounterRegistry) -> ImportedPages {
-        ImportedPages(ledger.records.map(\.identity) + deleted.pages.map(\.identity))
-    }
 }
 
 /// The highest page index of each "<session>/<run>" that an import has seen (`phone-imported-pages.json`). It only grows, so
@@ -85,7 +80,7 @@ public struct ImportedPages: Equatable, Sendable {
 
     public init() {}
 
-    init(_ identities: [PendantPageIdentity]) {
+    public init(_ identities: [PendantPageIdentity]) {
         for page in identities { highest["\(page.sessionID)/\(page.runID)", default: 0] = max(highest["\(page.sessionID)/\(page.runID)"] ?? 0, page.pageIndex) }
     }
 
