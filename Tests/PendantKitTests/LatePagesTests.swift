@@ -201,6 +201,23 @@ final class LatePagesTests: XCTestCase {
         XCTAssertEqual(pipeline.madeTooEarly([other], in: path.pageKeys), [])
     }
 
+    /// Its audio is in the first row already, so this delete would not delete the speech.
+    func testADeleteOfARowThatWaitsAsks() async throws {
+        let two = try await makeTwoRows()
+        try arriveBetween()
+        try await importPages(at: 40)
+        let found = await store.recording(id: two[1].id)
+        let row = try XCTUnwrap(found, "it waits for the new text")
+        let delete = PhoneChange(recordingID: row.id, edit: .delete(seenUpdatedAt: row.updatedAt, seenEndedAt: nil))
+        let answer = try await log.apply([delete]) { _ in XCTFail("deleted"); return .done(nil) }
+        XCTAssertEqual(answer.map(\.result), [.needsDecision])
+        XCTAssertTrue(answer[0].message?.contains("is a part of") == true)
+        // Without the other recording it stands on its own again.
+        try await store.delete(id: two[0].id)
+        let alone = try await log.apply([delete]) { _ in .done(nil) }
+        XCTAssertEqual(alone.map(\.result), [.applied])
+    }
+
     /// The iPhone still shows the removed row and sends changes for it.
     func testChangesForARemovedRowGoToTheOther() async throws {
         let two = try await makeTwoRows()

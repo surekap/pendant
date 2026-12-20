@@ -120,13 +120,19 @@ public actor PhoneChangeLog {
             return ChangeAnswer(id: change.id, result: .alreadyApplied)
         }
         let isMerged = own == nil
-        var message = isMerged ? "This recording is a part of “\(before.title)” now." : nil
+        var message = isMerged ? Self.partMessage(of: before) : nil
         var result = ChangeResult.applied
         var step: Stored.Step?
         do {
             if case .delete(let seen, _) = change.edit {
-                // To delete the other one too was not asked.
-                guard !isMerged else { return ChangeAnswer(id: change.id, result: .needsDecision, message: message! + " Delete that one if you want this audio to go.") }
+                // To delete the other one too was not asked. A row can wait to be removed: its audio is in the other one already.
+                var holder = other
+                if let own, MergedRecordings.isMergedAway(own, entries: try MergedRecordings(root: libraryFolder).entries) {
+                    holder = try self.holder(of: own.id, in: library.recordings)
+                }
+                if let holder {
+                    return ChangeAnswer(id: change.id, result: .needsDecision, message: Self.partMessage(of: holder) + " Delete that one if you want this audio to go.")
+                }
                 guard isCurrent(seen, of: before) else {
                     return ChangeAnswer(id: change.id, result: .needsDecision, message: Self.changedMessage)
                 }
@@ -168,6 +174,7 @@ public actor PhoneChangeLog {
         return ChangeAnswer(id: change.id, result: result, message: message)
     }
 
+    private static func partMessage(of holder: LibraryRecording) -> String { "This recording is a part of “\(holder.title)” now." }
     private static let changedMessage = "This recording changed on the Mac since you saw it."
 
     private final class Merged: @unchecked Sendable { var result = ChangeResult.failed, before = Date.distantPast }
