@@ -143,6 +143,42 @@ final class PendantPageLedgerTests: XCTestCase {
         }
     }
 
+    func testSecondPageWithTheSameNameIsKeptApart() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        let id = PendantPageIdentity(deviceID: "A", sessionID: "1", runID: "1", sequence: 0, pageIndex: 0)
+        let first = Data("first".utf8), second = Data("second".utf8)
+        _ = try ledger.ingest(first, for: id)
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try ledger.ingest(second, for: id)) {
+                guard case .payloadCollision = $0 as? PendantPageLedgerError else { return XCTFail("\($0)") }
+            }
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: ledger.conflictingPagesFolder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.map(\.lastPathComponent), ["\(id.stableKey)-\(PendantPageLedger.sha256Hex(second).prefix(12)).raw"])
+        XCTAssertEqual(try Data(contentsOf: files[0]), second)
+        XCTAssertEqual(try Data(contentsOf: ledger.rawPageURL(for: id)), first)
+        XCTAssertEqual(try PendantPageLedger(rootURL: root).recordCount, 1)
+
+        // A third page with the number, and a copy that was damaged since: each page ends up whole.
+        try Data("sec".utf8).write(to: files[0])
+        for page in [second, Data("third".utf8)] { XCTAssertThrowsError(try ledger.ingest(page, for: id)) }
+        let kept = try FileManager.default.contentsOfDirectory(at: ledger.conflictingPagesFolder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(Set(try kept.map { try Data(contentsOf: $0) }), [second, Data("third".utf8)])
+    }
+
+    func testASecondPageThatCannotBeKeptGivesTheWriteError() throws {
+        let root = try PageFixtures.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ledger = try PendantPageLedger(rootURL: root)
+        _ = try ledger.ingest(Data("first".utf8), for: pageIdentity())
+        try Data().write(to: ledger.conflictingPagesFolder) // a file where the folder must be
+        XCTAssertThrowsError(try ledger.ingest(Data("second".utf8), for: pageIdentity())) {
+            XCTAssertNil($0 as? PendantPageLedgerError, "\($0)")
+        }
+    }
+
     func testVerificationRequiresMatchingRawAndAudioHashBeforeCleanup() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

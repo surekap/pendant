@@ -110,7 +110,6 @@ public final class PendantClient: NSObject, ObservableObject {
         return try PendantPageIngestor(rootURL: library.appendingPathComponent("RawPageVault", isDirectory: true),
                                        idStore: PendantIDStore(folder: library))
     }
-    private static let pendantIDProblem = "Nothing is copied from the Pendant, because its ID is not certain."
     static let vaultOpenProblem = "The stored pages on this Mac could not be opened, so nothing is copied from the Pendant. The next sync tries again."
     private var idleDetectionTask: Task<Void, Never>?
     private static let idleThreshold: TimeInterval = 3
@@ -369,11 +368,11 @@ public final class PendantClient: NSObject, ObservableObject {
         do {
             pendantID = try await ingestor.pendantID(connected: device.uuidString)
         } catch {
-            let problem = "\(Self.pendantIDProblem) \(String(describing: error))"
+            let problem = PageStoreFailure.idMessage(error)
             pageVaultError = problem
             return (problem, nil)
         }
-        if pageVaultError?.hasPrefix(Self.pendantIDProblem) == true { pageVaultError = nil }
+        if PageStoreFailure.isIDMessage(pageVaultError) { pageVaultError = nil }
         guard state == .ready, dataCharacteristic === source else { return ("Sync interrupted.", nil) }
         let started = Date()
         let startTime = ProcessInfo.processInfo.systemUptime
@@ -1011,7 +1010,7 @@ extension PendantClient: CBPeripheralDelegate {
                    let ingestion = try await ingestor.ingest(payload, deviceID: peripheral.identifier.uuidString) {
                     guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
                     // A page was saved, so the vault works. Pages that arrive between syncs count too.
-                    self.pageVaultError = nil
+                    self.pageVaultError = PageStoreFailure.messageAfterSavedPage(self.pageVaultError)
                     // Only a page counts as the pendant still sending; status messages arrive all the time.
                     self.restartIdleDetection()
                     if case .stored = ingestion.result { self.storedPageCount += 1 }
@@ -1073,13 +1072,13 @@ extension PendantClient: CBPeripheralDelegate {
                 // The failed page's index decides whether earlier pages may still be freed. An absent index means 0
                 // (protobuf3), and a payload that cannot be decoded has an unknown index.
                 let failedPage = try? PendantStorageBufferParser.decode(from: payload)
-                let failedIndex = failedPage.map { $0.pageIndex ?? 0 }
+                let failure = PageStoreFailure(error, index: failedPage.map { $0.pageIndex ?? 0 })
                 if self.report != nil, received >= self.syncStarted {
                     self.report?.failures += 1
                     if let failedPage { self.notePage(.failed, index: failedPage.pageIndex) }
                 }
-                self.ackTracker.recordFailure(index: failedIndex)
-                self.pageVaultError = "Could not store \(self.pageStoreFailureCount) received pendant page(s). Last error: \(String(describing: error))"
+                self.ackTracker.recordFailure(failure)
+                self.pageVaultError = failure.message(count: self.pageStoreFailureCount, current: self.pageVaultError)
                 self.lastEvent = self.pageVaultError ?? "Local page vault error"
             }
             self.onPayload?(payload)

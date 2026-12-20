@@ -160,6 +160,9 @@ public final class PendantPageLedger: @unchecked Sendable {
         return ledger
     }
 
+    /// Pages whose name already belonged to a page with other bytes. Nothing reads them; they are kept for a person.
+    public var conflictingPagesFolder: URL { rootURL.appendingPathComponent("conflicting-pages", isDirectory: true) }
+
     /// The vault folder this ledger lives in.
     public var rootDirectory: URL { rootURL }
 
@@ -246,6 +249,7 @@ public final class PendantPageLedger: @unchecked Sendable {
 
         if let existing = recordsByIdentity[identity] {
             guard existing.rawPageHash == hash else {
+                try keepConflictingPage(payload, identity: identity, hash: hash)
                 throw PendantPageLedgerError.payloadCollision(identity: identity, existingHash: existing.rawPageHash, incomingHash: hash)
             }
             try ensureRawPage(payload, identity: identity, hash: hash)
@@ -332,6 +336,14 @@ public final class PendantPageLedger: @unchecked Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try payload.write(to: url, options: .atomic)
         flushed.remove(identity)
+    }
+
+    /// The pendant sends the page again at every sync, so a copy that is already there and whole is left alone.
+    private func keepConflictingPage(_ payload: Data, identity: PendantPageIdentity, hash: String) throws {
+        let url = conflictingPagesFolder.appendingPathComponent("\(identity.stableKey)-\(hash.prefix(12)).raw")
+        if let kept = try? Data(contentsOf: url), kept == payload { return }
+        try FileManager.default.createDirectory(at: conflictingPagesFolder, withIntermediateDirectories: true)
+        try payload.write(to: url, options: .atomic)
     }
 
     private func replaceAndPersist(_ record: PendantPageRecord) throws {
