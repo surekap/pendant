@@ -101,6 +101,17 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"])
     }
 
+    /// whisper-cli stops with an error when it must find the language of a file of a few milliseconds.
+    func testABitOfSoundTooShortForAWordIsNotCheckedAndStaysInARun() throws {
+        try write([.tone(5, FakeWhisper.en), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(40), .tone(0.005, FakeWhisper.hi)])
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job())
+        XCTAssertEqual(runner.calls.filter { $0.contains("-dl") }.map { $0.filter { $0 == "-f" }.count }, [2])
+        let last = FakeWhisper()
+        _ = try engine(last).transcribeByLanguage(job(), from: 50.3)
+        XCTAssertEqual(last.calls.map { FakeWhisper.value("-l", $0) }, ["auto"], "nothing to check")
+    }
+
     func testTheNewPartOfARecordingIsCheckedForItsOwnLanguage() throws {
         try writeMixed()
         let runner = FakeWhisper()
@@ -176,6 +187,17 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         XCTAssertEqual(leftovers, [])
     }
 
+    /// Measured: 1 s to check a piece, and 1.4 to 3 s to write it in one language. Pieces can be 3 s long, so a recording
+    /// with only unsure pieces takes longer to check than to play.
+    func testTheLanguageCheckHasTimeForARecordingWithOnlyUnsurePieces() throws {
+        try write([.tone(4, FakeWhisper.te), .silence(0.6), .tone(4, FakeWhisper.te), .silence(0.6), .tone(4, FakeWhisper.te)])
+        let runner = FakeWhisper()
+        _ = try engine(runner).transcribeByLanguage(job(timeout: 1))
+        let checks = zip(runner.calls, runner.timeouts).filter { !$0.0.contains("-oj") }.map(\.1)
+        XCTAssertEqual(checks.count, 7)
+        XCTAssertTrue(checks.allSatisfy { $0 > 3 * (1 + 6 * 3) }, "\(checks)")
+    }
+
     func testProgressGoesUpOverAllProcesses() throws {
         try writeMixed()
         let box = Steps()
@@ -245,6 +267,7 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
             if fails, index == files.count - 1 { break } // the last file is the one that goes wrong
             let tones = try TestSpeech.tones(in: file)
             if arguments.contains("-dl") {
+                if WAVInfo.seconds(of: file) ?? 0 < 0.01 { return .init(exitStatus: 10, stdout: Data(), stderr: Data(log.utf8)) }
                 let (code, p) = switch Int16(tones.max { $0.end - $0.start < $1.end - $1.start }?.amplitude ?? 0) {
                 case Self.en: ("en", 0.99)
                 case Self.hi: ("hi", 0.97)

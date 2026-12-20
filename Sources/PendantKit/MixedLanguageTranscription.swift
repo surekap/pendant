@@ -38,25 +38,31 @@ public extension LocalTranscriptionEngine {
         let end = WAVInfo.seconds(of: job.audioURL) ?? start
         let pieces = try SpeechPieces.pieces(of: job.audioURL, from: start)
         guard !pieces.isEmpty else { return [] }
-        // In the worst case every piece is unsure and is written once per language: that takes about as long as the audio.
-        let session = session(for: job, limit: max(job.timeout, end - start), isCancelled: isCancelled)
+        // In the worst case every piece is unsure and is written once per language, which takes longer than the audio. The
+        // limit is there for a process that hangs: a recording with noise or many languages must not fail every time.
+        let limit = job.timeout + (end - start) * Double(1 + job.spokenLanguages.count)
+        let session = session(for: job, limit: limit, isCancelled: isCancelled)
 
-        var heard: [WhisperLanguageDetector.Detection] = []
-        for first in stride(from: 0, to: pieces.count, by: Self.detectionBatch) {
-            let batch = pieces[first..<min(first + Self.detectionBatch, pieces.count)]
-            heard += try withTemporaryFolder { folder in
-                let files = try write(batch.map { ($0.start, $0.end) }, of: job.audioURL, in: folder)
-                let counter = DetectionCounter { onProgress(0.5 * Double(first + $0) / Double(pieces.count)) }
+        // whisper stops with an error on a few milliseconds. No word is that short: such a bit goes with its neighbour.
+        let checked = pieces.indices.filter { pieces[$0].end - pieces[$0].start >= 0.1 }
+        var heard = [WhisperLanguageDetector.Detection?](repeating: nil, count: pieces.count)
+        for first in stride(from: 0, to: checked.count, by: Self.detectionBatch) {
+            let batch = checked[first..<min(first + Self.detectionBatch, checked.count)]
+            let answers = try withTemporaryFolder { folder in
+                let files = try write(batch.map { (pieces[$0].start, pieces[$0].end) }, of: job.audioURL, in: folder)
+                let counter = DetectionCounter { onProgress(0.5 * Double(first + $0) / Double(checked.count)) }
                 let output = try run(["-m", model, "-dl"] + files.flatMap { ["-f", $0.path] }, in: session, onStandardError: counter.feed)
                 let found = WhisperLanguageDetector.parseDetections(String(decoding: output.stderr, as: UTF8.self))
                 guard found.count == files.count else { throw LocalTranscriptionError.malformedTranscript }
                 return found
             }
+            for (index, answer) in zip(batch, answers) { heard[index] = answer }
         }
 
         // Steady noise is left out of the comparison: whisper invents text for it in every language, with any probability
         // ("* Musik *" 0.98), and takes a minute to do so. Such a piece is written together with its neighbour.
-        let unsure = pieces.indices.filter { pieces[$0].speech >= 0.5 && LanguagePlan.needsComparison(heard: heard[$0], spoken: job.spokenLanguages) }
+        func isUnsure(_ index: Int) -> Bool { heard[index].map { LanguagePlan.needsComparison(heard: $0, spoken: job.spokenLanguages) } ?? false }
+        let unsure = checked.filter { pieces[$0].speech >= 0.5 && isUnsure($0) }
         var scores = [[String: Double]](repeating: [:], count: pieces.count)
         let steps = Double(unsure.count * job.spokenLanguages.count)
         var done = 0
@@ -76,13 +82,13 @@ public extension LocalTranscriptionEngine {
         onProgress(1)
 
         let languages = pieces.indices.map { index -> String? in
-            let isNoise = pieces[index].speech < 0.5 && LanguagePlan.needsComparison(heard: heard[index], spoken: job.spokenLanguages)
-            return isNoise ? nil : LanguagePlan.choose(heard: heard[index], spoken: job.spokenLanguages, scores: scores[index])
+            guard let answer = heard[index], pieces[index].speech >= 0.5 || !isUnsure(index) else { return nil }
+            return LanguagePlan.choose(heard: answer, spoken: job.spokenLanguages, scores: scores[index])
         }
         let runs = LanguagePlan.runs(pieces: pieces, languages: languages, from: start, to: end)
         // No piece could say anything: the best guess for all of it, if there is a fair one.
         guard runs.count == 1, runs[0].language == nil else { return runs }
-        let best = WhisperLanguageDetector.choose(from: heard.max { $0.probability < $1.probability })
+        let best = WhisperLanguageDetector.choose(from: heard.compactMap { $0 }.max { $0.probability < $1.probability })
         return [LanguageRun(start: start, end: end, language: best)]
     }
 
