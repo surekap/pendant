@@ -2,9 +2,12 @@ name: CI
 
 'on':
   push:
-    branches: [main]
+    branches: [pendant]
   pull_request:
-    branches: [main]
+    branches: [pendant]
+
+permissions:
+  contents: read
 
 jobs:
   test:

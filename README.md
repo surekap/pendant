@@ -17,6 +17,11 @@
 
 Pendant is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app. The screenshots above are from the original app.
 
+> [!IMPORTANT]
+> This is an unofficial, personal project. It has no connection to Limitless, and it comes with no warranty and no promise of support. Keep your own backup of `~/Library/Application Support/Pendant`. Leave **Free pendant storage after syncing** off until you have checked that your recordings are complete on the Mac. A reset of the pendant erases all recordings on it.
+>
+> Ask the people around you before you record them. The law on this differs between places.
+
 Pendant talks to the Limitless Pendant over Bluetooth Low Energy, keeps every recording on your Mac, and transcribes, labels speakers and summarizes it there. It is built with SwiftUI, SwiftPM, libopus, whisper.cpp and FluidAudio. It needs no Limitless account or API.
 
 ## Features
@@ -89,6 +94,13 @@ sudo dnf install swift-lang opus-devel   # Debian/Ubuntu: libopus-dev + a Swift 
 ```
 
 ## Build
+
+Get the source first. `pendant` is the branch of this app. `main` is the original app at the point of the fork, without changes.
+
+```sh
+git clone --branch pendant https://github.com/surekap/pendant.git
+cd pendant
+```
 
 Run these commands in the folder of this repository:
 
