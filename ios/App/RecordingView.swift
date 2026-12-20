@@ -118,7 +118,7 @@ private struct TextPart: View {
                         }
                     }
                     Button { model.play(recording, from: line.startTime) } label: {
-                        Text(line.text).foregroundStyle(isNow ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary)).multilineTextAlignment(.leading)
+                        Text(line.text).foregroundStyle(isNow ? Color.accentColor : Color.primary).multilineTextAlignment(.leading)
                     }
                     .buttonStyle(.borderless).accessibilityHint("Plays from here")
                 }
@@ -190,8 +190,8 @@ private struct TasksPart: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
                     Button { text = task.text; edited = task } label: {
                         VStack(alignment: .leading) {
-                            Text(task.text).strikethrough(task.state == .completed).foregroundStyle(task.state == .completed ? .secondary : .primary).multilineTextAlignment(.leading)
-                            if let owner = task.owner, !owner.isEmpty { Text(owner).font(.caption).foregroundStyle(.secondary) }
+                            Text(task.text).strikethrough(task.state == .completed).foregroundStyle(task.state == .completed ? Color.secondary : Color.primary).multilineTextAlignment(.leading)
+                            if let owner = task.owner, !owner.isEmpty { Text(owner).font(.caption).foregroundStyle(Color.secondary) }
                         }
                     }
                     .buttonStyle(.borderless).accessibilityHint("Changes the task")

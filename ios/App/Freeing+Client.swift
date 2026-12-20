@@ -11,7 +11,12 @@ extension AppModel {
     // MARK: The switches
 
     /// The client leaves this note when the Pendant did not show that it did exactly what it was asked.
-    var isFreeingStopped: Bool { FileManager.default.fileExists(atPath: Storage.vault.appendingPathComponent("freeing-stopped.json").path) }
+    var isFreeingStopped: Bool { freeingStoppedAt != nil }
+    private var freeingStoppedAt: Date? {
+        let path = Storage.vault.appendingPathComponent("freeing-stopped.json").path
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantFuture
+    }
 
     /// Only after a test that went as asked.
     var mayTurnOnFreeing: Bool { freeingTestPassed && !isFreeingStopped }
@@ -57,11 +62,15 @@ extension AppModel {
 
     /// Space becomes free only at a sync, and there is one sync for each connection. On a long connection, this adds one
     /// now and then, but only when the oldest page may go.
-    func syncToFreeIfDue() {
-        guard freeing.isOn, !isFreeingStopped, let collector, collector.isDueForFreeing(at: .now) else { return }
+    func syncToFreeIfDue() async {
+        guard freeing.isOn, !isFreeingStopped, !hasClash, let collector, collector.client.freeingBlock == nil, collector.isDueForFreeing(at: .now) else { return }
+        // The look goes over all stored pages.
+        guard lastFreeingLook.map({ abs($0.timeIntervalSinceNow) >= 600 }) ?? true else { return }
         guard let oldest = collector.client.deviceStatus?.oldestFlashPage else { return collector.client.requestDeviceStatus() }
-        guard let pages = ledger?.records.filter({ $0.identity.pageIndex == oldest }), !pages.isEmpty,
-              pages.allSatisfy({ mayFree($0.identity, $0.rawPageHash) }) else { return }
+        guard let ledger else { return }
+        lastFreeingLook = .now
+        let pages = await Task.detached { ledger.records.filter { $0.identity.pageIndex == oldest } }.value
+        guard !pages.isEmpty, pages.allSatisfy({ mayFree($0.identity, $0.rawPageHash) }) else { return }
         journal.note("sync to free space")
         collector.syncIfNeeded(asked: true)
     }
@@ -69,10 +78,12 @@ extension AppModel {
     // MARK: The test
 
     /// One use of the launch argument, or one press of the button, gives one test.
-    func askForFreeTest(_ pages: Int, by whom: String) {
-        freeTest = FreeingTestRequest(pages: pages, asked: .now)
+    func askForFreeTest(_ pages: Int, byPerson: Bool) {
+        let request = FreeingTestRequest(pages: pages, asked: .now, isByPerson: byPerson)
+        journal.note("free test asked by=\(byPerson ? "the person" : "a launch argument") pages=\(pages)")
+        guard !request.isForbidden(stopped: freeingStoppedAt) else { return journal.note("free test refused: freeing has stopped, and only the person can test again") }
+        freeTest = request
         freeTestWaits = nil
-        journal.note("free test asked by=\(whom) pages=\(pages)")
         collector?.client.requestDeviceStatus()
     }
 
@@ -88,6 +99,10 @@ extension AppModel {
             freeTest = nil
             return journal.note("free test given up: it waited too long. last reason: \(freeTestWaits ?? "none")")
         }
+        guard !request.isForbidden(stopped: freeingStoppedAt) else {
+            freeTest = nil
+            return journal.note("free test given up: freeing has stopped, and only the person can test again")
+        }
         guard !freeing.isOn else { return wait("the switch that frees the space is on") }
         guard let collector, let uploader, let ledger else { return wait("the stored pages are not open yet") }
         guard collector.client.state == .ready else { return wait("the Pendant is not connected") }
@@ -102,7 +117,7 @@ extension AppModel {
         }) {
         case .wait(let reason): wait(reason)
         case .free(let last):
-            guard freeTest == request, !freeing.isOn else { return }
+            guard freeTest == request, !freeing.isOn, !request.isForbidden(stopped: freeingStoppedAt) else { return }
             freeTest = nil
             freeTestWaits = nil
             journal.note("free test start pages-asked=\(request.pages) oldest=\(oldest) through=\(last) on-pendant=\(used)")

@@ -34,7 +34,7 @@ extension AppModel {
             setFreeing(isOn, by: "a launch argument")
         }
         if let pages = request.freeTest {
-            askForFreeTest(pages, by: "a launch argument")
+            askForFreeTest(pages, byPerson: false)
         }
         if request.sendLog {
             journal.note("send log asked by a launch argument")

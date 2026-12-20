@@ -1,6 +1,14 @@
 import Foundation
 import PendantKit
 
+extension UserDefaults {
+    /// What this app saved. A start with `-<name> YES` must not turn on anything that frees space.
+    func saved(_ key: String) -> Any? {
+        guard volatileDomain(forName: UserDefaults.argumentDomain)[key] != nil else { return object(forKey: key) }
+        return persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[key]
+    }
+}
+
 /// The two switches. Both are off until the person turns them on.
 struct FreeingSettings: Equatable {
     private static let mainKey = "Phone.freeing", tripKey = "Phone.freeingWithoutMac"
@@ -12,8 +20,8 @@ struct FreeingSettings: Equatable {
 
     init() {}
     init(_ defaults: UserDefaults) {
-        isOn = defaults.bool(forKey: Self.mainKey)
-        alsoWithoutMac = isOn && defaults.bool(forKey: Self.tripKey)
+        isOn = defaults.saved(Self.mainKey) as? Bool ?? false
+        alsoWithoutMac = isOn && (defaults.saved(Self.tripKey) as? Bool ?? false)
     }
 
     func save(_ defaults: UserDefaults) {
@@ -57,8 +65,14 @@ struct FreeingTestRequest: Codable, Equatable {
     static let lasts: TimeInterval = 6 * 3_600
     var pages: Int
     var asked: Date
+    /// With the button, after a question. Only this may go on when the test before had no clear result.
+    var isByPerson: Bool
 
     func isOver(at now: Date) -> Bool { !(0..<Self.lasts).contains(now.timeIntervalSince(asked)) }
+
+    /// `stopped` is the time of the note that a delete command went out without a clear result. A note that is newer than the
+    /// request can come from this very request, which came back after the battery was empty.
+    func isForbidden(stopped: Date?) -> Bool { stopped.map { !isByPerson || $0 >= asked } ?? false }
 }
 
 /// When the test may run, and which pages it takes. It is stricter than the freeing itself.

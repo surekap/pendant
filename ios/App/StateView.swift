@@ -80,7 +80,7 @@ struct StateView: View {
                             Button("Cancel", role: .cancel) {}
                             Button("Test", role: .destructive) {
                                 model.setFreeing(false, by: "the test")
-                                model.askForFreeTest(FreeingTestPlan.usual, by: "the person")
+                                model.askForFreeTest(FreeingTestPlan.usual, byPerson: true)
                             }
                         } message: {
                             Text("The Pendant then removes its \(FreeingTestPlan.usual) oldest pages, about 8 seconds of audio. The test runs one time, and only when the Mac has confirmed all audio on the Pendant. Both switches are off until you turn them on again.")

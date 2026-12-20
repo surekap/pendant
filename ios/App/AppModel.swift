@@ -24,15 +24,16 @@ final class AppModel: ObservableObject {
     @Published var freeing = FreeingSettings()
     /// A test of the freeing that did not run yet.
     var freeTest: FreeingTestRequest? {
-        get { UserDefaults.standard.data(forKey: "Phone.freeTestRequest").flatMap { try? JSONDecoder().decode(FreeingTestRequest.self, from: $0) } }
+        get { (UserDefaults.standard.saved("Phone.freeTestRequest") as? Data).flatMap { try? JSONDecoder().decode(FreeingTestRequest.self, from: $0) } }
         set { UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "Phone.freeTestRequest") }
     }
+    var lastFreeingLook: Date?
     /// Why it did not run yet, for the screen.
     @Published var freeTestWaits: String?
     @Published var freeTestResult: String?
     /// The last test that sent a command did exactly what was asked.
     var freeingTestPassed: Bool {
-        get { UserDefaults.standard.bool(forKey: "Phone.freeingTestPassed") }
+        get { UserDefaults.standard.saved("Phone.freeingTestPassed") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "Phone.freeingTestPassed") }
     }
     var lastAsked: Date?
@@ -317,7 +318,7 @@ final class AppModel: ObservableObject {
             uploader?.sendLog()
             uploader?.noteSilence()
             if UIApplication.shared.applicationState == .active { library.refreshIfDue() }
-            syncToFreeIfDue()
+            await syncToFreeIfDue()
             await runFreeTestIfAsked()
             updateTimedNotices()
             refresh()

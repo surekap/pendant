@@ -146,12 +146,23 @@ struct Problem: View {
     var body: some View { Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary).symbolRenderingMode(.multicolor) }
 }
 
+/// The parts of a row side by side, or one below the other when the text is very large.
+struct RowLayout<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        layout { content }
+    }
+}
+
 struct RecordingRow: View {
     let recording: LibraryRecording
     let isWaiting: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        RowLayout {
             Text(ClockTime.clock(recording.startedAt)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text(recording.title.isEmpty ? "No title" : recording.title).lineLimit(2)
@@ -184,7 +195,7 @@ struct LocalRow: View {
         Button {
             if player.id == recording.id, player.isPlaying { player.pause() } else { model.play(recording) }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            RowLayout {
                 Text(ClockTime.clock(recording.start)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Waiting for text").foregroundStyle(.primary)

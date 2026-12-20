@@ -77,11 +77,31 @@ final class FreeingTests: XCTestCase {
     }
 
     func testARequestForATestDoesNotLastForever() {
-        let request = FreeingTestRequest(pages: 5, asked: now)
+        let request = FreeingTestRequest(pages: 5, asked: now, isByPerson: false)
         XCTAssertFalse(request.isOver(at: now))
         XCTAssertFalse(request.isOver(at: now.addingTimeInterval(21_599)))
         XCTAssertTrue(request.isOver(at: now.addingTimeInterval(21_600)))
         XCTAssertTrue(request.isOver(at: now.addingTimeInterval(-1)), "the clock was set back")
+    }
+
+    func testAfterAnUnclearResultOnlyThePersonCanTestAgain() {
+        func forbidden(_ byPerson: Bool, _ stopped: TimeInterval?) -> Bool {
+            FreeingTestRequest(pages: 5, asked: now, isByPerson: byPerson).isForbidden(stopped: stopped.map { now.addingTimeInterval($0) })
+        }
+        XCTAssertFalse(forbidden(false, nil))
+        XCTAssertTrue(forbidden(false, -60))
+        XCTAssertFalse(forbidden(true, -60))
+        XCTAssertTrue(forbidden(true, 5), "this very request sent the command")
+        XCTAssertTrue(forbidden(false, 5))
+    }
+
+    func testALaunchArgumentCannotSetWhatIsSaved() throws {
+        let name = "test-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: name)), before = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(before, forName: UserDefaults.argumentDomain); defaults.removePersistentDomain(forName: name) }
+        defaults.setVolatileDomain(before.merging(["Phone.freeing": "YES", "Phone.freeingWithoutMac": "YES", "Phone.freeingTestPassed": "YES"]) { $1 }, forName: UserDefaults.argumentDomain)
+        XCTAssertTrue(defaults.bool(forKey: "Phone.freeing"), "this is how iOS reads an argument")
+        XCTAssertEqual(FreeingSettings(defaults), FreeingSettings())
+        XCTAssertNil(defaults.saved("Phone.freeingTestPassed"))
     }
 
     @MainActor
@@ -106,6 +126,7 @@ final class FreeingTests: XCTestCase {
         let stopped = start(["--set-freeing", "on"])
         XCTAssertFalse(stopped.freeing.isOn, "stopped")
         XCTAssertNotNil(stopped.freeingProblem)
+        XCTAssertNil(start(["--free-test", "5"]).freeTest, "a second command needs the person")
         try FileManager.default.removeItem(at: note)
         let good = start(["--set-freeing", "on"])
         XCTAssertTrue(good.freeing.isOn)
