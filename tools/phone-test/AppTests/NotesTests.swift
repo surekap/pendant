@@ -98,12 +98,33 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(groups.lines(at: at(40)), ["uploads handed-over=3 created=19:43:20 app=background"])
         XCTAssertEqual(groups.lines(at: at(40)), [])
 
-        tally.note("confirmed", page: 3, group: first, at: at(100)); groups.ended(first)
-        tally.note("timed-out", page: 9, group: first, at: at(130)); groups.ended(first)
-        XCTAssertEqual(tally.finish(at: at(140), open: groups.open), ["uploads confirmed=1 timed-out=1 from=19:45:00 to=19:45:30 first=3 last=9 created=19:43:20 app=background still-open=1"])
-        tally.note("confirmed", page: 4, group: first, at: at(3_600)); groups.ended(first)
-        XCTAssertEqual(tally.finish(at: at(3_601), open: groups.open), ["uploads confirmed=1 from=20:43:20 to=20:43:20 first=4 last=4 created=19:43:20 app=background finished-after=3600s"])
+        func times(_ began: TimeInterval, _ answered: TimeInterval) -> TransferTimes? { TransferTimes([(at(began), at(answered))]) }
+        // The app was suspended and hears of the answers an hour later.
+        tally.note("confirmed", page: 3, group: first, times: times(90, 100), at: at(3_700)); groups.ended(first)
+        tally.note("confirmed", page: 9, group: first, times: times(110, 130), at: at(3_700)); groups.ended(first)
+        XCTAssertEqual(tally.finish(at: at(3_701), open: groups.open), ["uploads confirmed=2 began=19:44:50 from=19:45:00 to=19:45:30 first=3 last=9 created=19:43:20 app=background waited=90s longest-transfer=20s still-open=1"])
+        tally.note("confirmed", page: 4, group: first, times: times(140, 150), at: at(3_702)); groups.ended(first)
+        XCTAssertEqual(tally.finish(at: at(3_702), open: groups.open), ["uploads confirmed=1 began=19:45:40 from=19:45:50 to=19:45:50 first=4 last=4 created=19:43:20 app=background waited=140s longest-transfer=10s finished-after=150s"])
         XCTAssertEqual(tally.finish(at: at(3_601), open: groups.open), [])
+    }
+
+    func testWithoutTimesFromIOSTheLineSaysSo() {
+        let group = UploadGroup(created: now, inBackground: true)
+        var tally = UploadTally(zone: zone)
+        tally.note("timed-out", page: 1, group: group, at: at(3_600))
+        XCTAssertEqual(tally.finish(at: at(3_600), open: { _ in 0 }), ["uploads timed-out=1 times=unknown told=20:43:20 first=1 last=1 created=19:43:20 app=background finished-after=unknown"])
+        tally.note("timed-out", page: 1, group: group, at: at(3_600))
+        tally.note("confirmed", page: 2, group: group, times: TransferTimes([(at(10), at(12))]), at: at(3_600))
+        XCTAssertEqual(tally.finish(at: at(3_600), open: { _ in 0 }), ["uploads confirmed=1 timed-out=1 began=19:43:30 from=19:43:32 to=19:43:32 without-times=1 first=1 last=2 created=19:43:20 app=background waited=10s longest-transfer=2s finished-after=unknown"])
+    }
+
+    func testTheTimesAreThoseOfTheTryThatWasAnswered() {
+        XCTAssertNil(TransferTimes([]))
+        XCTAssertNil(TransferTimes([(now, nil)]))
+        XCTAssertNil(TransferTimes([(nil, now)]))
+        let times = TransferTimes([(at(1), nil), (at(50), at(60)), (nil, nil)])
+        XCTAssertEqual(times?.began, at(50))
+        XCTAssertEqual(times?.answered, at(60))
     }
 
     func testUploadsOfTheRunBeforeBelongToTheirGroup() {
@@ -115,7 +136,7 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(groups.lines(at: now), [], "they were handed over before")
         var tally = UploadTally(zone: zone)
         tally.note("confirmed", page: 1, group: nil, at: now)
-        XCTAssertEqual(tally.finish(at: now, open: groups.open), ["uploads confirmed=1 from=19:43:20 to=19:43:20 first=1 last=1 created=unknown"])
+        XCTAssertEqual(tally.finish(at: now, open: groups.open), ["uploads confirmed=1 times=unknown told=19:43:20 first=1 last=1 created=unknown"])
     }
 
     func testALongGroupOfUploadsIsCutSoThatDelaysCanBeSeen() {

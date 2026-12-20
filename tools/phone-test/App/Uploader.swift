@@ -27,8 +27,8 @@ final class Uploader: NSObject {
     /// False while the Pendant IDs differ.
     var isAllowed = false
     var receiver: (address: ReceiverAddress, key: String)?
-    /// Given by iOS when it has events for this session. Called when all of them were handled and the next uploads were given.
-    var systemWaits: [() -> Void] = []
+    /// All events that iOS had for this session were handled, and the next uploads were given to it.
+    var eventsHandled: () -> Void = {}
     /// Something came that must get into the log before iOS suspends the app.
     var somethingCame: () -> Void = {}
 
@@ -44,13 +44,22 @@ final class Uploader: NSObject {
     /// Ended after the system made its list of open uploads, and before `match` read the list.
     private var endedEarly: Set<String> = []
     private var logInFlight = false
+    /// Somebody asked to cancel before the uploads of the run before were known. This comes after the cancel.
+    private var afterCancel: [@MainActor () -> Void]?
+    /// Until iOS gave the list of all uploads, a new one would be cancelled too.
+    private var isCancelling = false
     private var bodies: [Int: Data] = [:]
+    private var times: [Int: TransferTimes] = [:]
     private var pause = RetryPause()
     private var tally = UploadTally()
     private var groups = UploadGroups()
     private var silence = SilenceWatch()
 
-    init(journal: Journal) { self.journal = journal }
+    private let makeSession: (Uploader) -> URLSession
+
+    init(journal: Journal, makeSession: @escaping (Uploader) -> URLSession = { $0.backgroundSession() }) {
+        (self.journal, self.makeSession) = (journal, makeSession)
+    }
 
     var waiting: Int { queue?.waiting ?? 0 }
     var refused: Int { queue?.refused ?? 0 }
@@ -60,6 +69,15 @@ final class Uploader: NSObject {
     func start(ledger: PendantPageLedger, queue: UploadQueue, newestPage: Date?) {
         guard session == nil else { return }
         (self.ledger, self.queue, self.newestPage) = (ledger, queue, newestPage)
+        let session = makeSession(self)
+        self.session = session
+        session.getAllTasks { tasks in
+            let open = tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription)
+            Task { @MainActor in self.match(open) }
+        }
+    }
+
+    private func backgroundSession() -> URLSession {
         let settings = URLSessionConfiguration.background(withIdentifier: Self.identifier)
         // Counts only for uploads that are made in the foreground. iOS decides when it starts those made in the background.
         settings.isDiscretionary = false
@@ -72,12 +90,7 @@ final class Uploader: NSObject {
         // iOS tries again by itself for so long, also while the app does not run. `SilenceWatch` tells the log meanwhile.
         settings.timeoutIntervalForResource = 86_400
         settings.urlCache = nil
-        let session = URLSession(configuration: settings, delegate: self, delegateQueue: .main)
-        self.session = session
-        session.getAllTasks { tasks in
-            let open = tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription)
-            Task { @MainActor in self.match(open) }
-        }
+        return URLSession(configuration: settings, delegate: self, delegateQueue: .main)
     }
 
     private func match(_ open: [String]) {
@@ -91,9 +104,21 @@ final class Uploader: NSObject {
         endedEarly = []
         noteTally() // answers to uploads of the run before
         journal.note("uploads still with iOS=\(open.count) waiting=\(waiting)")
-        if !isAllowed { cancelAll() }
+        let asked = afterCancel
+        afterCancel = nil
+        if asked != nil || !isAllowed {
+            cancelAll {
+                asked?.forEach { $0() }
+                self.goOn()
+            }
+        } else {
+            goOn()
+        }
+    }
+
+    private func goOn() {
         send()
-        if hasAllEvents { allEventsHandled() }
+        if hasAllEvents { finishEvents() }
     }
 
     /// Gives back the pages that are new.
@@ -104,7 +129,7 @@ final class Uploader: NSObject {
     }
 
     var maySendLog: Bool { receiver != nil && isAllowed && !wrongKey }
-    private var maySend: Bool { isMatched && isAllowed && !wrongKey && pause.isOver(at: .now) }
+    private var maySend: Bool { isMatched && !isCancelling && isAllowed && !wrongKey && pause.isOver(at: .now) }
 
     /// Hands waiting pages to iOS.
     func send() {
@@ -164,11 +189,20 @@ final class Uploader: NSObject {
         }
     }
 
-    /// The uploads end with `cancelled`, and their pages are sent again if that is allowed.
+    /// The uploads end with `cancelled`, and their pages are sent again if that is allowed. Before the uploads of the run
+    /// before are known, this waits for them: they can have an old address.
     func cancelAll(then next: @escaping @MainActor () -> Void = {}) {
-        session?.getAllTasks { tasks in
+        guard isMatched, let session else {
+            afterCancel = (afterCancel ?? []) + [next]
+            return
+        }
+        isCancelling = true
+        session.getAllTasks { tasks in
             tasks.forEach { $0.cancel() }
-            Task { @MainActor in next() }
+            Task { @MainActor in
+                self.isCancelling = false
+                next()
+            }
         }
     }
 
@@ -191,7 +225,7 @@ final class Uploader: NSObject {
 
     func noteWhatIsDue() { if tally.isDue(at: .now) || groups.isDue(at: .now) { noteTally() } }
 
-    private func ended(_ text: String, status: Int?, body: Data?, error: (any Error)?, usedKey: String?) {
+    private func ended(_ text: String, status: Int?, body: Data?, error: (any Error)?, usedKey: String?, times: TransferTimes?) {
         let isLog = text.hasPrefix(Self.logPrefix)
         let name = UploadName(text: text)
         let page = isLog ? nil : queue?.record(name.key)
@@ -199,11 +233,11 @@ final class Uploader: NSObject {
         if !isMatched { endedEarly.insert(text) } else if !isLog { groups.ended(name.group) }
         somethingCame()
         func note(_ kind: String) {
-            if isLog { if kind != "confirmed" { journal.note("log not sent: \(kind)") } } else { tally.note(kind, page: page?.identity.pageIndex ?? 0, group: name.group, at: .now) }
+            if isLog { if kind != "confirmed" { journal.note("log not sent: \(kind)") } } else { tally.note(kind, page: page?.identity.pageIndex ?? 0, group: name.group, times: times, at: .now) }
         }
 
         if let status {
-            answerCame()
+            answerCame(at: times?.answered)
             let answer: UploadAnswer
             if isLog {
                 answer = UploadAnswer(status: status, sameHash: true)
@@ -242,8 +276,9 @@ final class Uploader: NSObject {
         }
     }
 
-    private func answerCame() {
-        lastAnswer = .now
+    /// `date` comes from iOS. Without it, the screen shows when the app heard of the answer.
+    private func answerCame(at date: Date? = nil) {
+        lastAnswer = max(date ?? .now, lastAnswer ?? .distantPast)
         silence.answerCame()
         networkProblem = nil
         UserDefaults.standard.set(lastAnswer, forKey: Self.lastAnswerKey)
@@ -260,23 +295,16 @@ final class Uploader: NSObject {
     /// iOS may suspend the app as soon as it is told, so the next uploads come first.
     private func eventsFinished() {
         hasAllEvents = true
-        if isMatched { allEventsHandled() }
+        if isMatched { finishEvents() }
     }
 
-    private func allEventsHandled() {
+    private func finishEvents() {
         hasAllEvents = false
         send()
         sendLog()
         noteTally()
         journal.note("iOS gave all upload events")
-        tellTheSystem()
-    }
-
-    /// Also when the pages cannot be opened now: iOS keeps the events until there is a session.
-    func tellTheSystem() {
-        let waiting = systemWaits
-        systemWaits = []
-        waiting.forEach { $0() }
+        eventsHandled()
     }
 }
 
@@ -289,13 +317,20 @@ extension Uploader: URLSessionDataDelegate {
         }
     }
 
+    /// Comes before the end of the upload.
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let found = TransferTimes(metrics.transactionMetrics.map { ($0.requestStartDate, $0.responseEndDate) })
+        MainActor.assumeIsolated { times[task.taskIdentifier] = found }
+    }
+
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         MainActor.assumeIsolated {
             let body = bodies.removeValue(forKey: task.taskIdentifier)
+            let times = times.removeValue(forKey: task.taskIdentifier)
             guard let name = task.taskDescription else { return }
             // With an error, an answer may be only a part of one.
             ended(name, status: error == nil ? (task.response as? HTTPURLResponse)?.statusCode : nil, body: body, error: error,
-                  usedKey: task.originalRequest?.value(forHTTPHeaderField: "Authorization"))
+                  usedKey: task.originalRequest?.value(forHTTPHeaderField: "Authorization"), times: times)
         }
     }
 

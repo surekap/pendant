@@ -26,23 +26,32 @@ enum Storage {
     }
 }
 
-/// Asks iOS for more time while something must be finished in the background.
+/// Asks iOS for more time while something must be finished in the background. iOS ends an app that does not end its task,
+/// so this object keeps itself until `end()`, also when nobody else holds it any more.
 @MainActor
 final class ExtraTime {
-    private var id = UIBackgroundTaskIdentifier.invalid
+    /// What iOS does. The tests give their own.
+    struct System {
+        var begin: @MainActor (String, @escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier
+        var end: @MainActor (UIBackgroundTaskIdentifier) -> Void
+        @MainActor static let iOS = System(begin: { UIApplication.shared.beginBackgroundTask(withName: $0, expirationHandler: $1) },
+                                           end: { UIApplication.shared.endBackgroundTask($0) })
+    }
 
-    init(_ name: String, expired: @escaping @MainActor () -> Void = {}) {
-        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated {
-                expired()
-                self?.end()
-            }
+    private var id = UIBackgroundTaskIdentifier.invalid
+    private let system: System
+
+    init(_ name: String, system: System = .iOS, expired: @escaping @MainActor () -> Void = {}) {
+        self.system = system
+        id = system.begin(name) {
+            expired()
+            self.end()
         }
     }
 
     func end() {
         guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
+        system.end(id)
         id = .invalid
     }
 }

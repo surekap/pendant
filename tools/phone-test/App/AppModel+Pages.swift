@@ -10,7 +10,6 @@ extension AppModel {
         isOpening = true
         let time = ExtraTime("Open the stored pages") { [weak self] in
             self?.journal.note("opening the stored pages: iOS ended the extra time")
-            self?.uploader.tellTheSystem()
         }
         Task {
             defer { time.end() }
@@ -24,13 +23,14 @@ extension AppModel {
             case .failure(let error):
                 openingProblem = "The stored pages cannot be opened (\(ErrorKind.name(error))). Nothing is sent. The app tries again."
                 noteFailure("the stored pages could not be opened: \(ErrorKind.name(error))")
-                uploader.tellTheSystem()
+                tellTheSystem() // iOS keeps the events until there is a session
             }
             refresh()
         }
     }
 
     private func opened(_ pages: OpenedPages) {
+        guard let uploader else { return }
         openingProblem = nil
         ledger = pages.ledger
         ledgerChange = pages.change
@@ -54,7 +54,7 @@ extension AppModel {
     }
 
     private func lookForPages() async {
-        guard let ledger else { return }
+        guard let ledger, let uploader else { return }
         isLooking = true
         lastLook = .now
         let (change, known) = (ledgerChange, uploader.known)
@@ -80,7 +80,7 @@ extension AppModel {
     func writeNotes() {
         lastWrite = .now
         if let line = group.finish(at: .now) { journal.note(line) }
-        uploader.noteTally()
+        uploader?.noteTally()
     }
 
     /// In the background: asks iOS for the few seconds that are needed to look up the new pages and to write the lines.
@@ -88,20 +88,21 @@ extension AppModel {
         lastEvent = .now
         let app = UIApplication.shared
         guard awake == nil, app.applicationState != .active else { return }
-        awake = ExtraTime("Write the log") { [weak self] in
+        let time = ExtraTime("Write the log") { [weak self] in
             self?.writeNotes()
             self?.awake = nil
         }
+        awake = time
         Task {
-            while awake != nil, app.applicationState != .active {
+            while awake === time, app.applicationState != .active {
                 try? await Task.sleep(for: .seconds(1))
                 if BeforeSleep.isOver(lastEvent: lastEvent, isBusy: willLook || isLooking, remaining: app.backgroundTimeRemaining, at: .now) {
                     if BeforeSleep.mayWrite(last: lastWrite, at: .now) { writeNotes() }
                     break
                 }
             }
-            awake?.end()
-            awake = nil
+            time.end()
+            if awake === time { awake = nil }
         }
     }
 }

@@ -16,9 +16,9 @@ struct ContentView: View {
                 }
                 Section {
                     LabeledContent("Pendant", value: pendant)
-                    LabeledContent("Pages", value: model.ledger == nil ? "opening" : "\(model.storedPages.formatted()) stored, \(model.uploader.waiting.formatted()) waiting for the Mac")
+                    LabeledContent("Pages", value: model.ledger == nil ? "opening" : "\(model.storedPages.formatted()) stored, \((model.uploader?.waiting ?? 0).formatted()) waiting for the Mac")
                     LabeledContent("Last page", value: time(model.lastPage))
-                    LabeledContent("Last answer from the Mac", value: time(model.uploader.lastAnswer))
+                    LabeledContent("Last answer from the Mac", value: time(model.uploader?.lastAnswer))
                 } footer: {
                     Text(hint)
                 }
@@ -28,7 +28,7 @@ struct ContentView: View {
                     Button("Sync now") { model.syncNow() }
                         .disabled(model.step != .collect)
                     Button("Send log") { model.sendLog() }
-                        .disabled(!model.uploader.maySendLog)
+                        .disabled(model.uploader?.maySendLog != true)
                 }
                 Section("Log") {
                     ForEach(journal.recent, id: \.self) { Text($0).font(.caption.monospaced()) }
@@ -73,8 +73,8 @@ struct ContentView: View {
         var all = Notice.allCases.filter(model.problems.contains).map(\.text)
         if let problem = model.openingProblem { all.append(problem) }
         if let problem = model.problem { all.append(problem) }
-        if let network = model.uploader.networkProblem, model.problem == nil { all.append("The last upload did not reach the Mac (\(network)). The app tries again.") }
-        if model.uploader.refused > 0 { all.append("Pages that the Mac refused: \(model.uploader.refused). They stay on this iPhone. The log says why.") }
+        if let network = model.uploader?.networkProblem, model.problem == nil { all.append("The last upload did not reach the Mac (\(network)). The app tries again.") }
+        if let refused = model.uploader?.refused, refused > 0 { all.append("Pages that the Mac refused: \(refused). They stay on this iPhone. The log says why.") }
         if model.collector?.client.pageVaultError != nil { all.append("A page could not be stored on this iPhone. Look at the free space.") }
         return all
     }

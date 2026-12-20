@@ -78,13 +78,32 @@ struct UploadGroups {
     }
 }
 
-/// The answers to many uploads give one line for each group: how many of each kind, when the first and the last came, and
-/// the first and last page number of them.
+/// When iOS really began an upload, and when the answer of the Mac ended. The app can hear of both hours later.
+struct TransferTimes: Equatable, Sendable {
+    let began: Date, answered: Date
+
+    /// One pair for each try that iOS made. The last one with an answer counts. Nil when iOS does not give both times.
+    init?(_ tries: [(began: Date?, answered: Date?)]) {
+        for one in tries.reversed() {
+            if let began = one.began, let answered = one.answered, answered >= began {
+                (self.began, self.answered) = (began, answered)
+                return
+            }
+        }
+        return nil
+    }
+}
+
+/// The answers to many uploads give one line for each group: how many of each kind, the first and last page number, and the
+/// times that iOS measured. The app can hear of an answer hours later, so its own clock is used only for `told=`.
 struct UploadTally {
     private struct Part {
         var kinds: [String: Int] = [:]
         var first = Int.max, last = Int.min
-        var from: Date, to: Date
+        var told: Date
+        /// When the first upload began, and when the first and the last answer ended.
+        var measured: (began: Date, from: Date, to: Date, longest: TimeInterval)?
+        var withoutTimes = 0
     }
     /// The app looks every 30 seconds, so a line comes at least every 5 minutes.
     static let quiet: TimeInterval = 60, longest: TimeInterval = 270
@@ -94,12 +113,19 @@ struct UploadTally {
 
     init(zone: TimeZone = .current) { self.zone = zone }
 
-    mutating func note(_ kind: String, page: Int, group: UploadGroup?, at now: Date) {
+    mutating func note(_ kind: String, page: Int, group: UploadGroup?, times: TransferTimes? = nil, at now: Date) {
         if parts.isEmpty { began = now }
         ended = now
-        var part = parts[group] ?? Part(from: now, to: now)
+        var part = parts[group] ?? Part(told: now)
         part.kinds[kind, default: 0] += 1
-        (part.first, part.last, part.to) = (min(part.first, page), max(part.last, page), now)
+        (part.first, part.last, part.told) = (min(part.first, page), max(part.last, page), now)
+        if let times {
+            let old = part.measured ?? (times.began, times.answered, times.answered, 0)
+            part.measured = (min(old.began, times.began), min(old.from, times.answered), max(old.to, times.answered),
+                             max(old.longest, times.answered.timeIntervalSince(times.began)))
+        } else {
+            part.withoutTimes += 1
+        }
         parts[group] = part
     }
 
@@ -110,13 +136,31 @@ struct UploadTally {
     /// `open`: how many uploads of a group are still with iOS.
     mutating func finish(at now: Date, open: (UploadGroup) -> Int) -> [String] {
         defer { self = UploadTally(zone: zone) }
-        return parts.sorted { $0.value.from < $1.value.from }.map { group, part in
-            let kinds = part.kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
-            let line = "uploads \(kinds) from=\(ClockText.of(part.from, beside: now, in: zone)) to=\(ClockText.of(part.to, beside: now, in: zone)) first=\(part.first) last=\(part.last)"
-            guard let group else { return "\(line) created=unknown" }
-            let left = open(group)
-            return "\(line) \(group.text(beside: now, in: zone)) "
-                + (left > 0 ? "still-open=\(left)" : "finished-after=\(Int(part.to.timeIntervalSince(group.created)))s")
+        return parts.sorted { ($0.key?.created ?? .distantPast) < ($1.key?.created ?? .distantPast) }.map { group, part in
+            func clock(_ date: Date) -> String { ClockText.of(date, beside: now, in: zone) }
+            var words = ["uploads"] + part.kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+            if let measured = part.measured {
+                words += ["began=\(clock(measured.began))", "from=\(clock(measured.from))", "to=\(clock(measured.to))"]
+                if part.withoutTimes > 0 { words.append("without-times=\(part.withoutTimes)") }
+            } else {
+                words += ["times=unknown", "told=\(clock(part.told))"]
+            }
+            words += ["first=\(part.first)", "last=\(part.last)", group?.text(beside: now, in: zone) ?? "created=unknown"]
+            if let group {
+                // `waited` is the wait of the first upload before iOS began it. The others can also wait for the ones before them.
+                if let measured = part.measured {
+                    words += ["waited=\(Int(measured.began.timeIntervalSince(group.created)))s", "longest-transfer=\(Int(measured.longest.rounded(.up)))s"]
+                }
+                let left = open(group)
+                if left > 0 {
+                    words.append("still-open=\(left)")
+                } else if let measured = part.measured, part.withoutTimes == 0 {
+                    words.append("finished-after=\(Int(measured.to.timeIntervalSince(group.created)))s")
+                } else {
+                    words.append("finished-after=unknown")
+                }
+            }
+            return words.joined(separator: " ")
         }
     }
 }

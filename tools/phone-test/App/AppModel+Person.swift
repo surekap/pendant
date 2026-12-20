@@ -18,19 +18,20 @@ extension AppModel {
         collector?.client.reconnectIfNeeded()
         collector?.syncIfNeeded(asked: true)
         lookForPagesSoon()
-        uploader.startAgain()
+        uploader?.startAgain()
     }
 
     func sendLog() {
         journal.note("the person pressed Send log")
         noteDevice()
-        uploader.startAgain()
+        uploader?.startAgain()
     }
 
-    var savedAddress: String { UserDefaults.standard.string(forKey: Self.addressKey) ?? "" }
+    var savedAddress: String { !isStarted ? "" : UserDefaults.standard.string(forKey: Self.addressKey) ?? "" }
 
     /// Gives back what is wrong, or nil. An empty key keeps the saved one.
     func saveReceiver(address typed: String, key typedKey: String) -> String? {
+        guard isStarted, let uploader else { return "The app cannot open its files yet. Try again in a minute." }
         guard let address = ReceiverAddress(typed) else {
             return "This is not a Tailscale address. It must look like 100.64.0.1:8765, between 100.64.0.0 and 100.127.255.255."
         }
@@ -53,6 +54,7 @@ extension AppModel {
     }
 
     func loadReceiver() {
+        guard let uploader else { return }
         do {
             uploader.receiver = if let address = ReceiverAddress(savedAddress), let key = try ReceiverKey.load() { (address, key) } else { nil }
         } catch {
@@ -63,7 +65,7 @@ extension AppModel {
     /// Reads the Pendant ID of the Mac. This comes before everything else. While the stored pages are not open yet, their
     /// ID is not known: then this is called again when they are.
     func askTheMac() async {
-        guard !askingTheMac, let ledger, let receiver = uploader.receiver else { return }
+        guard !askingTheMac, let ledger, let uploader, let receiver = uploader.receiver else { return }
         askingTheMac = true
         let answer = await MacHello.ask(receiver.address, key: receiver.key)
         askingTheMac = false

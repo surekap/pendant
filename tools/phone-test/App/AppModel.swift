@@ -10,7 +10,10 @@ final class AppModel: ObservableObject {
     static let deviceLineEvery: TimeInterval = 1_800
 
     let journal = Journal()
-    private(set) lazy var uploader = Uploader(journal: journal)
+    /// Nil before the first unlock: it reads the saved settings when it is made, and they look empty then.
+    @Published private(set) var uploader: Uploader?
+    private let isUnlocked: () -> Bool
+    private let makeUploader: (Journal) -> Uploader
     lazy var picker = AccessoryPicker(journal: journal)
     private lazy var notifier = Notifier()
     private(set) var collector: Collector?
@@ -24,7 +27,11 @@ final class AppModel: ObservableObject {
     @Published var askingTheMac = false
 
     let launchedAt = Date.now
-    private var isStarted = false
+    /// Nothing that is saved may be read, and nothing written, while this is false.
+    private(set) var isStarted = false
+    /// Given by iOS when it has events for the uploads. Called when all of them were handled, or when there is no more time.
+    private var systemWaits: [() -> Void] = []
+    private var eventTime: ExtraTime?
     var isOpening = false
     private var mustReadIDAgain = false
     private var wasEnabled = false
@@ -45,13 +52,17 @@ final class AppModel: ObservableObject {
     private var watching: [any NSObjectProtocol] = []
     private let network = NetworkWatch()
 
+    /// The tests give other values.
+    init(isUnlocked: @escaping () -> Bool = { FirstUnlock.isOver(mark: Storage.unlockMark) },
+         makeUploader: @escaping (Journal) -> Uploader = { Uploader(journal: $0) }) {
+        (self.isUnlocked, self.makeUploader) = (isUnlocked, makeUploader)
+    }
+
     // MARK: Starts
 
     /// At the launch, the state of the app is always "background", so the line "opened by the person" tells who started it.
     func launched(forBluetooth: Bool) {
         journal.note("start reason=\(forBluetooth ? "bluetooth" : "other") phone-up-seconds=\(DeviceFacts.secondsSincePhoneStarted)")
-        uploader.changed = { [weak self] in self?.objectWillChange.send() }
-        uploader.somethingCame = { [weak self] in self?.stayAwake() }
         start()
         watchTheSystem()
         Task { await look() }
@@ -64,9 +75,22 @@ final class AppModel: ObservableObject {
     func systemHasUploadEvents(_ done: @escaping () -> Void) {
         journal.note("iOS has upload events for the app")
         // The session that takes the events is made when the stored pages are open. Until then iOS keeps them.
-        uploader.systemWaits.append(done)
+        systemWaits.append(done)
+        if eventTime == nil {
+            eventTime = ExtraTime("Handle the upload events") { [weak self] in
+                self?.journal.note("upload events: iOS ended the extra time")
+                self?.tellTheSystem()
+            }
+        }
         start()
-        if !isStarted { uploader.tellTheSystem() }
+    }
+
+    func tellTheSystem() {
+        let waiting = systemWaits
+        systemWaits = []
+        waiting.forEach { $0() }
+        eventTime?.end()
+        eventTime = nil
     }
 
     func opened() {
@@ -76,10 +100,10 @@ final class AppModel: ObservableObject {
         journal.note("opened by the person\(away)")
         start()
         guard isStarted else { return }
-        if uploader.receiver == nil { loadReceiver() }
+        if uploader?.receiver == nil { loadReceiver() }
         collector?.wake()
         noteDevice()
-        if uploader.receiver != nil { Task { await askTheMac() } }
+        if uploader?.receiver != nil { Task { await askTheMac() } }
         refresh()
     }
 
@@ -89,23 +113,30 @@ final class AppModel: ObservableObject {
         writeNotes()
         journal.note("in the background")
         refresh()
-        uploader.sendLog(now: true)
+        uploader?.sendLog(now: true)
     }
 
     /// First what is quick: the saved ID and the Bluetooth client, because iOS gives a start in the background only a few
     /// seconds. Then the stored pages, which can be many. Called at each wake, and does only what is not done yet.
     private func start() {
         if !isStarted {
-            guard FirstUnlock.isOver(mark: Storage.unlockMark) else { return waitForUnlock() }
+            guard isUnlocked() else { return waitForUnlock() }
             do {
                 try Storage.prepare()
             } catch {
                 openingProblem = "The app cannot open its files (\(ErrorKind.name(error))). It tries again."
                 return noteFailure("the files could not be opened: \(ErrorKind.name(error))")
             }
+            // Forget what the system or a library read while the iPhone was locked.
+            if isWaitingForUnlock { CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) }
             isStarted = true
             openingProblem = nil
             journal.open(folder: Storage.notes)
+            let uploader = makeUploader(journal)
+            uploader.changed = { [weak self] in self?.objectWillChange.send() }
+            uploader.somethingCame = { [weak self] in self?.stayAwake() }
+            uploader.eventsHandled = { [weak self] in self?.tellTheSystem() }
+            self.uploader = uploader
             uploader.isAllowed = !UserDefaults.standard.bool(forKey: Self.differsKey)
             collect()
             loadReceiver()
@@ -194,8 +225,8 @@ final class AppModel: ObservableObject {
 
     /// The IDs differ: no more pages may be stored under this ID.
     private func stopCollecting() {
-        uploader.isAllowed = false
-        uploader.cancelAll()
+        uploader?.isAllowed = false
+        uploader?.cancelAll()
         collector?.client.disable() // and keep it: iOS allows one Bluetooth manager for each restore identifier
     }
 
@@ -238,11 +269,11 @@ final class AppModel: ObservableObject {
             lookForPagesSoon()
             collector?.syncIfNeeded()
             if group.isDue(at: now), let line = group.finish(at: now) { journal.note(line) }
-            uploader.noteWhatIsDue()
-            if uploader.receiver == nil { loadReceiver() }
-            uploader.send()
-            uploader.sendLog()
-            uploader.noteSilence()
+            uploader?.noteWhatIsDue()
+            if uploader?.receiver == nil { loadReceiver() }
+            uploader?.send()
+            uploader?.sendLog()
+            uploader?.noteSilence()
             refresh()
         }
     }
@@ -259,7 +290,7 @@ final class AppModel: ObservableObject {
     var problems: Set<Notice> {
         var found: Set<Notice> = []
         if step == .stopIDDiffers { found.insert(.idDiffers) }
-        if uploader.wrongKey { found.insert(.wrongKey) }
+        if uploader?.wrongKey == true { found.insert(.wrongKey) }
         if let collector, step == .collect {
             if collector.client.needsPairingReset { found.insert(.pairing) }
             // While Bluetooth is off, the system knows no accessory.
@@ -269,5 +300,5 @@ final class AppModel: ObservableObject {
     }
 
     var storedPages: Int { ledger?.recordCount ?? 0 }
-    var lastPage: Date? { uploader.newestPage }
+    var lastPage: Date? { uploader?.newestPage }
 }
