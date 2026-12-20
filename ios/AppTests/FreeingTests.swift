@@ -137,6 +137,52 @@ final class FreeingTests: XCTestCase {
         XCTAssertEqual(asked.freeTest?.pages, 5)
         XCTAssertEqual(start().freeTest, asked.freeTest, "it waits over a new start")
     }
+
+    /// The client writes the note before each delete command, and removes it when the Pendant did exactly what was asked.
+    @MainActor
+    func testANormalFreeingGivesNoNoticeAndARealStopGivesOne() async throws {
+        let defaults = UserDefaults.standard, given = "Phone.noticesGiven", note = Storage.vault.appendingPathComponent("freeing-stopped.json")
+        func clean() { defaults.removeObject(forKey: given); try? FileManager.default.removeItem(at: note) }
+        clean()
+        defer { clean() }
+        try FileManager.default.createDirectory(at: Storage.vault, withIntermediateDirectories: true)
+        // Without a saved ID, the app makes no Bluetooth client.
+        let store = PendantIDStore(folder: Storage.library)
+        if try store.saved() == nil {
+            _ = try store.resolve(vaultIDs: [], connected: UUID().uuidString)
+            addTeardownBlock { try FileManager.default.removeItem(at: Storage.library.appendingPathComponent(PendantIDStore.fileName)) }
+        }
+        func start() -> AppModel {
+            let model = AppModel(isUnlocked: { true }, request: LaunchRequest([]), makeUploader: { Uploader(journal: $0, makeSession: { _ in URLSession(configuration: .ephemeral) }) })
+            model.launched(forBluetooth: true)
+            return model
+        }
+        func isGiven() -> Bool { defaults.stringArray(forKey: given)?.contains("freeing") ?? false }
+
+        let model = start()
+        let collector = try XCTUnwrap(model.collector)
+        await collector.whileBusy {
+            try? Data("{}".utf8).write(to: note)
+            model.refresh() // each event of Bluetooth does this
+            XCTAssertFalse(isGiven(), "the command still runs")
+            XCTAssertFalse(model.allProblems.contains { $0.contains("did not confirm") }, "also not on the screen")
+            try? FileManager.default.removeItem(at: note)
+        }
+        XCTAssertFalse(isGiven(), "it went well")
+
+        await collector.whileBusy { try? Data("{}".utf8).write(to: note) }
+        XCTAssertTrue(isGiven(), "the note is still there at the end, and no other event is necessary")
+        await collector.whileBusy {
+            model.refresh()
+            XCTAssertTrue(isGiven(), "a later sync does not take it back while it runs")
+            XCTAssertTrue(model.allProblems.contains { $0.contains("did not confirm") })
+        }
+
+        defaults.removeObject(forKey: given)
+        let later = start()
+        XCTAssertTrue(isGiven(), "the app ended during the command, and no Pendant is there")
+        XCTAssertNotNil(later.freeingProblem)
+    }
 }
 
 final class SignatureTests: XCTestCase {

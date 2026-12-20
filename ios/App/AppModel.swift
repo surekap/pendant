@@ -363,11 +363,17 @@ final class AppModel: ObservableObject {
         let client = collector?.client
         // Each read can set and clear the error of one page. Only a good sync ends the problem.
         if client?.lastOutcome?.succeeded != true { found.insert(.storedPages) }
-        if client?.lastOutcome == nil { found.insert(.freeing) }
+        if hasFreeingNotice == nil { found.insert(.freeing) }
         if client?.state != .ready { found.insert(.pairing) }
         if collector?.bluetoothIsOn != true { found.insert(.addAgain) }
         return found
     }
+
+    private var hasFreeingNotice: Bool? {
+        Notice.freeing(hasProblem: freeingProblem != nil, isBusy: collector?.isSyncing ?? false, wasRead: collector?.client.lastOutcome != nil)
+    }
+    /// The same for the screen: while the client works, only a problem that was there before.
+    var shownFreeingProblem: String? { hasFreeingNotice ?? notifier.given.contains(.freeing) ? freeingProblem : nil }
 
     var problems: Set<Notice> {
         var found: Set<Notice> = []
@@ -375,7 +381,7 @@ final class AppModel: ObservableObject {
         if uploader?.wrongKey == true { found.insert(.wrongKey) }
         if let space = SpaceWatch.notice(free: freeSpace, before: notifier.given) { found.insert(space) }
         if collector?.client.pageVaultError != nil { found.insert(.storedPages) }
-        if freeingProblem != nil { found.insert(.freeing) }
+        if hasFreeingNotice == true { found.insert(.freeing) }
         if let collector, step == .collect {
             if collector.client.needsPairingReset { found.insert(.pairing) }
             // While Bluetooth is off, the system knows no accessory.

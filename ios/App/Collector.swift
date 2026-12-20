@@ -55,10 +55,9 @@ final class Collector {
     /// `asked`: the person pressed the button.
     func syncIfNeeded(asked: Bool = false) {
         guard client.state == .ready, !isSyncing, plan.begin(.now, asked: asked) else { return }
-        isSyncing = true
+        isSyncing = true // at once, so that no second sync begins before the task runs
         Task {
-            await sync()
-            isSyncing = false
+            await whileBusy { await sync() }
             syncIfNeeded() // a new connection may have come meanwhile
         }
     }
@@ -72,11 +71,20 @@ final class Collector {
     /// Nil when a sync runs.
     func testFreeing(through index: Int, mayFree: @escaping @MainActor (PendantPageIdentity, String) -> Bool) async -> FreeingTestResult? {
         guard !isSyncing else { return nil }
+        return await whileBusy {
+            let time = ExtraTime("Test the freeing") { [journal] in journal.note("free test: iOS ended the extra time") }
+            defer { time.end() }
+            return await client.testFreeing(through: index, mayFree: mayFree)
+        }
+    }
+
+    /// Every read and every delete command runs in here. At the end, the app looks one time at what is true then.
+    func whileBusy<Result>(_ work: () async -> Result) async -> Result {
         isSyncing = true
-        defer { isSyncing = false }
-        let time = ExtraTime("Test the freeing") { [journal] in journal.note("free test: iOS ended the extra time") }
-        defer { time.end() }
-        return await client.testFreeing(through: index, mayFree: mayFree)
+        let result = await work()
+        isSyncing = false
+        changed()
+        return result
     }
 
     private func sync() async {
@@ -111,7 +119,6 @@ final class Collector {
         }
         firstNew = nil
         pagesMayHaveArrived()
-        changed()
     }
 
     private static func newest(_ status: PendantDeviceStatus) -> Int? {

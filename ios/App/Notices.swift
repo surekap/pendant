@@ -18,6 +18,13 @@ enum Notice: String, CaseIterable {
         }
     }
 
+    /// Is there a problem with the freeing? Nil: nobody can say now. The client writes its note before each command and removes
+    /// it after a good result. So while it works, the note says nothing. At a start, a note is from a command that had no end.
+    static func freeing(hasProblem: Bool, isBusy: Bool, wasRead: Bool) -> Bool? {
+        if isBusy { return nil }
+        return hasProblem ? true : wasRead ? false : nil
+    }
+
     /// After a restart the list of the system can be empty for a moment. So this one waits, and is taken back if it was wrong.
     var delay: TimeInterval? { self == .addAgain ? 120 : nil }
 }

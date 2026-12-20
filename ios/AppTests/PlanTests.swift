@@ -230,6 +230,16 @@ final class PlanTests: XCTestCase {
         XCTAssertEqual(later.update([]), .init(give: [], take: [.storedPages]))
     }
 
+    func testWhatIsKnownAboutTheFreeing() {
+        for (hasProblem, wasRead) in [(true, true), (true, false), (false, true), (false, false)] {
+            XCTAssertNil(Notice.freeing(hasProblem: hasProblem, isBusy: true, wasRead: wasRead))
+        }
+        XCTAssertEqual(Notice.freeing(hasProblem: true, isBusy: false, wasRead: false), true, "also when the Pendant is away")
+        XCTAssertEqual(Notice.freeing(hasProblem: true, isBusy: false, wasRead: true), true)
+        XCTAssertEqual(Notice.freeing(hasProblem: false, isBusy: false, wasRead: true), false)
+        XCTAssertNil(Notice.freeing(hasProblem: false, isBusy: false, wasRead: false), "an unreadable page is known only after a read")
+    }
+
     // MARK: Notices that come with time
 
     func testWhenTheTimedNoticesCome() {

@@ -130,7 +130,7 @@ extension AppModel {
         // For these two, the reason is known here.
         var all = Notice.allCases.filter { problems.contains($0) && $0 != .storedPages && $0 != .freeing }.map(\.text)
         all += timedNotices.filter { $0.value <= .now && $0.key != .bluetoothOff }.keys.sorted { $0.rawValue < $1.rawValue }.map { $0.text(signature: signature) }
-        if let freeingProblem { all.append(freeingProblem) }
+        if let shownFreeingProblem { all.append(shownFreeingProblem) }
         if let openingProblem { all.append(openingProblem) }
         if let problem { all.append(problem) }
         if let problem = library.fileProblem { all.append(problem) }
