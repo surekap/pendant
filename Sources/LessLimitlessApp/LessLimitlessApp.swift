@@ -14,14 +14,16 @@ final class AppModel {
     let settings = AppSettingsController()
     let navigation = AppNavigation()
     let sync = PendantSyncCoordinator()
+    let phone: PhoneLinkController
     let background: BackgroundSync
     let status: AppStatusModel
     /// Opens the one window. Set by the menu bar icon, which exists from launch, so the Dock icon can use it.
     var openMainWindow: (() -> Void)?
 
     private init() {
-        background = BackgroundSync(client: client, library: library, settings: settings, coordinator: sync)
-        status = AppStatusModel(client: client, sync: sync, background: background, library: library)
+        phone = PhoneLinkController(client: client, library: library, settings: settings, sync: sync)
+        background = BackgroundSync(client: client, library: library, settings: settings, coordinator: sync, phone: phone)
+        status = AppStatusModel(client: client, sync: sync, background: background, library: library, phone: phone)
     }
 }
 
@@ -72,6 +74,7 @@ struct LessLimitlessApp: App {
     @StateObject private var sync: PendantSyncCoordinator
     @StateObject private var background: BackgroundSync
     @StateObject private var status: AppStatusModel
+    @StateObject private var phone: PhoneLinkController
 
     init() {
         let model = AppModel.shared
@@ -82,7 +85,9 @@ struct LessLimitlessApp: App {
         _sync = StateObject(wrappedValue: model.sync)
         _background = StateObject(wrappedValue: model.background)
         _status = StateObject(wrappedValue: model.status)
+        _phone = StateObject(wrappedValue: model.phone)
         model.background.start()
+        model.phone.start()
         model.status.start()
     }
 
@@ -95,18 +100,19 @@ struct LessLimitlessApp: App {
                 .environmentObject(navigation)
                 .environmentObject(sync)
                 .environmentObject(background)
+                .environmentObject(phone)
                 .frame(minWidth: 900, minHeight: 620)
         }
         .windowStyle(.automatic)
         // Closing the window does not stop the app. It is not shown at launch when a Pendant is remembered, so
         // the app starts in the menu bar, and it is shown when none is, so that the user can pair.
-        .defaultLaunchBehavior(AppModel.shared.client.hasRememberedPendant ? .suppressed : .presented)
+        .defaultLaunchBehavior(AppModel.shared.client.hasRememberedPendant || AppModel.shared.phone.collector == .iPhone ? .suppressed : .presented)
         .restorationBehavior(.disabled)
         .commands {
-            AppCommands(navigation: navigation, client: pendantClient, sync: sync, background: background, library: library, settings: settings)
+            AppCommands(navigation: navigation, client: pendantClient, sync: sync, background: background, library: library, settings: settings, phone: phone)
         }
         MenuBarExtra {
-            MenuBarView(model: status, client: pendantClient, background: background, sync: sync, loginItem: status.loginItem)
+            MenuBarView(model: status, client: pendantClient, background: background, sync: sync, loginItem: status.loginItem, phone: phone)
         } label: {
             MenuBarIcon(model: status)
         }
@@ -117,6 +123,7 @@ struct LessLimitlessApp: App {
                 .onAppear { status.loginItem.refresh() }
                 .environmentObject(library)
                 .environmentObject(settings)
+                .environmentObject(phone)
                 .frame(width: 580, height: 640)
         }
     }

@@ -18,16 +18,18 @@ final class AppStatusModel: ObservableObject {
     private let sync: PendantSyncCoordinator
     private let background: BackgroundSync
     private let library: LibraryController
+    private let phone: PhoneLinkController
     private var subscriptions: Set<AnyCancellable> = []
     private var lastDiskRead: Date?
     private var diskTask: Task<Void, Never>?
     private var started = false
 
-    init(client: PendantClient, sync: PendantSyncCoordinator, background: BackgroundSync, library: LibraryController) {
+    init(client: PendantClient, sync: PendantSyncCoordinator, background: BackgroundSync, library: LibraryController, phone: PhoneLinkController) {
         self.client = client
         self.sync = sync
         self.background = background
         self.library = library
+        self.phone = phone
     }
 
     /// Safe to call more than once.
@@ -38,6 +40,7 @@ final class AppStatusModel: ObservableObject {
             client.objectWillChange.eraseToAnyPublisher(),
             sync.objectWillChange.eraseToAnyPublisher(),
             background.objectWillChange.eraseToAnyPublisher(),
+            phone.objectWillChange.eraseToAnyPublisher(),
             $freeDiskBytes.map { _ in () }.eraseToAnyPublisher()
         ]
         // `objectWillChange` fires before the value changes, so recompute on the next turn of the main queue.
@@ -75,7 +78,8 @@ final class AppStatusModel: ObservableObject {
             freeDiskBytes: freeDiskBytes,
             lastProblem: background.lastProblem,
             isSetUp: client.hasRememberedPendant,
-            isStopped: client.isStopped
+            isStopped: client.isStopped,
+            phone: phone.collector == .iPhone ? phone.phoneStatus : nil
         )
     }
 

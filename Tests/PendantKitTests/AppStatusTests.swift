@@ -1,3 +1,4 @@
+import Domain
 import XCTest
 @testable import PendantKit
 
@@ -10,6 +11,22 @@ final class AppStatusTests: XCTestCase {
     }
 
     // MARK: Status
+
+    func testWhileTheIPhoneCollectsBluetoothDoesNotMatter() {
+        func status(_ connection: PendantClientState, syncing: Bool = false, disk: Int64 = .max, phone: AppStatusInput.Phone = .ready) -> AppStatus {
+            AppStatus.current(AppStatusInput(connection: connection, isSyncing: syncing, freeDiskBytes: disk, lastProblem: "old", isSetUp: false, phone: phone))
+        }
+        XCTAssertEqual(status(.disabled), .phoneCollects)
+        XCTAssertEqual(status(.unauthorized), .phoneCollects)
+        XCTAssertEqual(status(.disabled, syncing: true), .syncing)
+        XCTAssertEqual(status(.disabled, phone: .problem("p")), .problem("p"))
+        XCTAssertEqual(status(.disabled, disk: 1), .problem(AppStatus.diskProblem))
+        XCTAssertEqual(MenuLines.pendant(status: .phoneCollects, isSetUp: false, batteryPercent: nil), "Pendant: the iPhone collects")
+        XCTAssertEqual(MenuLines.phone(PhoneContact(), now: Date()), "iPhone: no contact yet")
+        var contact = PhoneContact()
+        contact.note(newPages: 2, at: Date())
+        XCTAssertTrue(MenuLines.phone(contact, now: Date()).hasSuffix(", 2 pages today"))
+    }
 
     func testProblemsComeInTheAgreedOrder() {
         let everything = input(.unauthorized, pairing: true, vault: "vault", disk: 10, last: "sync")

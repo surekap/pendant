@@ -21,6 +21,7 @@ final class BackgroundSync: ObservableObject {
     private let library: LibraryController
     private let settings: AppSettingsController
     private let coordinator: PendantSyncCoordinator
+    private let phone: PhoneLinkController
     private let defaults: UserDefaults
     private let activity: BackgroundActivityHold
 
@@ -41,11 +42,12 @@ final class BackgroundSync: ObservableObject {
     private var loopGeneration = 0
 
     init(client: PendantClient, library: LibraryController, settings: AppSettingsController,
-         coordinator: PendantSyncCoordinator, defaults: UserDefaults = .standard) {
+         coordinator: PendantSyncCoordinator, phone: PhoneLinkController, defaults: UserDefaults = .standard) {
         self.client = client
         self.library = library
         self.settings = settings
         self.coordinator = coordinator
+        self.phone = phone
         self.defaults = defaults
         lastSync = LastSyncState.load(from: defaults)
         lastAlert = defaults.object(forKey: Self.lastAlertKey) as? Date
@@ -62,7 +64,8 @@ final class BackgroundSync: ObservableObject {
         guard !started else { return }
         started = true
         bindSettingsTheWorkNeeds()
-        client.enableIfRemembered()
+        // When the iPhone collects, the Mac must not even start Bluetooth: the Pendant works with one of them only.
+        if phone.collector == .mac { client.enableIfRemembered() }
         client.$state.removeDuplicates().sink { [weak self] state in
             Task { @MainActor in self?.stateChanged(to: state) }
         }.store(in: &subscriptions)
@@ -76,7 +79,7 @@ final class BackgroundSync: ObservableObject {
             Task { @MainActor in
                 // The Pendant needs time to reconnect and sync before a missing sync means anything.
                 self?.staleGate.noteWake(at: Date())
-                self?.client.reconnectIfNeeded()
+                if self?.phone.collector == .mac { self?.client.reconnectIfNeeded() }
             }
         }
         client.didForget.sink { [weak self] in self?.pendantForgotten() }.store(in: &subscriptions)
@@ -123,7 +126,8 @@ final class BackgroundSync: ObservableObject {
         guard staleGate.begin(now: start) else { return staleGate.quietRemaining(now: start) }
         defer { staleGate.end() }
         let hours = settings.staleSyncLimitHours
-        guard hours > 0, StaleSyncAlert.isDue(now: Date(), lastSuccess: lastSuccess, lastAlert: lastAlert, limitHours: hours) else { return nil }
+        // When the iPhone collects, it tells the user itself.
+        guard phone.collector == .mac, hours > 0, StaleSyncAlert.isDue(now: Date(), lastSuccess: lastSuccess, lastAlert: lastAlert, limitHours: hours) else { return nil }
         // `lastAlert` is only written when the system took the notification. If the user has not allowed
         // notifications, the next check tries again, and nothing is claimed that did not happen.
         let sent = await NotificationService.shared.post(title: "No Pendant sync for \(Int(hours)) hours",

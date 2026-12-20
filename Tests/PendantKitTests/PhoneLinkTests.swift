@@ -1,0 +1,411 @@
+import AVFoundation
+import Domain
+import Foundation
+import XCTest
+@testable import PendantKit
+
+private func folder() throws -> URL { try PageFixtures.makeRoot("PhoneLink") }
+private let key = String(repeating: "0123456789abcdef", count: 4)
+
+/// A Mac without the app: real pages and a real library in a temporary folder.
+private struct TestMac {
+    let root: URL
+    let pages: PhonePageStore
+    final class Counts: @unchecked Sendable { var contacts = 0, bundles = 0, logs: [String] = [] }
+    let counts = Counts()
+    var audio: URL?
+
+    init() throws {
+        root = try folder()
+        pages = try PhonePageStore(libraryFolder: root)
+    }
+
+    var handlers: PhoneLinkHandlers {
+        PhoneLinkHandlers(
+            hello: { [pages] in HelloAnswer(pendantID: try await pages.pendantID(), macCollects: false) },
+            pages: { [pages, counts] in counts.bundles += 1; return try await pages.store($0).answer },
+            library: { [root] in try PhoneSnapshot.make(root: root, imported: ImportedPages(folder: root), known: $0) },
+            audio: { [audio] _ in audio },
+            changes: { $0.map { ChangeAnswer(id: $0.id, result: .applied) } },
+            log: { [counts] in counts.logs.append($0) },
+            contact: { [counts] in counts.contacts += 1 })
+    }
+}
+
+final class PhoneLinkRouterTests: XCTestCase {
+    private func request(_ method: String, _ target: String, body: Data? = nil, headers: [String: String] = [:], key: String = key, to mac: TestMac) async -> HTTPAnswer {
+        var all = headers
+        all["authorization"] = "Bearer \(key)"
+        if let body { all["content-length"] = String(body.count) }
+        let head = HTTPRequestHead(method: method, target: target, headers: all), router = PhoneLinkRouter(key: rightKey, handlers: mac.handlers)
+        if let refusal = router.refusal(head) { return refusal }
+        return await router.answer(head, body: body ?? Data())
+    }
+    private let rightKey = key
+
+    func testEveryRequestNeedsTheKey() async throws {
+        let mac = try TestMac()
+        for target in ["/v1/hello", "/v1/library", "/v1/audio/\(UUID())", "/other"] {
+            for wrong in ["", "x", String(key.dropLast()) + "0", key + "0", key.uppercased()] {
+                let answer = await request("GET", target, key: wrong, to: mac)
+                XCTAssertEqual(answer.status, 401)
+            }
+        }
+        let none = PhoneLinkRouter(key: "", handlers: mac.handlers).refusal(HTTPRequestHead(method: "GET", target: "/v1/hello", headers: ["authorization": "Bearer "]))
+        XCTAssertEqual(none?.status, 401, "without a key nobody may enter")
+        XCTAssertEqual(mac.counts.contacts, 0)
+    }
+
+    func testWrongRequests() async throws {
+        let mac = try TestMac()
+        let body = Data("[]".utf8)
+        var statuses: [Int] = []
+        statuses.append(await request("GET", "/v1/nothing", to: mac).status)
+        statuses.append(await request("PUT", "/v1/pages", body: body, to: mac).status)
+        statuses.append(await request("POST", "/v1/pages", to: mac).status)
+        statuses.append(await request("POST", "/v1/pages", body: body, to: mac).status)
+        statuses.append(await request("POST", "/v1/pages", body: body, headers: ["x-sha256": key], to: mac).status)
+        statuses.append(await request("POST", "/v1/pages", body: body, headers: ["x-sha256": PendantPageLedger.sha256Hex(body)], to: mac).status)
+        statuses.append(await request("POST", "/v1/pages", headers: ["content-length": "999999999"], to: mac).status)
+        statuses.append(await request("POST", "/v1/changes", body: Data("{}".utf8), to: mac).status)
+        statuses.append(await request("GET", "/v1/audio/nonsense", to: mac).status)
+        statuses.append(await request("GET", "/v1/audio/\(UUID())", to: mac).status)
+        XCTAssertEqual(statuses, [404, 404, 400, 400, 422, 422, 413, 400, 404, 404])
+    }
+
+    func testHeads() {
+        XCTAssertEqual(HTTPRequestHead(Data("GET /v1/hello HTTP/1.1\r\nA-b:  c \r\nX: y:z".utf8)),
+                       HTTPRequestHead(method: "GET", target: "/v1/hello", headers: ["a-b": "c", "x": "y:z"]))
+        for bad in ["", "GET /", "GET / HTTP/1.0", "GET http://x/ HTTP/1.1", "GET / HTTP/1.1\r\nA: 1\r\na: 2", "GET / HTTP/1.1\r\nno colon", "GET / HTTP/1.1\r\nA : 1"] {
+            XCTAssertNil(HTTPRequestHead(Data(bad.utf8)), bad)
+        }
+        func length(_ headers: [String: String]) -> Int? { HTTPRequestHead(method: "POST", target: "/", headers: headers).contentLength }
+        XCTAssertEqual(length(["content-length": "12"]), 12)
+        XCTAssertNil(length([:]))
+        XCTAssertEqual([length(["content-length": "+1"]), length(["content-length": "-1"]), length(["content-length": ""]), length(["transfer-encoding": "chunked"]),
+                        length(["content-length": "1", "transfer-encoding": "chunked"])], [-1, -1, -1, -1, -1])
+    }
+
+    func testLibraryAndItsRevision() async throws {
+        let mac = try TestMac()
+        let empty = await request("GET", "/v1/library", to: mac)
+        XCTAssertEqual(empty.status, 200, "a new Mac has no library yet")
+        let store = try LocalLibraryStore(rootURL: mac.root)
+        let recording = LibraryRecording(title: "A", source: .pendant(deviceName: "Pendant"), speakerNames: ["Speaker 1": "B"], speakerPrints: ["Speaker 1": [1, 2]],
+                                         guessedSpeakerLabels: ["Speaker 1", "Speaker 2"])
+        try await store.create(recording)
+        let answer = await request("GET", "/v1/library", to: mac)
+        guard case .data(let data) = answer.body else { return XCTFail("no data") }
+        let snapshot = try PhoneLink.decoder.decode(LibrarySnapshot.self, from: data)
+        XCTAssertEqual(snapshot.recordings.map(\.id), [recording.id])
+        XCTAssertEqual(snapshot.recordings[0].speakerPrints, [:], "voice prints stay on the Mac")
+        XCTAssertEqual(answer.headers["ETag"], snapshot.revision)
+        let same = await request("GET", "/v1/library", headers: ["if-none-match": snapshot.revision], to: mac)
+        XCTAssertEqual(same.status, 304)
+        XCTAssertEqual(same.body, .data(Data()))
+        try await store.update(id: recording.id) { $0.title = "C" }
+        let changed = await request("GET", "/v1/library", headers: ["if-none-match": snapshot.revision], to: mac)
+        XCTAssertEqual(changed.status, 200)
+    }
+
+    func testAnUnreadableOrMissingLibraryIsNeverAnEmptyOne() async throws {
+        let mac = try TestMac()
+        let file = mac.root.appendingPathComponent("library.json")
+        let gone = await request("GET", "/v1/library", headers: ["if-none-match": "\"old\""], to: mac)
+        XCTAssertEqual(gone.status, 503)
+        for content in ["", "broken", #"{"version":2,"recordings":[]}"#] {
+            try Data(content.utf8).write(to: file)
+            let answer = await request("GET", "/v1/library", to: mac)
+            XCTAssertEqual(answer.status, 503, content)
+        }
+    }
+}
+
+final class PhoneLinkServerTests: XCTestCase {
+    private final class States: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [PhoneLinkServer.State] = []
+        func add(_ state: PhoneLinkServer.State) { lock.withLock { all.append(state) } }
+        var last: PhoneLinkServer.State? { lock.withLock { all.last } }
+    }
+    private final class Address: @unchecked Sendable { var host: String? = "127.0.0.1" }
+
+    private func wait(_ what: String, _ check: () async -> Bool) async throws {
+        for _ in 0..<500 { if await check() { return }; try await Task.sleep(for: .milliseconds(10)) }
+        XCTFail("waited too long: \(what)")
+    }
+
+    private func start(_ mac: TestMac, address: Address = Address(), limits: PhoneLinkServer.Limits = .init(), peers: Bool = true) async throws -> (PhoneLinkServer, Int, States) {
+        let states = States()
+        let server = PhoneLinkServer(port: 0, key: key, handlers: mac.handlers, address: { address.host }, allowsPeer: { peers && $0 == "127.0.0.1" }, limits: limits) { states.add($0) }
+        await server.start()
+        addTeardownBlock { await server.stop() }
+        var port = 0
+        try await wait("start") { if case .listening(_, let found) = await server.state { port = found; return true }; return false }
+        return (server, port, states)
+    }
+
+    private func call(_ port: Int, _ method: String, _ path: String, body: Data? = nil, headers: [String: String] = [:], key: String = key) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = method
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await body == nil ? session.data(for: request) : session.upload(for: request, from: body!)
+        return (data, response as! HTTPURLResponse)
+    }
+
+    func testARealClientOverLoopback() async throws {
+        var mac = try TestMac()
+        let sound = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 / 7) }), file = mac.root.appendingPathComponent("a.m4a")
+        try sound.write(to: file)
+        mac.audio = file
+        let (_, port, _) = try await start(mac)
+
+        let hello = try PhoneLink.decoder.decode(HelloAnswer.self, from: try await call(port, "GET", "/v1/hello").0)
+        XCTAssertEqual(hello.version, 1)
+        let id = try await mac.pages.pendantID()
+        XCTAssertEqual(hello.pendantID, id)
+
+        let pages = (0..<200).map { index in
+            let data = PageFixtures.flashPage(timestamp: 1_760_000_000_000, opus: Data(repeating: UInt8(index), count: 15_000))
+            return BundledPage(name: "1/2/\(index)-\(index).raw", sha256: PendantPageLedger.sha256Hex(data), data: data)
+        }
+        let bundle = try PageBundle.encode(pages), hash = PendantPageLedger.sha256Hex(bundle)
+        for _ in 0..<2 {
+            let (data, response) = try await call(port, "POST", "/v1/pages", body: bundle, headers: ["X-SHA256": hash])
+            XCTAssertEqual(response.statusCode, 200)
+            XCTAssertEqual(try PhoneLink.decoder.decode(PagesAnswer.self, from: data).pages.map(\.sha256), pages.map(\.sha256))
+        }
+        let damaged = try await call(port, "POST", "/v1/pages", body: bundle.dropLast(), headers: ["X-SHA256": hash])
+        XCTAssertEqual(damaged.1.statusCode, 422)
+
+        let (audio, response) = try await call(port, "GET", "/v1/audio/\(UUID())")
+        XCTAssertEqual(audio, sound)
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Type"), "audio/mp4")
+        XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Length"), String(sound.count))
+
+        let (library, first) = try await call(port, "GET", "/v1/library")
+        let tag = try XCTUnwrap(first.value(forHTTPHeaderField: "ETag"))
+        XCTAssertEqual(try PhoneLink.decoder.decode(LibrarySnapshot.self, from: library).revision, tag)
+        let same = try await call(port, "GET", "/v1/library", headers: ["If-None-Match": tag])
+        XCTAssertEqual(same.1.statusCode, 304)
+
+        let log = try await call(port, "POST", "/v1/log", body: Data("event".utf8))
+        XCTAssertEqual(log.1.statusCode, 200)
+        XCTAssertEqual(mac.counts.logs, ["event"])
+    }
+
+    /// The answer must come, and not a broken connection, although the whole body is on its way.
+    func testRefusalsReachTheClient() async throws {
+        let mac = try TestMac()
+        let (_, port, _) = try await start(mac)
+        let wrong = try await call(port, "POST", "/v1/pages", body: Data(count: 3_000_000), key: String(repeating: "0", count: 64))
+        XCTAssertEqual(wrong.1.statusCode, 401)
+        let large = try await call(port, "POST", "/v1/pages", body: Data(count: PhoneLink.maximumBodyBytes + 1))
+        XCTAssertEqual(large.1.statusCode, 413)
+        XCTAssertEqual(mac.counts.bundles, 0)
+    }
+
+    func testOtherPeersAndTooManyConnectionsAreTurnedAway() async throws {
+        let mac = try TestMac()
+        let (_, closed, _) = try await start(mac, peers: false)
+        do { _ = try await call(closed, "GET", "/v1/hello"); XCTFail("answered") } catch {}
+
+        var limits = PhoneLinkServer.Limits()
+        limits.connections = 2
+        limits.idle = 0.5
+        let (server, port, _) = try await start(mac, limits: limits)
+        var silent: [FileHandle] = []
+        for _ in 0..<4 { silent.append(try connect(port)) }
+        try await wait("the limit") { await server.openConnections == 2 }
+        // Silent connections are closed after a while, and then the next client gets in.
+        try await wait("idle connections to end") { await server.openConnections == 0 }
+        let hello = try await call(port, "GET", "/v1/hello")
+        XCTAssertEqual(hello.1.statusCode, 200)
+        withExtendedLifetime(silent) {}
+    }
+
+    func testFollowsTheAddressAndStops() async throws {
+        let mac = try TestMac(), address = Address()
+        var limits = PhoneLinkServer.Limits()
+        limits.addressCheck = 0.05
+        let (server, port, states) = try await start(mac, address: address, limits: limits)
+        address.host = nil
+        try await wait("Tailscale off") { states.last == .waitingForAddress }
+        do { _ = try await call(port, "GET", "/v1/hello"); XCTFail("answered") } catch {}
+        address.host = "127.0.0.1"
+        try await wait("Tailscale on") { if case .listening = states.last { return true }; return false }
+        await server.stop()
+        XCTAssertEqual(states.last, .stopped)
+        guard case .stopped = await server.state else { return XCTFail("not stopped") }
+    }
+
+    private func connect(_ port: Int) throws -> FileHandle {
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let result = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard result == 0 else { throw POSIXError(.ECONNREFUSED) }
+        return FileHandle(fileDescriptor: socket, closeOnDealloc: true)
+    }
+}
+
+final class PhoneLinkSettingsTests: XCTestCase {
+    func testCollectorAndPort() throws {
+        let name = "PhoneLinkTests-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(PendantCollector.load(from: defaults), .mac)
+        XCTAssertEqual(PendantCollector.port(from: defaults), 8765)
+        for text in ["iPhone", "iphone"] { defaults.set(text, forKey: "Pendant.collector"); XCTAssertEqual(PendantCollector.load(from: defaults), .iPhone) }
+        PendantCollector.mac.save(to: defaults)
+        XCTAssertEqual(PendantCollector.load(from: defaults), .mac)
+        defaults.set(9_000, forKey: "Pendant.phoneLinkPort")
+        XCTAssertEqual(PendantCollector.port(from: defaults), 9_000)
+    }
+
+    func testKeyFile() throws {
+        let root = try folder(), keys = PhoneLinkKeyFile(libraryFolder: root), file = root.appendingPathComponent("phone-link.key")
+        XCTAssertNil(try keys.load())
+        // As receiver.py writes it, and with permissions that are too wide.
+        XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: Data((key + "\n").utf8), attributes: [.posixPermissions: 0o644]))
+        XCTAssertEqual(try keys.load(), key)
+        func mode() throws -> Int? { (try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue }
+        XCTAssertEqual(try mode(), 0o600)
+        let new = PhoneLinkCode.newKey()
+        try keys.save(new)
+        XCTAssertEqual(try keys.load(), new)
+        XCTAssertEqual(try mode(), 0o600)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["phone-link.key"])
+        try Data("short".utf8).write(to: file)
+        XCTAssertThrowsError(try keys.load())
+        try keys.remove()
+        try keys.remove()
+        XCTAssertNil(try keys.load())
+    }
+
+    func testContact() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let noon = Date(timeIntervalSince1970: 1_760_011_200)
+        var contact = PhoneContact()
+        contact.note(newPages: 3, at: noon, calendar: calendar)
+        contact.note(newPages: 2, at: noon.addingTimeInterval(60), calendar: calendar)
+        contact.note(at: noon.addingTimeInterval(120), calendar: calendar)
+        XCTAssertEqual(contact.last, noon.addingTimeInterval(120))
+        XCTAssertEqual(contact.pagesToday(now: noon, calendar: calendar), 5)
+        XCTAssertEqual(contact.pagesToday(now: noon.addingTimeInterval(86_400), calendar: calendar), 0)
+        contact.note(newPages: 1, at: noon.addingTimeInterval(86_400), calendar: calendar)
+        XCTAssertEqual(contact.pagesToday(now: noon.addingTimeInterval(86_400), calendar: calendar), 1)
+    }
+
+    func testLogFile() throws {
+        let root = try folder().appendingPathComponent("Logs"), log = PhoneLogFile(folder: root, maximumBytes: 20)
+        try log.append("one\u{1B}[0m\ttwo")
+        try log.append("a longer line than the limit\n")
+        let file = root.appendingPathComponent("iphone.log")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one[0m\ttwo\na longer line than the limit\n")
+        try log.append("new")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "new\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".old"))
+    }
+
+    @MainActor
+    func testManyRequestsGiveOneRunAndOneMoreAtTheEnd() async throws {
+        var runs = 0
+        let work = SpacedWork(settle: 0.05, interval: 0.4, retry: 0.1) { runs += 1; return true }
+        for _ in 0..<10 { work.request(); try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(runs, 0, "more may come")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(runs, 1)
+        work.request()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(runs, 1, "not two in one interval")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(runs, 2)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(runs, 2)
+    }
+
+    @MainActor
+    func testFailedWorkRunsAgain() async throws {
+        var runs = 0
+        let work = SpacedWork(settle: 0.01, interval: 0.05, retry: 0.05) { runs += 1; return runs == 3 }
+        work.request()
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(runs, 3)
+    }
+
+    func testOneAtATime() async {
+        final class Count: @unchecked Sendable { var now = 0, most = 0 }
+        let count = Count(), line = OneAtATime()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<20 {
+                group.addTask { await line.run { count.now += 1; count.most = max(count.most, count.now); try? await Task.sleep(for: .milliseconds(2)); count.now -= 1 } }
+            }
+        }
+        XCTAssertEqual(count.most, 1)
+    }
+}
+
+final class PhoneAudioCacheTests: XCTestCase {
+    private func sound(_ url: URL, seconds: Double, rate: Double = 16_000, channels: AVAudioChannelCount = 1) throws {
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: channels, interleaved: false))
+        let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
+                                                               AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false])
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate * seconds)))
+        buffer.frameLength = buffer.frameCapacity
+        // Only in the last channel, so that a copy of the first one alone would be silent.
+        for frame in 0..<Int(buffer.frameLength) { buffer.floatChannelData![Int(channels) - 1][frame] = sin(Float(frame) * 0.1) * 0.5 }
+        try file.write(from: buffer)
+    }
+
+    func testMakesSmallMonoAACOneTime() async throws {
+        let root = try folder(), source = root.appendingPathComponent("audio.wav")
+        try sound(source, seconds: 20, rate: 48_000, channels: 2)
+        let cache = PhoneAudioCache(libraryFolder: root), recording = LibraryRecording(title: "", source: .pendant(deviceName: ""), mediaRelativePath: "audio.wav")
+        let copy = try await cache.copy(of: source, for: recording)
+        XCTAssertEqual(copy.deletingLastPathComponent().lastPathComponent, "PhoneAudio")
+        let file = try AVAudioFile(forReading: copy)
+        XCTAssertEqual(file.fileFormat.channelCount, 1)
+        XCTAssertEqual(file.fileFormat.settings[AVFormatIDKey] as? UInt32, kAudioFormatMPEG4AAC)
+        XCTAssertEqual(Double(file.length) / 48_000, 20, accuracy: 0.2)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 48_000))
+        try file.read(into: buffer)
+        XCTAssertGreaterThan((10_000..<40_000).map { abs(buffer.floatChannelData![0][$0]) }.max() ?? 0, 0.1, "both channels are in it")
+        XCTAssertLessThan(try Data(contentsOf: copy).count, 250_000)
+        let inode = try FileManager.default.attributesOfItem(atPath: copy.path)[.systemFileNumber] as? Int
+        let again = try await cache.copy(of: source, for: recording)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: again.path)[.systemFileNumber] as? Int, inode)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["PhoneAudio", "audio.wav"])
+
+        await cache.removeAll(except: [recording])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        await cache.removeAll(except: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+
+    func testTheCacheHasALimitAndANewAudioReplacesTheOld() async throws {
+        let root = try folder(), source = root.appendingPathComponent("audio.wav")
+        try sound(source, seconds: 5)
+        let cache = PhoneAudioCache(libraryFolder: root, maximumBytes: 1)
+        var recording = LibraryRecording(title: "", source: .pendant(deviceName: ""), mediaRelativePath: "audio.wav")
+        _ = try await cache.copy(of: source, for: recording)
+        recording.mediaRelativePath = "other.wav"
+        let second = try await cache.copy(of: source, for: recording)
+        let third = try await cache.copy(of: source, for: LibraryRecording(title: "", source: .pendant(deviceName: "")))
+        XCTAssertNotEqual(second, third)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("PhoneAudio").path), [third.lastPathComponent])
+    }
+
+    func testAFileThatIsNoSoundThrows() async throws {
+        let root = try folder(), source = root.appendingPathComponent("audio.wav")
+        try Data("no sound".utf8).write(to: source)
+        let cache = PhoneAudioCache(libraryFolder: root)
+        do { _ = try await cache.copy(of: source, for: LibraryRecording(title: "", source: .pendant(deviceName: ""))); XCTFail("made") } catch {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("PhoneAudio").path), [])
+    }
+}

@@ -10,7 +10,7 @@ import PackageDescription
 let forIOS = Context.environment["PENDANT_IOS"] == "1"
 
 #if os(Linux)
-var pendantKitExcludes = ["PendantClient.swift"]
+var pendantKitExcludes = ["PendantClient.swift", "PhoneLinkServer.swift", "PhoneAudioCache.swift"]
 #else
 var pendantKitExcludes: [String] = []
 #endif
@@ -25,7 +25,10 @@ if forIOS {
         "LanguageAnswers.swift", "RemoteTranscription.swift", "WAVInfo.swift", "AudioFiles.swift", "AudioLevels.swift",
         // Summaries and the other work of a language model.
         "ConversationSplitter.swift", "TranscriptCleaner.swift", "TranscriptTranslator.swift", "MeetingSummarizer.swift",
-        "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift"
+        "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift",
+        // The Mac's side of the link with the iPhone app.
+        "PhoneLinkServer.swift", "PhoneLinkRouter.swift", "PhoneLinkSettings.swift", "PhonePageStore.swift", "PhoneChangeLog.swift",
+        "PhoneAudioCache.swift"
     ]
 }
 

@@ -424,11 +424,17 @@ struct PendantView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var sync: PendantSyncCoordinator
     @EnvironmentObject private var background: BackgroundSync
+    @EnvironmentObject private var phone: PhoneLinkController
 
     var body: some View {
-        content
+        page
             .task(id: library.recordings.count) { await client.refreshStoredPageCount() }
             .task(id: "\(library.recordings.count) \(sync.isSyncing)") { savedBytes = await library.pendantDataBytes() }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        if phone.collector == .iPhone { PhoneStateView(savedBytes: savedBytes) } else { content }
     }
 
     private var content: some View {
@@ -891,6 +897,7 @@ struct SettingsView: View {
                     .padding(.top, 6)
                 }
             }
+            PhoneLinkSection()
             Section("Pendant") {
                 Picker("Start a new recording after", selection: $settings.encounterGapMinutes) {
                     Text("30 seconds of silence").tag(0.5)
@@ -1036,7 +1043,7 @@ private struct FilePathField: View {
     }
 }
 
-private struct FeatureHeader: View {
+struct FeatureHeader: View {
     let symbol: String
     let title: String
     let subtitle: String

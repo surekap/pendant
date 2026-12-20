@@ -1,3 +1,4 @@
+import Domain
 import Foundation
 
 /// The facts the menu bar icon is chosen from. Everything the app knows about the Pendant, the Mac and the last
@@ -19,10 +20,15 @@ public struct AppStatusInput: Equatable, Sendable {
     public var isSetUp: Bool
     /// The user pressed Disconnect, so the app does not look for the Pendant.
     public var isStopped: Bool
+    /// Set when the iPhone collects. Then nothing about Bluetooth on this Mac matters.
+    public var phone: Phone?
+
+    public enum Phone: Equatable, Sendable { case ready, problem(String) }
 
     public init(connection: PendantClientState, isSyncing: Bool = false, isWaiting: Bool = false,
                 needsPairingReset: Bool = false, vaultError: String? = nil, freeDiskBytes: Int64 = .max,
-                lastProblem: String? = nil, isSetUp: Bool = true, isStopped: Bool = false) {
+                lastProblem: String? = nil, isSetUp: Bool = true, isStopped: Bool = false,
+                phone: Phone? = nil) {
         self.connection = connection
         self.isSyncing = isSyncing
         self.isWaiting = isWaiting
@@ -32,6 +38,7 @@ public struct AppStatusInput: Equatable, Sendable {
         self.lastProblem = lastProblem
         self.isSetUp = isSetUp
         self.isStopped = isStopped
+        self.phone = phone
     }
 }
 
@@ -42,6 +49,8 @@ public enum AppStatus: Equatable, Sendable {
     case disconnected
     /// The user stopped Bluetooth in the app, or never started it.
     case bluetoothNotUsed
+    /// The iPhone collects, and can reach this Mac.
+    case phoneCollects
     case problem(String)
 
     public static let permissionProblem = "Allow Bluetooth for Pendant in System Settings."
@@ -53,6 +62,11 @@ public enum AppStatus: Equatable, Sendable {
     /// The first problem wins, in this order: permission, Bluetooth, pairing, disk, vault, last sync.
     /// With no problem: syncing, connected, not in use, disconnected by the user, or out of range.
     public static func current(_ input: AppStatusInput) -> AppStatus {
+        if let phone = input.phone {
+            if input.freeDiskBytes < lowDiskBytes { return .problem(diskProblem) }
+            if case .problem(let text) = phone { return .problem(text) }
+            return input.isSyncing ? .syncing : .phoneCollects
+        }
         if input.connection == .unauthorized { return .problem(permissionProblem) }
         if input.connection == .bluetoothUnavailable { return .problem(bluetoothOffProblem) }
         if input.needsPairingReset { return .problem(pairingProblem) }
@@ -74,6 +88,7 @@ public enum AppStatus: Equatable, Sendable {
         case .outOfRange: "Pendant out of range"
         case .disconnected: "Pendant disconnected"
         case .bluetoothNotUsed: "Pendant app does not use Bluetooth now"
+        case .phoneCollects: "The iPhone collects from the Pendant"
         case .problem(let text): "Pendant problem: \(text)"
         }
     }
@@ -104,18 +119,28 @@ public enum MenuLines {
     /// "Pendant: connected, battery 82%". In the problem state this is the problem text itself.
     public static func pendant(status: AppStatus, isSetUp: Bool, batteryPercent: Int?) -> String {
         if case .problem(let text) = status { return text }
+        if status == .phoneCollects { return "Pendant: the iPhone collects" }
         guard isSetUp else { return "Pendant: not set up" }
         switch status {
         case .connected, .syncing:
             let word = status == .syncing ? "syncing" : "connected"
             return batteryPercent.map { "Pendant: \(word), battery \($0)%" } ?? "Pendant: \(word)"
-        case .outOfRange, .problem:
+        case .outOfRange, .problem, .phoneCollects:
             return "Pendant: out of range"
         case .disconnected:
             return "Pendant: disconnected"
         case .bluetoothNotUsed:
             return "Pendant: Bluetooth is not in use"
         }
+    }
+
+    /// "iPhone: last contact 14:32, 120 pages today".
+    public static func phone(_ contact: PhoneContact, now: Date, calendar: Calendar = .current,
+                             locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        guard let last = contact.last else { return "iPhone: no contact yet" }
+        let pages = contact.pagesToday(now: now, calendar: calendar)
+        return "iPhone: last contact \(MenuTime.text(last, now: now, calendar: calendar, locale: locale, timeZone: timeZone)), "
+            + (pages == 1 ? "1 page today" : "\(pages) pages today")
     }
 
     /// "Last sync: 14:32, 3 new recordings".

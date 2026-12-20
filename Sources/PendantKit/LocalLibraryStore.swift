@@ -41,10 +41,26 @@ public actor LocalLibraryStore {
         Array(try loadRecords(from: root.appendingPathComponent("library.json", isDirectory: false)).values)
     }
 
+    /// The same, and the bytes of the file, which tell whether anything changed. Nil when there is no `library.json`:
+    /// the caller decides whether that can be right.
+    public static func readOnlyLibrary(in root: URL) throws -> (recordings: [LibraryRecording], bytes: Data)? {
+        let url = root.appendingPathComponent("library.json", isDirectory: false)
+        let bytes: Data
+        do { bytes = try Data(contentsOf: url) } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch { throw LocalLibraryStoreError.corruptStore }
+        return (try records(in: bytes).values.sorted { $0.id.uuidString < $1.id.uuidString }, bytes)
+    }
+
     private static func loadRecords(from storeURL: URL) throws -> [UUID: LibraryRecording] {
         guard FileManager.default.fileExists(atPath: storeURL.path) else { return [:] }
+        guard let data = try? Data(contentsOf: storeURL) else { throw LocalLibraryStoreError.corruptStore }
+        return try records(in: data)
+    }
+
+    private static func records(in data: Data) throws -> [UUID: LibraryRecording] {
         do {
-            let decoded = try JSONDecoder.libraryDecoder.decode(PersistedLibrary.self, from: Data(contentsOf: storeURL))
+            let decoded = try JSONDecoder.libraryDecoder.decode(PersistedLibrary.self, from: data)
             guard decoded.version == 1 else { throw LocalLibraryStoreError.corruptStore }
             var loaded: [UUID: LibraryRecording] = [:]
             for recording in decoded.recordings {

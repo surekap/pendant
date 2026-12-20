@@ -10,6 +10,7 @@ struct AppCommands: Commands {
     @ObservedObject var background: BackgroundSync
     @ObservedObject var library: LibraryController
     @ObservedObject var settings: AppSettingsController
+    @ObservedObject var phone: PhoneLinkController
     @FocusedValue(\.recordingActions) private var recording
 
     var body: some Commands {
@@ -28,7 +29,7 @@ struct AppCommands: Commands {
             .keyboardShortcut("s", modifiers: [.command, .shift])
             .disabled(client.state != .ready || sync.isSyncing)
             Button("Scan for Pendant") { client.scan() }
-                .disabled(client.state == .disabled || client.state == .ready
+                .disabled(phone.collector == .iPhone || client.state == .disabled || client.state == .ready
                            || (!client.isWaitingForPendant
                                && (client.state == .connecting || client.state == .discoveringServices)))
         }

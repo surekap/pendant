@@ -131,6 +131,9 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    /// The pages of deleted recordings.
+    var deletedPages: DeletedEncounterRegistry { deletedEncounters }
+
     /// Where the library lives on disk, for "Show in Finder".
     var libraryFolder: URL { rootURL }
 

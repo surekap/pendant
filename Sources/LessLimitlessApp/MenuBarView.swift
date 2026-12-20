@@ -9,7 +9,7 @@ struct MenuBarIcon: View {
 
     private var symbol: String {
         switch model.status {
-        case .connected: "waveform.circle.fill"
+        case .connected, .phoneCollects: "waveform.circle.fill"
         case .syncing: "arrow.triangle.2.circlepath.circle.fill"
         case .outOfRange, .disconnected, .bluetoothNotUsed: "antenna.radiowaves.left.and.right.slash"
         case .problem: "exclamationmark.triangle.fill"
@@ -31,17 +31,24 @@ struct MenuBarView: View {
     @ObservedObject var background: BackgroundSync
     @ObservedObject var sync: PendantSyncCoordinator
     @ObservedObject var loginItem: LoginItemController
+    @ObservedObject var phone: PhoneLinkController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let now = Date()
         Group {
             Text(MenuLines.pendant(status: model.status, isSetUp: client.hasRememberedPendant, batteryPercent: client.batteryPercent))
-            Text(MenuLines.lastSync(lastSuccess: background.lastSuccess, importedCount: background.lastSync.newRecordings, now: now))
+            if phone.collector == .iPhone {
+                Text(MenuLines.phone(phone.contact, now: now))
+            } else {
+                Text(MenuLines.lastSync(lastSuccess: background.lastSuccess, importedCount: background.lastSync.newRecordings, now: now))
+            }
             Text(SecondBrainLine.text(receipt: model.receipt, now: now))
             Divider()
-            Button("Sync now") { background.syncNow() }
-                .disabled(!SyncNowPolicy.isEnabled(isReady: client.state == .ready, isSyncing: sync.isSyncing))
+            if phone.collector == .mac {
+                Button("Sync now") { background.syncNow() }
+                    .disabled(!SyncNowPolicy.isEnabled(isReady: client.state == .ready, isSyncing: sync.isSyncing))
+            }
             Button("Open library") { MainWindow.open(openWindow) }
             loginItemRow
             Divider()
