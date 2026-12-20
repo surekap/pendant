@@ -3,9 +3,10 @@
 import PackageDescription
 
 /// `PENDANT_IOS=1` gives the package for iOS: the two libraries, without the Mac app, the command-line tool and the
-/// tests. Run scripts/build-opus-ios.sh first. Without the variable this is the Mac package.
-/// Give xcodebuild `-onlyUsePackageVersionsFromResolvedFile` too. Otherwise it takes FluidAudio, which only the Mac app
-/// uses, out of Package.resolved, and the next Mac build may pick a newer version.
+/// tests. Without the variable this is the Mac package. scripts/build-ios.sh sets the variable for its own build. Do not
+/// export it in a shell: the Mac build and `swift test` there would get the iOS package.
+/// xcodebuild needs `-onlyUsePackageVersionsFromResolvedFile`, as in that script. Otherwise it takes FluidAudio, which
+/// only the Mac app uses, out of Package.resolved, and the next Mac build may pick a newer version.
 let forIOS = Context.environment["PENDANT_IOS"] == "1"
 
 #if os(Linux)
@@ -14,6 +15,7 @@ var pendantKitExcludes = ["PendantClient.swift"]
 var pendantKitExcludes: [String] = []
 #endif
 
+// A new file in Sources/PendantKit is in the iOS build unless it is in this list. Run scripts/build-ios.sh after you add one.
 if forIOS {
     pendantKitExcludes += [
         // These start other programs, which iOS does not allow.
