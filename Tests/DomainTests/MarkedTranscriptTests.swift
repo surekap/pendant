@@ -56,6 +56,28 @@ final class MarkedTranscriptTests: XCTestCase {
         XCTAssertEqual(saved.adding([line(95, 110)], from: 90, spans: nil).lines.count, 3)
     }
 
+    /// Reproduced: the line from 78 to 95 s was dropped, and the new text began at 90 s.
+    func testALineThatCrossesTheStartOfTheNewPartStaysWithItsMarks() {
+        let long = line(78, 95, "as the user corrected it", "Speaker 1")
+        let saved = MarkedTranscript(lines: [line(0, 78, "a", "Speaker 2"), long, line(95, 100, "cut o")], names: ["Speaker 1": "Anna"])
+        let start = saved.lines.tailStart(after: 100)
+        XCTAssertEqual(start, 95, "where the last line that stays ends, so nothing is lost and nothing is written twice")
+        let result = saved.adding([line(95, 104, "cut off by the end")], from: start, spans: nil)
+        XCTAssertEqual(result.lines.map(\.text), ["a", "as the user corrected it", "cut off by the end"])
+        XCTAssertEqual(result.lines[1], long)
+        XCTAssertEqual(result.names, ["Speaker 1": "Anna"])
+        XCTAssertEqual(saved.adding([], from: 90, spans: nil).lines.map(\.text), ["a", "as the user corrected it"], "also from another start")
+    }
+
+    func testWhereTheNewPartStarts() {
+        XCTAssertEqual([line(0, 85), line(91, 99)].tailStart(after: 100), 90)
+        XCTAssertEqual([line(0, 4)].tailStart(after: 6), 0, "a short recording is done again")
+        XCTAssertEqual([TranscriptSegment]().tailStart(after: 100), 90)
+        XCTAssertEqual([line(70, 92), line(91, 94), line(94, 99)].tailStart(after: 100), 94, "lines that overlap")
+        // The last line reaches the end of the old audio, which can be the middle of a word: that second is heard again.
+        XCTAssertEqual([line(70, 100)].tailStart(after: 100), 99)
+    }
+
     func testHiddenTimeStaysHiddenInANewTranscript() {
         let old = [line(0, 10), line(10, 20), line(20, 30), line(30, 40)]
         let saved = MarkedTranscript(lines: old, hidden: [old[1].id, old[2].id])

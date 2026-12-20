@@ -63,11 +63,11 @@ public struct MarkedTranscript: Equatable, Sendable {
         return result
     }
 
-    /// The audio grew: `new` replaces what was said from `start` on. Everything before stays as it is now, with the marks
-    /// the user made while the transcription ran. `spans` are the voices in all of the audio, if they are known.
+    /// The audio grew: `new` replaces the lines that begin at `start` or later. The others stay as they are now, with the
+    /// marks the user made while the transcription ran. `spans` are the voices in all of the audio, if they are known.
     public func adding(_ new: [TranscriptSegment], from start: TimeInterval, spans: [SpeakerSpan]?) -> MarkedTranscript {
         var result = self
-        result.lines = lines.filter { $0.endTime <= start }
+        result.lines = lines.filter { $0.startTime < start }
         result = result.withoutUnusedMarks
         if let spans, !spans.isEmpty {
             result.lines = new.assigningSpeakers(spans, keeping: result.lines)
@@ -108,6 +108,19 @@ public struct MarkedTranscript: Equatable, Sendable {
             }
             return covered > 0 && covered > (line.endTime - line.startTime) / 2
         }.map(\.id))
+    }
+}
+
+public extension Array where Element == TranscriptSegment {
+    /// Where to start transcribing audio that grew, when these lines are the transcript of its first `through` seconds.
+    /// A little before its end, so that a sentence cut in two is written whole. A line that crosses that moment stays,
+    /// with what the user changed in it, and the new part starts where it ends: no words are lost or written twice.
+    func tailStart(after through: TimeInterval) -> TimeInterval {
+        var start = Swift.max(0, through - 10)
+        while let crossing = first(where: { $0.startTime < start && $0.endTime > start }) { start = crossing.endTime }
+        // A line up to the very end can stop in the middle of a word. The last second is heard again: a word twice is
+        // better than half a word.
+        return start > through - 1 ? Swift.max(0, through - 1) : start
     }
 }
 

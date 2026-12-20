@@ -653,11 +653,10 @@ final class LibraryController: ObservableObject {
     private func runTranscription(of recording: LibraryRecording, with choice: TranscriptionChoice, incremental: Bool, mediaURL: URL, activity: UUID) async {
         guard let store else { return }
         let audioSeconds = WAVInfo.seconds(of: mediaURL)
-        // Starts a little before where the old transcript ends, so a sentence cut in two is written whole.
         let tailStart: TimeInterval? = {
             guard incremental, let through = recording.transcribedThrough, let total = audioSeconds,
                   !recording.transcriptSegments.isEmpty, total > through + 5 else { return nil }
-            return max(0, through - 10)
+            return recording.transcriptSegments.tailStart(after: through)
         }()
 
         do {
