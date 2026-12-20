@@ -421,6 +421,19 @@ final class PendantPageLedgerTests: XCTestCase {
         XCTAssertNotNil(ledger.record(for: good))
     }
 
+    /// The names of the folders in a vault depend on this set, so it must never change.
+    func testTheAcceptedIdentifiersAreLettersDigitsAndThreeSigns() {
+        let accepted = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        var wrong: [UInt32] = []
+        for value in UInt32(0)...0x10FFFF {
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            if PendantPageLedger.isSafeIdentifier("a" + String(scalar)) != accepted.contains(scalar) { wrong.append(value) }
+        }
+        XCTAssertEqual(wrong, [])
+        for name in ["", ".", "..", "a/b", "../a", "a b", "a\u{0}"] { XCTAssertFalse(PendantPageLedger.isSafeIdentifier(name), name) }
+        for name in ["...", "12", "0F-a_b.c", "é"] { XCTAssertTrue(PendantPageLedger.isSafeIdentifier(name), name) }
+    }
+
     func testUnsafeIdentityCannotEscapeVault() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

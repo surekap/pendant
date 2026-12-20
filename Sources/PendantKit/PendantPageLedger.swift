@@ -193,8 +193,9 @@ public final class PendantPageLedger: @unchecked Sendable {
     public var rootDirectory: URL { rootURL }
 
     public var records: [PendantPageRecord] {
-        lock.lock(); defer { lock.unlock() }
-        return recordsByIdentity.values.sorted { $0.receivedAt < $1.receivedAt }
+        // Sorted after the lock, so that a page that arrives meanwhile does not wait.
+        let all = lock.withLock { recordsByIdentity }
+        return all.values.sorted { $0.receivedAt < $1.receivedAt }
     }
 
     /// The number of pages, without building the sorted list.
@@ -510,10 +511,13 @@ public final class PendantPageLedger: @unchecked Sendable {
             .appendingPathComponent("\(identity.sequence)-\(identity.pageIndex).raw")
     }
 
+    /// Made one time: opening a ledger checks three identifiers of each page, character by character.
+    private static let safeCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+
     /// Each identifier of a page is the name of a folder.
     static func isSafeIdentifier(_ value: String) -> Bool {
         !value.isEmpty && value != "." && value != ".."
-            && value.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.")).contains($0) }
+            && value.unicodeScalars.allSatisfy { safeCharacters.contains($0) }
     }
 
     private static func validate(_ identity: PendantPageIdentity) throws {
