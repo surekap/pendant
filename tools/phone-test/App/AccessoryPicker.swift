@@ -20,6 +20,7 @@ final class AccessoryPicker {
     /// The picker also pairs the Pendant. If that failed, the next try leaves the pairing to the first encrypted write.
     private var pairsInPicker = true
     private var isWanted = false
+    private var firstAdded = FirstAdded()
 
     init(journal: Journal) { self.journal = journal }
 
@@ -42,18 +43,42 @@ final class AccessoryPicker {
     private func present() {
         guard isWanted, let session else { return }
         isWanted = false
-        let descriptor = ASDiscoveryDescriptor()
-        descriptor.bluetoothServiceUUID = CBUUID(string: PendantUUIDs.audioService)
-        if pairsInPicker { descriptor.supportedOptions = [.bluetoothPairingLE] }
-        let item = ASPickerDisplayItem(name: "Pendant", productImage: Self.image, descriptor: descriptor)
-        journal.note("picker asked pairs=\(pairsInPicker)")
-        session.showPicker(for: [item]) { [journal] error in
+        firstAdded.forget()
+        let image = Self.image
+        let items = Self.descriptors(pairs: pairsInPicker).map { ASPickerDisplayItem(name: "Pendant", productImage: image, descriptor: $0) }
+        journal.note("picker asked items=\(items.count) pairs=\(pairsInPicker)")
+        session.showPicker(for: items) { [journal] error in
             let code = error.map { ($0 as NSError).code }
             Task { @MainActor in
                 journal.note("picker ended \(code.map { "error=\($0)" } ?? "ok")")
                 if let code, code != ASError.userCancelled.rawValue { self.failed("error \(code)") }
             }
         }
+    }
+
+    /// Two ways to find the same Pendant: by its service, and by its name together with its company ID. On some iPhones the
+    /// picker does not find it by the service. iOS ends the app if a value here is not in Info.plist.
+    static func descriptors(pairs: Bool) -> [ASDiscoveryDescriptor] {
+        let byService = ASDiscoveryDescriptor()
+        byService.bluetoothServiceUUID = CBUUID(string: PendantUUIDs.audioService)
+        let byName = ASDiscoveryDescriptor()
+        byName.bluetoothCompanyIdentifier = ASBluetoothCompanyIdentifier(0xFFFF)
+        byName.bluetoothNameSubstring = "Pendant"
+        let both = [byService, byName]
+        if pairs { both.forEach { $0.supportedOptions = [.bluetoothPairingLE] } }
+        return both
+    }
+
+    /// Which fields a descriptor has, without their values. iOS can give back an empty one, so only the log uses this.
+    static func fields(of descriptor: ASDiscoveryDescriptor) -> String {
+        func word(_ has: Bool) -> String { has ? "yes" : "no" }
+        return "service=\(word(descriptor.bluetoothServiceUUID != nil)) company=\(word(descriptor.bluetoothCompanyIdentifier.rawValue != 0)) "
+            + "name=\(word(descriptor.bluetoothNameSubstring?.isEmpty == false))"
+    }
+
+    /// Both picker items can find the same Pendant, so iOS could report it two times.
+    private func add(_ id: UUID) {
+        if firstAdded.accepts(id) { added(id) } else { journal.note("one more report of an added accessory: ignored") }
     }
 
     private func handle(_ event: ASAccessoryEvent) {
@@ -73,11 +98,13 @@ final class AccessoryPicker {
             ready(known ?? [])
             present()
         case .accessoryAdded:
-            if let id = event.accessory?.bluetoothIdentifier { added(id) } else { journal.note("the accessory has no Bluetooth ID") }
+            if let accessory = event.accessory { journal.note("added accessory has \(Self.fields(of: accessory.descriptor))") }
+            if let id = event.accessory?.bluetoothIdentifier { add(id) } else { journal.note("the accessory has no Bluetooth ID") }
         case .accessoryRemoved:
+            firstAdded.keep(ifIn: known ?? [])
             removed()
         case .accessoryChanged:
-            if before?.isEmpty == true, let id = known?.first { added(id) }
+            if before?.isEmpty == true, let id = known?.first { add(id) }
         case .pickerSetupFailed:
             pairsInPicker.toggle()
         default:
@@ -112,5 +139,25 @@ final class AccessoryPicker {
             UIColor.white.setFill()
             context.cgContext.fillEllipse(in: CGRect(x: 86, y: 52, width: 8, height: 8))
         }
+    }
+}
+
+/// The accessory that was added first since the picker was shown. A later one does not take its place.
+struct FirstAdded {
+    private var id: UUID?
+
+    /// True for the first accessory only.
+    mutating func accepts(_ new: UUID) -> Bool {
+        guard id == nil else { return false }
+        id = new
+        return true
+    }
+
+    /// The person opened the picker again: the next accessory counts.
+    mutating func forget() { id = nil }
+
+    /// After an accessory was removed. If it was the first one, the next accessory counts.
+    mutating func keep(ifIn known: [UUID]) {
+        if let id, !known.contains(id) { forget() }
     }
 }

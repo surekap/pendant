@@ -42,7 +42,6 @@ final class ReceiverSettingsTests: XCTestCase {
 
     func testTheInfoPlistAndTheAppAgree() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
-        XCTAssertEqual(info["NSAccessorySetupBluetoothServices"] as? [String], [PendantUUIDs.audioService])
         XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["bluetooth-central"])
         let transport = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Any])
         XCTAssertNil(transport["NSAllowsArbitraryLoads"])

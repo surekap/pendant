@@ -22,6 +22,14 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAccessorySetupBluetoothCompanyIdentifiers</key>
+	<array>
+		<string>FFFF</string>
+	</array>
+	<key>NSAccessorySetupBluetoothNames</key>
+	<array>
+		<string>Pendant</string>
+	</array>
 	<key>NSAccessorySetupBluetoothServices</key>
 	<array>
 		<string>632DE001-604C-446B-A80F-7963E950F3FB</string>
