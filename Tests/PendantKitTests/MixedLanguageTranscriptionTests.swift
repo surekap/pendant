@@ -115,11 +115,23 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
     }
 
     /// At the end, where there is no second neighbour that shows it is noise.
-    func testNoiseHasNoSayWithoutChosenLanguages() throws {
+    func testNoiseAtTheEndHasNoSayWhateverLanguagesAreChosen() throws {
         try write([.tone(6, FakeWhisper.hi), .silence(0.6), .tone(5, FakeWhisper.hi), .silence(15), .noise(27, FakeWhisper.noise)])
-        let runner = FakeWhisper()
-        _ = try engine(runner).transcribeByLanguage(job(spoken: []))
-        XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"])
+        for spoken in [[], ["en"], ["en", "hi"]] {
+            let runner = FakeWhisper()
+            _ = try engine(runner).transcribeByLanguage(job(spoken: spoken))
+            XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["hi"], "\(spoken)")
+        }
+    }
+
+    /// Nothing in the recording says which language it is, so the only one the user speaks is the best guess.
+    func testARecordingWithOnlyNoiseIsWrittenInTheOnlyChosenLanguage() throws {
+        try write([.noise(27, FakeWhisper.noise)])
+        for language in ["en", "sv"] {
+            let runner = FakeWhisper()
+            _ = try engine(runner).transcribeByLanguage(job(spoken: [language]))
+            XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, [language])
+        }
     }
 
     /// whisper-cli stops with an error when it must find the language of a file of a few milliseconds.
