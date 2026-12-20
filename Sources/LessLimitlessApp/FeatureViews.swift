@@ -15,6 +15,8 @@ struct LibraryView: View {
     @State private var isSelecting = false
     @State private var openedID: UUID?
     @State private var showingDeleteSelectionConfirmation = false
+    /// The selected recordings as they were when the dialog opened: only these may be deleted.
+    @State private var shownInDialog: [LibraryRecording] = []
     @State private var mergeError: String?
 
     private var recordings: [LibraryRecording] {
@@ -54,7 +56,7 @@ struct LibraryView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .onDeleteCommand { if !selectedIDs.isEmpty { showingDeleteSelectionConfirmation = true } }
+            .onDeleteCommand { if !selectedIDs.isEmpty { askToDelete(selectedIDs) } }
             .onExitCommand { if isSelecting { endSelecting() } }
             .navigationDestination(item: $openedID) { id in
                 if let recording = library.recordings.first(where: { $0.id == id }) {
@@ -156,18 +158,27 @@ struct LibraryView: View {
                 Text(mergeError ?? "")
             }
             .confirmationDialog(
-                "Delete \(selectedIDs.count) selected recording(s)? Their audio, stored pendant pages, transcripts, summaries and tasks are removed permanently. This can't be undone.",
+                "Delete \(shownInDialog.count) selected recording(s)? Their audio, stored pendant pages, transcripts, summaries and tasks are removed permanently. This can't be undone.",
                 isPresented: $showingDeleteSelectionConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Delete \(selectedIDs.count) Selected", role: .destructive) {
+                Button("Delete \(shownInDialog.count) Selected", role: .destructive) {
+                    let shown = shownInDialog
                     Task {
-                        await library.deleteRecordings(ids: selectedIDs, encounterGapMilliseconds: settings.encounterGapMilliseconds)
+                        await library.deleteRecordings(
+                            shown, encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                            job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                        )
                         selectedIDs.removeAll()
                     }
                 }
             }
         }
+    }
+
+    private func askToDelete(_ ids: Set<UUID>) {
+        shownInDialog = library.recordings.filter { ids.contains($0.id) }
+        showingDeleteSelectionConfirmation = true
     }
 
     private func beginSelecting() { isSelecting = true }
@@ -236,7 +247,7 @@ struct LibraryView: View {
             Divider()
             Button("Delete…", role: .destructive) {
                 selectedIDs = ids
-                showingDeleteSelectionConfirmation = true
+                askToDelete(ids)
             }
         }
     }

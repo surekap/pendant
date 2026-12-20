@@ -11,6 +11,8 @@ struct LibraryDetailView: View {
     @State private var baseline: RecordingEdits
     @State private var confirmingDeleteAudio = false
     @State private var confirmingDelete = false
+    /// The recording as it was when the dialog opened: only this may be deleted.
+    @State private var shownInDialog: LibraryRecording?
     @State private var showingSuggestions = false
     @State private var showEnglish = false
     @State private var showHidden = false
@@ -194,9 +196,9 @@ struct LibraryDetailView: View {
                     Section("Audio") {
                         Button("Show Audio in Finder") { showInFinder() }
                             .disabled(draft.mediaRelativePath == nil)
-                        Button("Delete Audio Only…") { confirmingDeleteAudio = true }
+                        Button("Delete Audio Only…") { shownInDialog = draft; confirmingDeleteAudio = true }
                             .disabled(draft.mediaRelativePath == nil || isWorking)
-                        Button("Delete Audio and Text…", role: .destructive) { confirmingDelete = true }
+                        Button("Delete Audio and Text…", role: .destructive) { shownInDialog = draft; confirmingDelete = true }
                     }
                 } label: {
                     Label("Actions", systemImage: "ellipsis.circle")
@@ -268,8 +270,14 @@ struct LibraryDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Delete Audio Only", role: .destructive) {
+                guard let shown = shownInDialog else { return }
                 playback.stop()
-                Task { await library.deleteAudio(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds) }
+                Task {
+                    await library.deleteAudio(
+                        shown, encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                        job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                    )
+                }
             }
         }
         .confirmationDialog(
@@ -278,9 +286,13 @@ struct LibraryDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Delete Audio and Text", role: .destructive) {
+                guard let shown = shownInDialog else { return }
                 playback.stop()
                 Task {
-                    await library.delete(draft, encounterGapMilliseconds: settings.encounterGapMilliseconds)
+                    await library.deleteRecordings(
+                        [shown], encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                        job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                    )
                     dismiss()
                 }
             }
@@ -728,7 +740,7 @@ struct LibraryDetailView: View {
             mergeWithNext: mergeBlocker == nil && neighbors.next != nil && !isWorking ? { merge(with: neighbors.next, isNext: true) } : nil,
             copyMarkdown: { copyMarkdown() },
             showInFinder: draft.mediaRelativePath != nil ? { showInFinder() } : nil,
-            delete: { confirmingDelete = true }
+            delete: { shownInDialog = draft; confirmingDelete = true }
         )
     }
 

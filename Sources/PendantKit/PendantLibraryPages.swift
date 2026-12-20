@@ -51,6 +51,11 @@ public struct RecordingDeletion: Sendable {
         public var failed: [UUID] = []
         /// Recordings that are gone, but whose pages stay (in part), because it is not certain which are theirs alone.
         public var pagesKept: [UUID] = []
+        /// Recordings that have new pages at their end since the user saw them, and the pages that the user saw. Nothing
+        /// of them has changed yet: cut the new pages off, then delete what is left with `expecting`.
+        public var grown: [UUID: [PendantPageIdentity]] = [:]
+        /// Recordings that are different in another way since the user saw them. Nothing of them has changed.
+        public var changed: [UUID] = []
         /// The list of deleted pages could not be saved, or the vault could not be opened. Nothing was deleted for it.
         public var problem: String?
 
@@ -60,6 +65,10 @@ public struct RecordingDeletion: Sendable {
         public func message(for part: Part) -> String? {
             var lines: [String] = []
             if let problem { lines.append(problem) }
+            if !changed.isEmpty {
+                lines.append("\(changed.count) recording(s) are different now: Pendant pages arrived, or they were joined with another recording. "
+                    + (part == .recording ? "They were not deleted." : "The audio was kept.") + " Look at them again, then repeat.")
+            }
             if !failed.isEmpty, problem == nil {
                 lines.append(part == .recording ? "Could not delete \(failed.count) recording(s)."
                     : "Could not find out for certain which Pendant pages belong to this recording, or could not save the change. Its audio was kept.")
@@ -81,22 +90,35 @@ public struct RecordingDeletion: Sendable {
 
     /// `deleted` is the list to add to; the changed list comes back with the report. `pipeline` is nil when the vault
     /// could not be opened: then recordings from the Pendant are not deleted. With `expected`, a recording from the
-    /// Pendant is deleted only if it has exactly these pages.
+    /// Pendant is deleted only if it has exactly these pages. With `shown`, the recordings as the user saw them, one from
+    /// the Pendant is deleted only if its audio is still the same.
     public func delete(
-        _ ids: [UUID], part: Part, expecting expected: [PendantPageIdentity]? = nil, deleted: DeletedEncounterRegistry, pipeline: PendantVaultSessionPipeline?
+        _ ids: [UUID], part: Part, expecting expected: [PendantPageIdentity]? = nil, shown: [LibraryRecording] = [], deleted: DeletedEncounterRegistry, pipeline: PendantVaultSessionPipeline?
     ) async -> (report: Report, deleted: DeletedEncounterRegistry) {
         var report = Report(), registry = deleted
         let all = await store.recordings()
         let map = pipeline?.pageMap()
         var holders = map.map { PageHolders(all, in: $0) }
         for id in ids {
-            guard let recording = all.first(where: { $0.id == id }) else { continue }
+            let old = shown.first { $0.id == id }
+            guard let recording = all.first(where: { $0.id == id }) else {
+                // Gone already. If another recording holds its audio now, the two were joined, and that one stays.
+                if let old, case .pendant = old.source, old.mediaRelativePath != nil, let map, let holders,
+                   map.pages(of: old).known?.contains(where: { holders.mayBeHeld($0.identity) }) == true { report.changed.append(id) }
+                continue
+            }
             var added: [DeletedPage] = []
             var kept = false
             if case .pendant = recording.source {
                 guard let map, holders != nil else {
                     report.problem = Self.vaultProblem
                     report.failed.append(id)
+                    continue
+                }
+                if let old, old.mediaRelativePath != recording.mediaRelativePath {
+                    if let audio = pipeline?.stillShown(of: [old])[0], !audio.newPages.isEmpty {
+                        report.grown[id] = audio.pages
+                    } else { report.changed.append(id) }
                     continue
                 }
                 let mine: [VaultPage]

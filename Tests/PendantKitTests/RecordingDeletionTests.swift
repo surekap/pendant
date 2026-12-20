@@ -56,7 +56,7 @@ final class RecordingDeletionTests: XCTestCase {
         for session in pipeline.describeForLibrary().exportedSessions {
             let path = session.mediaRelativePath
             let anchors = session.pageOffsets.map { ClockAnchor(audioOffset: $0.startSeconds, wallTime: date($0.timestampMilliseconds!)) }
-            switch session.target(in: await store.recordings(), startedAt: nil) {
+            switch session.target(in: await store.recordings(), startedAt: session.earliestTimestampMilliseconds.map(date)) {
             case .existing(let first, let leftovers):
                 if first.mediaRelativePath != path {
                     try await store.update(id: first.id) {
@@ -525,6 +525,178 @@ final class RecordingDeletionTests: XCTestCase {
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: boundariesURL.path))
         }
+    }
+
+    // MARK: - Whole recordings, as the user saw them
+
+    /// The steps of the app for whole recordings. `shown` is what the dialog had. `meanwhile` is what arrives between
+    /// the cut and the import after it.
+    private func deleteShown(_ shown: [LibraryRecording], part: RecordingDeletion.Part = .recording, meanwhile: () throws -> Void = {}) async throws -> RecordingDeletion.Report {
+        let before = await context()
+        let result = await RecordingDeletion(store: store).delete(shown.map(\.id), part: part, shown: shown, deleted: before.deleted, pipeline: try before.pipeline())
+        var report = result.report
+        for old in shown {
+            guard let pages = report.grown[old.id] else { continue }
+            let audio = try await context().pipeline().stillShown(of: [old])[0]
+            var boundaries = ConversationBoundaries(fileURL: boundariesURL)
+            try boundaries.split(at: try XCTUnwrap(audio).cuts(at: [], atEnd: true).map(\.pageKey))
+            try meanwhile()
+            try await sync()
+            let second = try await delete([old], part: part, expecting: pages)
+            report.done += second.done
+            report.failed += second.failed
+        }
+        try await context().pipeline().removeDeletedPages()
+        return report
+    }
+
+    func testAWholeRecordingThatDidNotGrowIsDeleted() async throws {
+        for part in [RecordingDeletion.Part.recording, .audioOnly] {
+            try? FileManager.default.removeItem(at: root)
+            try await setUp()
+            for n in 0..<3 { try send(n, at: Double(n)) }
+            let shown = try await sync()
+            let report = try await deleteShown(shown, part: part)
+            XCTAssertEqual(report.done, [shown[0].id])
+            XCTAssertNil(report.message(for: part))
+            XCTAssertEqual(noted, [0, 1, 2])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: boundariesURL.path), "no cut was made")
+        }
+    }
+
+    func testTheNewPagesOfAWholeRecordingStay() async throws {
+        for part in [RecordingDeletion.Part.recording, .audioOnly] {
+            try? FileManager.default.removeItem(at: root)
+            try await setUp()
+            for n in 0..<3 { try send(n, at: Double(n)) }
+            let shown = try await sync()
+            for n in 3..<5 { try send(n, at: Double(n)) }
+            try await sync()
+            let report = try await deleteShown(shown, part: part) { try self.send(5, at: 5) }
+            XCTAssertEqual(report.done, [shown[0].id])
+            XCTAssertNil(report.message(for: part))
+            XCTAssertEqual(noted, [0, 1, 2])
+            XCTAssertEqual(stored, [3, 4, 5])
+            try await sync()
+            let held = try await held()
+            XCTAssertEqual(held, [[3, 4, 5]])
+            let left = await library()
+            XCTAssertEqual(left.contains { $0.id == shown[0].id && $0.mediaRelativePath == nil }, part == .audioOnly)
+        }
+    }
+
+    func testNewSilentPagesOfAWholeRecordingStay() async throws {
+        for n in 0..<3 { try send(n, at: Double(n)) }
+        let shown = try await sync()
+        try send(3, at: 3, silent: true)
+        try await sync()
+        let report = try await deleteShown(shown)
+        XCTAssertEqual(report.done, [shown[0].id])
+        XCTAssertEqual(noted, [0, 1, 2])
+        XCTAssertEqual(stored, [3])
+    }
+
+    func testAWholeRecordingWithALatePageIsNotDeleted() async throws {
+        for (part, late) in [(RecordingDeletion.Part.recording, 1.5), (.audioOnly, 1.5), (.recording, -1)] {
+            try? FileManager.default.removeItem(at: root)
+            try await setUp()
+            for n in 0..<3 { try send(n, at: 10 + Double(n)) }
+            let shown = try await sync()
+            try send(3, at: 13); try send(20, at: 10 + late)
+            try await sync()
+            let report = try await deleteShown(shown, part: part)
+            XCTAssertEqual(report.done, [])
+            XCTAssertEqual(report.changed, [shown[0].id])
+            XCTAssertEqual(report.message(for: part)?.contains("different now"), true)
+            XCTAssertEqual(noted, [])
+            XCTAssertEqual(stored, [0, 1, 2, 3, 20])
+            let left = await library()
+            XCTAssertNotNil(left.first?.mediaRelativePath)
+        }
+    }
+
+    func testABulkDeleteGoesOnAfterAChangedRecording() async throws {
+        for start in 0..<4 { for n in 0..<2 { try send(start * 4 + n, at: Double(start * 600 + n)) } }
+        let shown = try await sync()
+        XCTAssertEqual(shown.count, 4)
+        try send(2, at: 2)                       // the first one grew
+        try send(20, at: 600.5)                  // a late page in the second one
+        try await sync()
+        let report = try await deleteShown(Array(shown.prefix(3)))
+        XCTAssertEqual(Set(report.done), [shown[0].id, shown[2].id])
+        XCTAssertEqual(report.changed, [shown[1].id])
+        XCTAssertEqual(noted, [0, 1, 8, 9])
+        try await sync()
+        let held = try await held()
+        XCTAssertEqual(held, [[2], [4, 20, 5], [12, 13]])
+    }
+
+    func testAWholeRecordingJoinedWithAnotherIsNotDeleted() async throws {
+        for (n, t) in [0.0, 1, 600, 601].enumerated() { try send(n, at: t) }
+        let shown = try await sync()
+        gap = 900_000
+        try await sync()
+        let first = try await deleteShown([shown[0]])
+        XCTAssertEqual(first.changed, [shown[0].id])
+        // The row of the second one is gone, as after a merge by the user. Its audio is in the first one.
+        try await store.delete(id: shown[1].id)
+        let second = try await deleteShown([shown[1]])
+        XCTAssertEqual(second.changed, [shown[1].id])
+        XCTAssertEqual(noted, [])
+        // A recording that is really gone needs no message.
+        try await store.delete(id: shown[0].id)
+        let third = try await deleteShown([shown[0]])
+        XCTAssertNil(third.message(for: .recording))
+    }
+
+    func testARecordingWithoutAKeyOrAnchors() async throws {
+        func old() async throws -> LibraryRecording {
+            try? FileManager.default.removeItem(at: root)
+            try await setUp()
+            for n in [0, 1, 3] { try send(n, at: Double(n)) }
+            let row = try await sync()[0]
+            return try await store.update(id: row.id) { $0.pendantEncounterKey = nil; $0.clockAnchors = [] }
+        }
+        var shown = try await old()
+        var report = try await deleteShown([shown])
+        XCTAssertEqual(report.done, [shown.id])
+        XCTAssertEqual(noted, [0, 1, 3])
+
+        shown = try await old()
+        try send(4, at: 4)
+        try await sync()
+        report = try await deleteShown([shown])
+        XCTAssertEqual(report.done, [shown.id])
+        XCTAssertEqual(noted, [0, 1, 3])
+        XCTAssertEqual(stored, [4])
+
+        // Its pages are uncertain already, and no import has changed it: as before, the row goes and the pages stay.
+        shown = try await old()
+        try send(2, at: 2)
+        report = try await deleteShown([shown])
+        XCTAssertEqual(report.done, [shown.id])
+        XCTAssertEqual(report.pagesKept, [shown.id])
+        XCTAssertEqual(noted, [])
+        XCTAssertEqual(stored, [0, 1, 2, 3])
+    }
+
+    func testTheTextThatTheUserSawStaysWhenOnlyTheAudioIsDeleted() {
+        func line(_ start: Double) -> TranscriptSegment { TranscriptSegment(startTime: start, endTime: start + 1, text: "line") }
+        let seen = LibraryGeneratedArtifact(kind: "summary", text: "seen"), gone = LibraryGeneratedArtifact(kind: "summary", text: "gone")
+        let lines = [line(0), line(9), line(10)]
+        var shown = LibraryRecording(title: "r", source: .pendant(deviceName: "P"), startedAt: date(Self.base))
+        shown.generatedArtifacts = [gone, seen]
+        var whole = shown
+        var edited = seen
+        edited.text = "edited"
+        whole.englishSegments = lines
+        whole.generatedArtifacts = [edited, LibraryGeneratedArtifact(kind: "summary", text: "of all the audio")]
+        var piece = whole
+        piece.englishSegments = []
+        piece.generatedArtifacts = []
+        piece.keepText(of: shown, from: whole, through: 10)
+        XCTAssertEqual(piece.englishSegments, Array(lines.prefix(2)))
+        XCTAssertEqual(piece.generatedArtifacts.map(\.text), ["gone", "edited"])
     }
 
     // MARK: - A recording that still grows

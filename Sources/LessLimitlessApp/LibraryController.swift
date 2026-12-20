@@ -53,7 +53,8 @@ final class LibraryController: ObservableObject {
     private static let pendantAudioCacheBytes: Int64 = 200_000_000
     /// How many pages the last sync deleted because they belonged to no recording.
     /// True while a split or merge runs; background syncs and the transcription queue wait for it.
-    @Published private(set) var isCuttingConversations = false
+    @Published private var cutting = ExclusiveAction()
+    var isCuttingConversations: Bool { cutting.isRunning }
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var reloadTask: Task<Void, Never>?
 
@@ -244,39 +245,67 @@ final class LibraryController: ObservableObject {
         }
     }
 
-    /// Deletes a recording for good: its audio, the pendant pages it showed, and the text. The pages are remembered as
-    /// deleted, so the pendant cannot send them back.
-    func delete(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
-        await deleteRecordings(ids: [recording.id], encounterGapMilliseconds: encounterGapMilliseconds)
+    /// Deletes recordings for good: the audio, the pendant pages they showed, and the text. The pages are remembered as
+    /// deleted, so the pendant cannot send them back. `shown` is what the user saw when the dialog opened. Returns how
+    /// many were deleted.
+    @discardableResult
+    func deleteRecordings(
+        _ shown: [LibraryRecording], encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
+    ) async -> Int {
+        await delete(shown, part: .recording, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
     }
 
     /// Deletes only a recording's audio and the pendant pages it showed. Transcript, summary, tasks, notes and tags
     /// stay, and later syncs leave the recording alone.
-    func deleteAudio(_ recording: LibraryRecording, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async {
-        guard recording.mediaRelativePath != nil else { return }
-        await delete([recording.id], part: .audioOnly, encounterGapMilliseconds: encounterGapMilliseconds)
+    func deleteAudio(
+        _ shown: LibraryRecording, encounterGapMilliseconds: UInt64, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
+    ) async {
+        guard shown.mediaRelativePath != nil else { return }
+        await delete([shown], part: .audioOnly, encounterGapMilliseconds: encounterGapMilliseconds, job: job, summaryBackend: summaryBackend)
     }
 
-    /// Bulk delete for the Library view's multi-select mode.
     // ponytail: still one library.json rewrite per item inside the store;
     // fine at this size (26 KB). Batch it in LocalLibraryStore if libraries
     // ever get large.
+    /// Deletes what the user saw. From a recording that has grown since, the new pages are cut off first: they stay as a
+    /// recording of their own.
     @discardableResult
-    func deleteRecordings(ids: Set<UUID>, encounterGapMilliseconds: UInt64 = PendantSessionAssembler.defaultEncounterGapMilliseconds) async -> Int {
-        await delete(Array(ids), part: .recording, encounterGapMilliseconds: encounterGapMilliseconds)
+    private func delete(
+        _ shown: [LibraryRecording], part: RecordingDeletion.Part, encounterGapMilliseconds: UInt64,
+        job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?
+    ) async -> Int {
+        let report = await delete(shown.map(\.id), part: part, shown: shown, encounterGapMilliseconds: encounterGapMilliseconds)
+        guard !report.grown.isEmpty else { return report.done.count }
+        var count = report.done.count
+        var problems = [report.message(for: part)].compactMap { $0 }
+        for old in shown {
+            guard let pages = report.grown[old.id] else { continue }
+            await waitForPageWork(alsoCutting: true)
+            guard await splitPieces(old, at: [], atEnd: true, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) != nil else {
+                problems.append("“\(old.title)” has grown, and was not deleted. \(errorMessage ?? "")")
+                continue
+            }
+            let second = await delete([old.id], part: part, expecting: pages, encounterGapMilliseconds: encounterGapMilliseconds)
+            count += second.done.count
+            if let problem = second.message(for: part) { problems.append("“\(old.title)”: \(problem)") }
+        }
+        if !problems.isEmpty { errorMessage = problems.joined(separator: " "); notice = errorMessage }
+        restartQueue(job: job, summaryBackend: summaryBackend)
+        return count
     }
 
-    /// The rules are in `RecordingDeletion`. Returns how many were deleted.
-    @discardableResult
-    private func delete(_ ids: [UUID], part: RecordingDeletion.Part, expecting: [PendantPageIdentity]? = nil, encounterGapMilliseconds: UInt64) async -> Int {
-        guard let store else { return 0 }
+    /// The rules are in `RecordingDeletion`.
+    private func delete(
+        _ ids: [UUID], part: RecordingDeletion.Part, expecting: [PendantPageIdentity]? = nil, shown: [LibraryRecording] = [], encounterGapMilliseconds: UInt64
+    ) async -> RecordingDeletion.Report {
+        guard let store else { return .init() }
         await waitForPageWork(alsoCutting: true)
         isChangingPages = true
         let activity = begin(.deleting, recording: part == .audioOnly ? ids.first : nil)
         var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let before = pages
         let result = await Task.detached(priority: .userInitiated) {
-            await RecordingDeletion(store: store).delete(ids, part: part, expecting: expecting, deleted: before.deleted, pipeline: try? before.pipeline())
+            await RecordingDeletion(store: store).delete(ids, part: part, expecting: expecting, shown: shown, deleted: before.deleted, pipeline: try? before.pipeline())
         }.value
         deletedEncounters = result.deleted
         isChangingPages = false
@@ -293,7 +322,7 @@ final class LibraryController: ObservableObject {
             if !removed { errorMessage = "Could not remove all pendant pages from the vault. The next syncs try again." }
             end(activity)
         }
-        return result.report.done.count
+        return result.report
     }
 
     private var vaultRootURL: URL { rootURL.appendingPathComponent("RawPageVault", isDirectory: true) }
@@ -1355,7 +1384,7 @@ extension LibraryController {
         }
         // A recording that has grown is never deleted whole: the new pages are cut off first.
         guard !requests.isEmpty || audio?.newPages.isEmpty == false else {
-            return await delete([recording.id], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds) == 1
+            return await delete([recording.id], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds).done.count == 1
         }
         // Nothing is transcribed yet: the middle piece is about to go, and the rest is done once it has.
         guard let pieces = await splitPieces(recording, at: requests, atEnd: atEnd, encounterGapMilliseconds: encounterGapMilliseconds, job: nil, summaryBackend: nil) else { return false }
@@ -1365,7 +1394,7 @@ extension LibraryController {
             return false
         }
         let middle = from > 2 ? pieces[1] : pieces[0]
-        let deleted = await delete([middle], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds) == 1
+        let deleted = await delete([middle], part: .recording, expecting: chosen, encounterGapMilliseconds: encounterGapMilliseconds).done.count == 1
         let problem = errorMessage
         finished = true
         await finishCutting(ids: pieces.filter { $0 != middle || !deleted }, job: job, summaryBackend: summaryBackend)
@@ -1420,10 +1449,10 @@ extension LibraryController {
         guard let store, !requests.isEmpty || atEnd, recordings.contains(where: { $0.id == recording.id }) else { return nil }
         if let blocker = cutBlocker(for: recording) { errorMessage = blocker; return nil }
         guard transcribingID != recording.id else { errorMessage = "Wait for the transcription to finish first"; return nil }
-        isCuttingConversations = true
+        guard let token = cutting.begin() else { return nil }
         var finished = false
         defer {
-            isCuttingConversations = false
+            cutting.end(token)
             if !finished { restartQueue(job: job, summaryBackend: summaryBackend) }
         }
         let activity = begin(.cutting, recording: recording.id)
@@ -1470,6 +1499,7 @@ extension LibraryController {
                     if skipped && !hadTranscript && through == nil { latest.skipTranscription = true }
                     // A summary of the whole recording says nothing true about a part of it.
                     latest.generatedArtifacts = []
+                    if requests.isEmpty, index == 0 { latest.keepText(of: shown, from: current, through: cuts.first?.offset ?? .infinity) }
                     if index > 0 {
                         latest.tags = recording.tags
                         if let title = cuts[index - 1].request.title { latest.title = title }
@@ -1479,7 +1509,7 @@ extension LibraryController {
         }
         await reload()
         finished = true
-        await finishCutting(ids: ids, job: job, summaryBackend: summaryBackend)
+        await finishCutting(ids: ids, token: token, job: job, summaryBackend: summaryBackend)
         return ids
     }
 
@@ -1602,10 +1632,10 @@ extension LibraryController {
             if let blocker = conversationEditBlocker(for: recording) { errorMessage = blocker; return false }
             if transcribingID == recording.id { errorMessage = "Wait for the transcription to finish first"; return false }
         }
-        isCuttingConversations = true
+        guard let token = cutting.begin() else { return false }
         var finished = false
         defer {
-            isCuttingConversations = false
+            cutting.end(token)
             if !finished { restartQueue(job: job, summaryBackend: summaryBackend) }
         }
         let activity = begin(.cutting, recording: first.id)
@@ -1691,13 +1721,14 @@ extension LibraryController {
         }
         await reload()
         finished = true
-        await finishCutting(ids: [first.id], job: job, summaryBackend: summaryBackend)
+        await finishCutting(ids: [first.id], token: token, job: job, summaryBackend: summaryBackend)
         return true
     }
 
     /// After a cut or merge: transcribe whatever has no transcript yet, and summarize the new parts.
-    private func finishCutting(ids: [UUID], job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
-        isCuttingConversations = false
+    private func finishCutting(ids: [UUID], token: UUID? = nil, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
+        // The transcriptions can take long, so the next cut may start meanwhile.
+        if let token { cutting.end(token) }
         await processPendingTranscriptions(job: job, summaryBackend: summaryBackend)
         guard let summaryBackend else { return }
         for id in ids {

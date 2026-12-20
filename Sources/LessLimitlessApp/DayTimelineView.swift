@@ -388,7 +388,10 @@ struct DayTimelineView: View {
         Task {
             switch pending {
             case .recordings(let list):
-                await library.deleteRecordings(ids: Set(list.map(\.id)), encounterGapMilliseconds: settings.encounterGapMilliseconds)
+                await library.deleteRecordings(
+                    list, encounterGapMilliseconds: settings.encounterGapMilliseconds,
+                    job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                )
             case .stretch(let recording, let range):
                 let done = await library.deleteRange(
                     of: recording, from: range.start, to: range.end,
