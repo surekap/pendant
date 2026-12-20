@@ -2,47 +2,72 @@
 
 import PackageDescription
 
+/// `PENDANT_IOS=1` gives the package for iOS: the two libraries, without the Mac app, the command-line tool and the
+/// tests. Run scripts/build-opus-ios.sh first. Without the variable this is the Mac package.
+/// Give xcodebuild `-onlyUsePackageVersionsFromResolvedFile` too. Otherwise it takes FluidAudio, which only the Mac app
+/// uses, out of Package.resolved, and the next Mac build may pick a newer version.
+let forIOS = Context.environment["PENDANT_IOS"] == "1"
+
 #if os(Linux)
-let pendantKitExcludes = ["PendantClient.swift"]
+var pendantKitExcludes = ["PendantClient.swift"]
 #else
-let pendantKitExcludes: [String] = []
+var pendantKitExcludes: [String] = []
 #endif
+
+if forIOS {
+    pendantKitExcludes += [
+        // These start other programs, which iOS does not allow.
+        "LocalTranscriptionEngine.swift", "SummaryBackend.swift", "WhisperModelStore.swift",
+        // Transcription, and the WAV readers that use WhisperLanguageDetector.
+        "WhisperLanguageDetector.swift", "MixedLanguageTranscription.swift", "SpeechPieces.swift", "LanguagePlan.swift",
+        "LanguageAnswers.swift", "RemoteTranscription.swift", "WAVInfo.swift", "AudioFiles.swift", "AudioLevels.swift",
+        // Summaries and the other work of a language model.
+        "ConversationSplitter.swift", "TranscriptCleaner.swift", "TranscriptTranslator.swift", "MeetingSummarizer.swift",
+        "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift"
+    ]
+}
 
 var products: [Product] = [
     .library(name: "Domain", targets: ["Domain"]),
-    .library(name: "PendantKit", targets: ["PendantKit"]),
-    .executable(name: "lesslimitless", targets: ["lesslimitless"])
+    .library(name: "PendantKit", targets: ["PendantKit"])
 ]
 
 var packageDependencies: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")]
 
 var targets: [Target] = [
-    .systemLibrary(name: "COpus", pkgConfig: "opus", providers: [.apt(["libopus-dev"]), .brew(["opus"])]),
+    forIOS
+        ? .binaryTarget(name: "COpus", path: ".build/ios/COpus.xcframework")
+        : .systemLibrary(name: "COpus", pkgConfig: "opus", providers: [.apt(["libopus-dev"]), .brew(["opus"])]),
     .target(name: "Domain", path: "Sources/Domain"),
     .target(
         name: "PendantKit",
         dependencies: ["Domain", "COpus", .product(name: "Crypto", package: "swift-crypto")],
         path: "Sources/PendantKit",
         exclude: pendantKitExcludes
-    ),
-    .executableTarget(name: "lesslimitless", dependencies: ["Domain", "PendantKit"], path: "Sources/LessLimitlessCLI"),
-    .testTarget(name: "DomainTests", dependencies: ["Domain"], path: "Tests/DomainTests"),
-    .testTarget(name: "PendantKitTests", dependencies: ["PendantKit", "Domain", "COpus"], path: "Tests/PendantKitTests")
+    )
 ]
 
-#if !os(Linux)
-products.append(.executable(name: "LessLimitlessApp", targets: ["LessLimitlessApp"]))
-packageDependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5"))
-targets.append(.executableTarget(
-    name: "LessLimitlessApp",
-    dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio")],
-    path: "Sources/LessLimitlessApp"
-))
-#endif
+if !forIOS {
+    products.append(.executable(name: "lesslimitless", targets: ["lesslimitless"]))
+    targets += [
+        .executableTarget(name: "lesslimitless", dependencies: ["Domain", "PendantKit"], path: "Sources/LessLimitlessCLI"),
+        .testTarget(name: "DomainTests", dependencies: ["Domain"], path: "Tests/DomainTests"),
+        .testTarget(name: "PendantKitTests", dependencies: ["PendantKit", "Domain", "COpus"], path: "Tests/PendantKitTests")
+    ]
+    #if !os(Linux)
+    products.append(.executable(name: "LessLimitlessApp", targets: ["LessLimitlessApp"]))
+    packageDependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5"))
+    targets.append(.executableTarget(
+        name: "LessLimitlessApp",
+        dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio")],
+        path: "Sources/LessLimitlessApp"
+    ))
+    #endif
+}
 
 let package = Package(
     name: "LessLimitless",
-    platforms: [.macOS("26.0")],
+    platforms: forIOS ? [.macOS("26.0"), .iOS("26.0")] : [.macOS("26.0")],
     products: products,
     dependencies: packageDependencies,
     targets: targets
