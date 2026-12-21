@@ -22,12 +22,12 @@ The new name is **Chinwaggle**. The code does not use it everywhere yet. Until t
 | Thing | Name now | Note |
 |---|---|---|
 | Product, website | Chinwaggle, [chinwaggle.com](https://chinwaggle.com) | |
-| This repository | `surekap/pendant`, branch `pendant` | |
-| Mac app that the build makes | `/Applications/Pendant.app` | A build from this branch shows the name "Pendant". |
+| This repository | `surekap/pendant`. Install from the latest release tag, see [docs/RELEASING.md](docs/RELEASING.md). | The branch `main` is the original Less Limitless app. Do not use it. |
+| Mac app that the build makes | `/Applications/Pendant.app` | The file keeps this name. The app shows the name Chinwaggle and the Chinwaggle icon. |
 | Mac process | `LessLimitlessApp` | |
 | Mac bundle identifier | `capital.sureka.pendant` | Do not change it: macOS ties the permissions and the firewall rule to it. |
 | Library folder | `~/Library/Application Support/Pendant` | Holds the recordings. Do not rename or move it. |
-| iPhone app | built from `ios`; the Xcode target is still called Pendant | |
+| iPhone app | built from `ios`; the Xcode project and target are still called Pendant | The home screen shows Chinwaggle. |
 | Command-line tool | `lesslimitless` | |
 
 When this README says "Pendant" for an app, a folder or a command, use that name exactly. "The Pendant" alone is the Limitless device.
@@ -123,10 +123,11 @@ Give your agent the address of this repository. It can be Claude Code, Codex or 
    brew install opus pkg-config cmake
    ```
 
-3. **Get the source.** Use the branch `pendant`. The branch `main` is the original app. If the folder is already there, run `git pull --ff-only` in it instead.
+3. **Get the source of the latest release.** Use the tag of the latest GitHub Release, never the branch `main` (the original app) or another branch. [docs/RELEASING.md](docs/RELEASING.md) explains why. If the folder is already there, run `git fetch --tags` in it and `git checkout` the new tag instead.
 
    ```sh
-   git clone --branch pendant https://github.com/surekap/pendant.git
+   TAG="$(gh release view -R surekap/pendant --json tagName -q .tagName)"   # without gh: read the tag on https://github.com/surekap/pendant/releases/latest
+   git clone --depth 1 --branch "$TAG" https://github.com/surekap/pendant.git
    cd pendant
    ```
 
@@ -366,7 +367,7 @@ sudo dnf install swift-lang opus-devel   # Debian/Ubuntu: libopus-dev + a Swift 
 
 ## Build
 
-Get the source first. `pendant` is the branch of this app. `main` is the original app, without changes.
+Get the source first. To use the app, build the tag of the latest release ([docs/RELEASING.md](docs/RELEASING.md)). To work on the code, use the branch `pendant`. `main` is the original app, without changes.
 
 ```sh
 git clone --branch pendant https://github.com/surekap/pendant.git
@@ -405,7 +406,7 @@ The last 100 sync reports are stored locally in `~/Library/Application Support/P
 
 ## Updates
 
-The app does not update itself. To update, get the new source, then build and install again (see [Build](#build)).
+The app does not update itself. To update, check https://github.com/surekap/pendant/releases/latest, check out the new tag, then build and install again (see [Build](#build)). Releases follow [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Use the library from an LLM
 

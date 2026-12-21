@@ -72,3 +72,9 @@ The command builds `dist/Pendant.app` and copies it to `/Applications/Pendant.ap
   - Settings, also before the first start: `defaults write capital.sureka.pendant Pendant.collector iPhone` (or `mac`) and `Pendant.phoneLinkPort -int 8765`. The key is `phone-link.key` in the library folder (64 small hexadecimal digits, mode 0600). With a key, the server starts at launch. Never print the key or put it in git.
   - When the iPhone collects, nothing may start Bluetooth on the Mac. Check `phone.collector` before you call `PendantClient`.
 - **Pendant audio is a cache.** `RawPageVault` (Opus pages) is the source; `PendantAudio/<id>.wav.export` is decoded from it. Sync (`describeForLibrary`) decodes nothing. `LibraryController.mediaURL(for:)` rebuilds a missing WAV (`exportEncounter`), and `prunePendantAudio` keeps the folder under 200 MB, deleting only audio the vault can rebuild. Never read a WAV path without going through `mediaURL`.
+
+## Releases and names
+
+- The product is **Chinwaggle** (https://chinwaggle.com). The bundle ID, `Pendant.app`, the process name and the library folder stay as they are; the README's names table lists them.
+- Follow `docs/RELEASING.md` for every release: only tagged GitHub Releases from the branch `pendant`, one version for both apps, a DMG only when it is Developer ID-signed and notarized.
+- The website's source is `website/`. Deploy it from there, only after the owner says yes.

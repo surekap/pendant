@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><title>Chinwaggle</title><rect width="1024" height="1024" fill="#17351c"/><g transform="translate(-16 -28)">  <!-- cream bubble: the voice -->
+  <g fill="#c6f19d">
+    <rect x="200" y="214" width="600" height="390" rx="195"/>
+    <path d="M292 520 C300 610 268 668 214 708 C316 706 392 664 440 590 Z"/>
+  </g>
+  <g fill="#0f1f10">
+    <rect x="322" y="369" width="42" height="80" rx="21"/>
+    <rect x="396" y="324" width="42" height="170" rx="21"/>
+    <rect x="470" y="289" width="42" height="240" rx="21"/>
+    <rect x="544" y="334" width="42" height="150" rx="21"/>
+    <rect x="618" y="374" width="42" height="70" rx="21"/>
+  </g>
+  <!-- plum bubble: the transcript; a gap in the background colour separates it -->
+  <g fill="#17351c" stroke="#17351c" stroke-width="56" stroke-linejoin="round">
+    <rect x="404" y="476" width="452" height="316" rx="158"/>
+    <path d="M736 740 C748 812 780 846 830 868 C756 872 698 842 664 782 Z"/>
+  </g>
+  <g fill="#ffffff">
+    <rect x="404" y="476" width="452" height="316" rx="158"/>
+    <path d="M736 740 C748 812 780 846 830 868 C756 872 698 842 664 782 Z"/>
+  </g>
+  <g fill="#0f1f10">
+    <rect x="500" y="568" width="262" height="34" rx="17"/>
+    <rect x="500" y="626" width="200" height="34" rx="17"/>
+    <rect x="500" y="684" width="132" height="34" rx="17" opacity="0.55"/>
+  </g></g></svg>

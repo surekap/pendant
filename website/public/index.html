@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chinwaggle: your chats, kept at home</title>
+<meta name="description" content="Chinwaggle is a free, open-source Mac and iPhone app for wearable recorders. It copies, transcribes and summarises your recordings on your own devices. No account, no subscription, no cloud.">
+<meta name="theme-color" content="#0f1f10">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/zilla-slab-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/zilla-slab-600.woff2" as="font" type="font/woff2" crossorigin>
+<meta property="og:title" content="Chinwaggle">
+<meta property="og:description" content="Your chats, kept at home. A free Mac and iPhone app for wearable recorders, with no cloud.">
+<meta property="og:image" content="https://chinwaggle.com/icon-512.png">
+<meta property="og:url" content="https://chinwaggle.com">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="split">
+  <!-- reading column -->
+  <div class="read">
+    <header class="sheet hero" id="top">
+      <nav class="topnav" aria-label="Main">
+        <a href="#works">Devices</a>
+        <a class="wordmark" href="#top" aria-label="Chinwaggle, home">Chinwaggle</a>
+        <a href="https://github.com/surekap/pendant">GitHub</a>
+      </nav>
+      <div class="hero-copy">
+        <h1 class="reveal">Your chats, kept at home</h1>
+        <p class="lead reveal">Chinwaggle is a free Mac and iPhone app for wearable voice recorders. It copies, transcribes and sums up your recordings on your own devices. No account, no subscription, no cloud.</p>
+        <a class="btn reveal" href="https://github.com/surekap/pendant">Get it on GitHub</a>
+      </div>
+    </header>
+
+    <section class="sheet works" id="works" data-stage="devices" aria-labelledby="works-h">
+      <div class="menu">
+        <h2 id="works-h" class="reveal">What it works with</h2>
+        <p class="menu-note reveal">One home for the recordings of several recorder brands.</p>
+        <div class="menu-group reveal">
+          <h3>Recorders</h3>
+          <dl>
+            <div><dt>Limitless Pendant</dt><dd>Works now</dd><p>Pairing, battery and download over Bluetooth. No Limitless account.</p></div>
+            <div><dt>Plaud</dt><dd>Planned</dd><p>Support is in development.</p></div>
+          </dl>
+        </div>
+        <div class="menu-group reveal">
+          <h3>Your Apple devices</h3>
+          <dl>
+            <div><dt>Mac</dt><dd>macOS 26</dd><p>Collects, checks, stores, transcribes and sums up.</p></div>
+            <div><dt>iPhone</dt><dd>iOS 26</dd><p>Optional. Collects while you are out and sends the audio to your Mac over Tailscale.</p></div>
+          </dl>
+        </div>
+        <div class="menu-group reveal">
+          <h3>What it costs</h3>
+          <dl>
+            <div><dt>The apps</dt><dd>Free</dd></div>
+            <div><dt>An account</dt><dd>None</dd></div>
+            <div><dt>A subscription</dt><dd>None</dd></div>
+            <div><dt>The licence</dt><dd>MIT</dd></div>
+          </dl>
+        </div>
+        <p class="menu-foot reveal">Store downloads are on the way.<br>Today you build it from the source.</p>
+      </div>
+    </section>
+
+    <section class="sheet private" id="private" data-stage="private" aria-labelledby="private-h">
+      <h2 id="private-h" class="reveal">Private, and careful with every word</h2>
+
+      <div class="proof reveal">
+        <div class="proof-panel"><div data-ui class="ui ui-row">
+          <span>Recordings come from</span>
+          <span class="seg" role="presentation"><span>This Mac</span><span class="on">iPhone</span></span>
+        </div></div>
+        <div class="proof-text">
+          <h3>Nothing to sign up for</h3>
+          <p>No account, with us or with the recorder's maker. Your Mac or your iPhone talks to the recorder directly over Bluetooth.</p>
+        </div>
+      </div>
+
+      <div class="proof reveal">
+        <div class="proof-panel"><div data-ui class="ui ui-stack">
+          <div class="ui-title">Languages you speak</div>
+          <label class="tick on">English</label>
+          <label class="tick on">Hindi</label>
+          <label class="tick">Swedish</label>
+        </div></div>
+        <div class="proof-text">
+          <h3>Transcribed on your Mac</h3>
+          <p>whisper.cpp writes the words and FluidAudio tells the voices apart, both on your Mac. Each part of a chat is written in the language spoken there.</p>
+        </div>
+      </div>
+
+      <div class="proof reveal">
+        <div class="proof-panel"><div data-ui class="ui ui-stack">
+          <div class="ui-title">Last sync</div>
+          <div class="ui-kv"><span>Pages copied</span><b>84</b></div>
+          <div class="ui-kv"><span>Hash checked</span><b>84</b></div>
+          <div class="ui-kv"><span>Written to disk</span><b>84</b></div>
+        </div></div>
+        <div class="proof-text">
+          <h3>Checked before it counts</h3>
+          <p>Every raw page from the recorder is hash-checked and kept before anything reads it. Transcripts and summaries can always be rebuilt from it.</p>
+        </div>
+      </div>
+
+      <div class="proof reveal">
+        <div class="proof-panel"><div data-ui class="ui ui-row">
+          <span>Free pendant storage after syncing</span>
+          <span class="switch" aria-hidden="true"></span>
+        </div></div>
+        <div class="proof-text">
+          <h3>The recorder forgets only when you say</h3>
+          <p>This switch is off at first. When you turn it on, the recorder frees space only for pages that are checked and stored on your Mac.</p>
+        </div>
+      </div>
+
+      <div class="proof reveal">
+        <div class="proof-panel"><div data-ui class="ui ui-stack">
+          <div class="ui-title">Summaries made by</div>
+          <span class="seg wide"><span class="on">Apple Intelligence</span><span>Local model</span><span>Other</span></span>
+        </div></div>
+        <div class="proof-text">
+          <h3>You choose the model</h3>
+          <p>Summaries use Apple Intelligence on your Mac by default. A local model through Ollama keeps the text on your Mac too. Other providers are your choice.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- the stage that stays -->
+  <aside class="stage" aria-label="A sample recording in Chinwaggle">
+    <div class="stage-inner">
+      <div class="view on" data-view="recording">
+        <div data-ui class="win">
+          <div class="win-bar"><i></i><i></i><i></i><span>Planning the garden</span></div>
+          <div class="win-tabs"><span class="on">Transcript</span><span>Overview</span><span>Notes</span></div>
+          <ol class="tx">
+            <li><time>0:04</time><b class="me">You</b><p>If we put the beds along the south fence, they get sun all afternoon.</p></li>
+            <li><time>0:11</time><b>Speaker 2</b><p>True, but the hose doesn't reach that far. We'd need a second tap.</p></li>
+            <li><time>0:19</time><b class="me">You</b><p>Or a longer hose. Thirty metres is cheap.</p></li>
+            <li><time>0:24</time><b>Speaker 2</b><p>Fine. Tomatoes there, and herbs by the kitchen door.</p></li>
+            <li class="hot"><time>0:31</time><b class="me">You</b><p>I'll order the hose tonight. Can you ask about the timber?</p></li>
+            <li><time>0:37</time><b>Speaker 2</b><p>I'll ask tomorrow. Raised beds, or straight in the ground?</p></li>
+            <li><time>0:44</time><b class="me">You</b><p>Raised. The soil here is mostly clay.</p></li>
+          </ol>
+        </div>
+      </div>
+      <div class="view" data-view="devices">
+        <div data-ui class="win narrow">
+          <div class="win-bar"><i></i><i></i><i></i><span>Recorder</span></div>
+          <div class="dev">
+            <div class="dev-name">Limitless Pendant</div>
+            <div class="ui-kv"><span>Connection</span><b class="ok">Connected</b></div>
+            <div class="ui-kv"><span>Battery</span><b>78%</b></div>
+            <div class="ui-kv"><span>Audio waiting</span><b>None</b></div>
+            <div class="ui-kv"><span>Collected by</span><b>iPhone</b></div>
+            <div class="ui-kv"><span>Sent to</span><b>This Mac</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="view" data-view="private">
+        <div data-ui class="win narrow">
+          <div class="win-bar"><i></i><i></i><i></i><span>Settings</span></div>
+          <div class="dev">
+            <div class="ui-kv"><span>Library</span><b>On this Mac</b></div>
+            <div class="ui-kv"><span>Transcription</span><b>On this Mac</b></div>
+            <div class="ui-kv"><span>Speakers</span><b>On this Mac</b></div>
+            <div class="ui-kv"><span>Summaries</span><b>Apple Intelligence</b></div>
+            <div class="ui-kv"><span>Free pendant storage</span><b>Off</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="stage-bar"><span>Sample recording, 18 minutes</span><span>Stored on this Mac</span></div>
+    </div>
+  </aside>
+</div>
+
+<!-- full width from here -->
+<section class="band" id="band" aria-labelledby="band-h">
+  <h2 id="band-h" class="reveal">A chinwag is as old as the doorstep</h2>
+  <figure class="b1 reveal"><img src="assets/two-women-talking-bloch.jpg" width="1200" height="1601" alt="A painting of two old women in aprons and headscarves talking in a sunlit doorway" loading="lazy" decoding="async"><figcaption>Two women talking at a door, painted in 1874.</figcaption></figure>
+  <figure class="b2 reveal"><img src="assets/three-beauties-chatting.jpg" width="800" height="1627" alt="A Japanese hanging scroll of three women in kimonos chatting by a veranda" loading="lazy" decoding="async"><figcaption>Three friends chatting by a veranda, about 1792.</figcaption></figure>
+  <div class="b3 reveal">
+    <figure><img src="assets/wax-cylinder-recorder.jpg" width="1024" height="908" alt="An engraving of an early wax cylinder phonograph, and two men speaking into it and listening to it" loading="lazy" decoding="async"><figcaption>An early phonograph, the first machine to keep the spoken word.</figcaption></figure>
+    <p>People have always talked on the doorstep. Only the keeping is new, and it belongs at home too: on your Mac, in your library, under your name.</p>
+  </div>
+</section>
+<section class="show" id="show" aria-labelledby="show-h">
+  <h2 id="show-h" class="sr-only">What you get back from a chat</h2>
+  <div class="show-index reveal" role="tablist" aria-label="What you get back">
+    <button role="tab" aria-selected="true" aria-controls="out-transcript" id="tab-transcript">Transcript</button>
+    <button role="tab" aria-selected="false" aria-controls="out-summary" id="tab-summary">Summary</button>
+    <button role="tab" aria-selected="false" aria-controls="out-export" id="tab-export">Export</button>
+  </div>
+  <div class="show-stage">
+    <div class="name-it reveal">
+      <label for="who">Who is Speaker 2?</label>
+      <input id="who" type="text" value="" placeholder="Type a name" maxlength="18" autocomplete="off">
+    </div>
+    <div class="out on" id="out-transcript" role="tabpanel" aria-labelledby="tab-transcript">
+      <div data-ui class="paper">
+        <div class="paper-head"><b>Planning the garden</b><span>Saturday, 14:02 · 18 min · Limitless Pendant</span></div>
+        <ol class="tx big">
+          <li><time>0:04</time><b class="me">You</b><p>If we put the beds along the south fence, they get sun all afternoon.</p></li>
+          <li><time>0:11</time><b class="who">Speaker 2</b><p>True, but the hose doesn't reach that far. We'd need a second tap.</p></li>
+          <li><time>0:19</time><b class="me">You</b><p>Or a longer hose. Thirty metres is cheap.</p></li>
+          <li><time>0:24</time><b class="who">Speaker 2</b><p>Fine. Tomatoes there, and herbs by the kitchen door.</p></li>
+          <li><time>0:31</time><b class="me">You</b><p>I'll order the hose tonight. Can you ask about the timber?</p></li>
+          <li><time>0:37</time><b class="who">Speaker 2</b><p>I'll ask tomorrow. Raised beds, or straight in the ground?</p></li>
+          <li><time>0:44</time><b class="me">You</b><p>Raised. The soil here is mostly clay.</p></li>
+        </ol>
+      </div>
+    </div>
+    <div class="out" id="out-summary" role="tabpanel" aria-labelledby="tab-summary" hidden>
+      <div data-ui class="paper">
+        <div class="paper-head"><b>Planning the garden</b><span>Summary · made on this Mac</span></div>
+        <div class="sum">
+          <h3>Decisions</h3>
+          <ul><li>The vegetable beds go along the south fence.</li><li>The beds are raised, because the soil is clay.</li></ul>
+          <h3>Action items</h3>
+          <ul class="tasks"><li><span class="box"></span>Order a 30 m hose <em>You · 0:31</em></li><li><span class="box"></span>Ask about the timber <em><span class="who">Speaker 2</span> · 0:37</em></li></ul>
+          <h3>Open questions</h3>
+          <ul><li>How many beds fit along the fence?</li></ul>
+        </div>
+      </div>
+    </div>
+    <div class="out" id="out-export" role="tabpanel" aria-labelledby="tab-export" hidden>
+      <div data-ui class="paper code">
+        <div class="paper-head"><b>Transcript export</b><span>JSON, for other programs</span></div>
+<pre><code>{
+  "title": "Planning the garden",
+  "time": "14:02",
+  "speakerNames": ["You", "<span class="who">Speaker 2</span>"],
+  "decisions": [
+    "The vegetable beds go along the south fence.",
+    "The beds are raised, because the soil is clay."
+  ],
+  "openQuestions": [
+    "How many beds fit along the fence?"
+  ]
+}</code></pre>
+      </div>
+    </div>
+  </div>
+  <p class="show-cap">A sample chat. Name a voice once, and Chinwaggle knows it in the next chat too.</p>
+</section>
+
+<section class="how" id="how" aria-labelledby="how-h">
+    <div class="how-left">
+    <h2 class="clause" aria-live="polite" id="clause">First, collect it</h2>
+    <p class="how-text" id="how-text">Your Mac or your iPhone connects to the recorder when it is in range, and copies the audio in the background.</p>
+  </div>
+  <div class="how-right">
+    <div data-ui class="win narrow" id="how-ui">
+      <div class="win-bar"><i></i><i></i><i></i><span>Chinwaggle</span></div>
+      <div class="dev" id="how-body"></div>
+    </div>
+  </div>
+  <div class="how-ctrl">
+    <label class="sr-only" for="stage-range">Stage</label>
+    <div class="track" id="track"><input type="range" id="stage-range" min="0" max="3" step="1" value="0" aria-valuetext="Collect"></div>
+    <div class="how-names" aria-hidden="true"><span class="on">Collect</span><span>Check</span><span>Transcribe</span><span>Sum up</span></div>
+  </div>
+</section>
+
+<section class="letter-wrap" id="open" aria-labelledby="open-h">
+  <div class="letter reveal">
+    <h2 id="open-h">Open source, and yours to keep</h2>
+    <p>Chinwaggle is open source under the MIT licence. Every line of it is on GitHub, so you can read what it does with your recordings before you trust it with them.</p>
+    <p>It began as a fork of <a href="https://github.com/Shadester/lesslimitless">Less Limitless</a>, and added an iPhone collector, automatic sync, a menu bar status and a far more careful way of freeing the recorder's storage.</p>
+    <p>There is no server behind it. When you stop using it, your library is still a folder on your Mac.</p>
+    <p class="sign">Chinwaggle<span>Free, for Mac and iPhone</span></p>
+    <div class="tear"><a href="https://github.com/surekap/pendant">github.com/surekap/pendant</a></div>
+  </div>
+</section>
+
+<section class="cta" id="get" aria-labelledby="get-h">
+  <div class="cta-left reveal">
+    <h2 id="get-h">Bring it home</h2>
+    <p>The apps are free. Store downloads are on the way; until then you build Chinwaggle from the source on your Mac, following <a href="https://github.com/surekap/pendant/releases/latest">the latest release</a>.</p>
+  </div>
+  <div class="cta-right reveal">
+    <form data-ui class="dialog" action="https://github.com/surekap/pendant/releases/latest" method="get">
+      <div class="dialog-title">Set up Chinwaggle</div>
+      <div class="field">
+        <span class="field-label" id="rec-l">Your recorder</span>
+        <div class="seg big" role="radiogroup" aria-labelledby="rec-l">
+          <button type="button" role="radio" aria-checked="true" class="on">Limitless Pendant</button>
+          <button type="button" role="radio" aria-checked="false">Plaud (soon)</button>
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label" id="col-l">Recordings come from</span>
+        <div class="seg big" role="radiogroup" aria-labelledby="col-l">
+          <button type="button" role="radio" aria-checked="false">This Mac</button>
+          <button type="button" role="radio" aria-checked="true" class="on">iPhone</button>
+        </div>
+      </div>
+      <p class="dialog-note" id="dialog-note">The iPhone collects while you are out and sends the audio to your Mac.</p>
+      <button type="submit" class="btn dark">Get the source on GitHub</button>
+    </form>
+  </div>
+</section>
+
+<footer class="foot">
+  <span>Chinwaggle, for wearable recorders</span>
+  <span class="foot-links"><a href="https://github.com/surekap/pendant">GitHub</a><a href="#works">Devices</a><a href="#private">Privacy</a></span>
+  <span>Not affiliated with Limitless or Plaud. Ask people before you record them.</span>
+  <span class="credits">Pictures: “Two women talking” by Carl Bloch, 1874, CC0, via Wikimedia Commons. “Three Beauties Chatting by a Veranda” by Katsukawa Shunsho, about 1792, CC0, via the Art Institute of Chicago. “Edison wax cylinder recorder”, CC0, via rawpixel.</span>
+</footer>
+
+<script src="main.js" defer></script>
+</body>
+</html>
