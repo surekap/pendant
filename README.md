@@ -1,8 +1,10 @@
 <div align="center">
 
-# 🎙️ Pendant
+# 🎙️ Chinwaggle
 
-**A private, local-first Mac and iPhone app for the Limitless Pendant. No Limitless account, no cloud.**
+**A private, local-first Mac and iPhone app for wearable recorders, starting with the Limitless Pendant. No account, no cloud.**
+
+**Website: [chinwaggle.com](https://chinwaggle.com)**
 
 ![Xcode](https://img.shields.io/badge/Xcode-26.4%2B-orange)
 ![Platform](https://img.shields.io/badge/platform-macOS%2026%2B-blue)
@@ -11,7 +13,24 @@
 
 </div>
 
-Pendant is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app.
+Chinwaggle (until December 2026 called "Pendant") is a fork of [Less Limitless](https://github.com/Shadester/lesslimitless) by Erik Lindberg. It has its own name, bundle identifier and library folder, so it can be installed next to the original app.
+
+### Names: read this first (for people and agents)
+
+The new name is **Chinwaggle**. The code does not use it everywhere yet. Until the rename in the code is complete, these names stay as they are:
+
+| Thing | Name now | Note |
+|---|---|---|
+| Product, website | Chinwaggle, [chinwaggle.com](https://chinwaggle.com) | |
+| This repository | `surekap/pendant`, branch `pendant` | |
+| Mac app that the build makes | `/Applications/Pendant.app` | A build from this branch shows the name "Pendant". |
+| Mac process | `LessLimitlessApp` | |
+| Mac bundle identifier | `capital.sureka.pendant` | Do not change it: macOS ties the permissions and the firewall rule to it. |
+| Library folder | `~/Library/Application Support/Pendant` | Holds the recordings. Do not rename or move it. |
+| iPhone app | built from `ios`; the Xcode target is still called Pendant | |
+| Command-line tool | `lesslimitless` | |
+
+When this README says "Pendant" for an app, a folder or a command, use that name exactly. "The Pendant" alone is the Limitless device.
 
 ## What is different from Less Limitless
 
