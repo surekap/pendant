@@ -124,6 +124,25 @@ final class DomainTests: XCTestCase {
         XCTAssertEqual(recording.duration, 0)
     }
 
+    /// The Pendant sends pages without sound after the speech. A test of 6 seconds showed as 1 h 40 min.
+    func testLengthOfALibraryRecordingEndsAtItsLastSound() {
+        let start = Date(timeIntervalSince1970: 1_798_315_104)
+        func recording(end: TimeInterval?, sounds: [TimeInterval]) -> LibraryRecording {
+            LibraryRecording(title: "Pendant recording", source: .pendant(deviceName: "Pendant"), startedAt: start,
+                             endedAt: end.map(start.addingTimeInterval),
+                             clockAnchors: sounds.enumerated().map { ClockAnchor(audioOffset: Double($0.offset) * 1.5, wallTime: start.addingTimeInterval($0.element)) })
+        }
+        let test = recording(end: 5_991, sounds: [0, 2.5, 4, 5.5, 7])
+        XCTAssertEqual(test.duration, 7)
+        XCTAssertEqual(test.endedAt, start.addingTimeInterval(5_991), "the stored end names the pages, so it stays")
+        XCTAssertEqual(recording(end: 16_631, sounds: [0, 9_000, 16_630]).duration, 16_630, "pauses between sounds count")
+        XCTAssertEqual(recording(end: 60, sounds: [0, 30, 90]).duration, 60, "the first part of a cut keeps its own end")
+        XCTAssertEqual(recording(end: 60, sounds: []).duration, 60, "without page times the stored end is used")
+        XCTAssertEqual(recording(end: 60, sounds: [-5]).duration, 0)
+        XCTAssertNil(recording(end: nil, sounds: [0, 7]).duration)
+        XCTAssertEqual(LibrarySortOrder.longest.sort([test, recording(end: 60, sounds: [])]).first?.duration, 60)
+    }
+
     func testTranscriptSegmentNormalizesInvalidBounds() {
         let segment = TranscriptSegment(startTime: -4, endTime: -10, text: "Hello")
 

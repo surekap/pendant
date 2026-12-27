@@ -82,13 +82,7 @@ public actor PhoneChangeLog {
 
     /// The recording that has the audio of a merged one now.
     private func holder(of id: UUID, in recordings: [LibraryRecording]) throws -> LibraryRecording? {
-        let entries = try MergedRecordings(root: libraryFolder).entries
-        var id = id, seen: Set<UUID> = []
-        while seen.insert(id).inserted, let next = entries.last(where: { $0.id == id })?.into {
-            if let found = recordings.first(where: { $0.id == next }) { return found }
-            id = next
-        }
-        return nil
+        MergedRecordings.holder(of: id, in: recordings, entries: try MergedRecordings(root: libraryFolder).entries)
     }
 
     /// `delete` removes the recording with its audio and pages.
@@ -146,12 +140,14 @@ public actor PhoneChangeLog {
                 if FileManager.default.fileExists(atPath: list.path) { try disk.writeOut(list) }
             } else {
                 let macEditedAt = Self.field(of: change.edit).flatMap { stored.macEdits["\(before.id.uuidString) \($0.key)"] }
-                let merged = Merged()
+                let merged = Merged(), seen = change.seenUpdatedAt.map { newest(after: $0, of: before.id) }
                 let after = try await store.update(id: before.id) {
                     merged.before = $0.updatedAt // not from `before`: the Mac may have changed it since
-                    merged.result = isMerged ? PhoneMerge.applyToHolder(change, &$0) : PhoneMerge.apply(change, to: &$0, macEditedAt: macEditedAt)
+                    merged.result = isMerged ? PhoneMerge.applyToHolder(change, &$0) : PhoneMerge.apply(change, to: &$0, macEditedAt: macEditedAt, mayShare: seen.map($0.isVersion) ?? false)
                 }
                 result = merged.result
+                if !isMerged, case .tags(let added, _) = change.edit, added.contains(where: PrivateMark.isMark) { try await store.markHolder(of: before.id, root: libraryFolder) }
+                if !isMerged, result == .merged, case .tags = change.edit { message = Self.staysPrivateMessage }
                 step = .init(before: merged.before, after: after.updatedAt, at: now)
             }
             // The iPhone forgets the change after the answer, so it must be on the disk before.
@@ -177,14 +173,19 @@ public actor PhoneChangeLog {
     private static func partMessage(of holder: LibraryRecording) -> String { "This recording is a part of “\(holder.title)” now." }
     private static let changedMessage = "This recording changed on the Mac since you saw it."
 
+    private static let staysPrivateMessage = "This recording changed on the Mac since you saw it, so it stays Private. To share it, turn Private off again."
+
     private final class Merged: @unchecked Sendable { var result = ChangeResult.failed, before = Date.distantPast }
 
     /// True when nothing but the iPhone's own changes happened to the recording since the iPhone saw it.
-    private func isCurrent(_ seen: Date, of recording: LibraryRecording) -> Bool {
+    private func isCurrent(_ seen: Date, of recording: LibraryRecording) -> Bool { recording.isVersion(of: newest(after: seen, of: recording.id)) }
+
+    /// The version that the iPhone's own changes made of the one it saw.
+    private func newest(after seen: Date, of id: UUID) -> Date {
         func same(_ a: Date, _ b: Date) -> Bool { abs(a.timeIntervalSince(b)) < 0.0001 }
         var time = seen
-        for step in stored.steps[recording.id.uuidString] ?? [] where same(step.before, time) { time = step.after }
-        return recording.isVersion(of: time)
+        for step in stored.steps[id.uuidString] ?? [] where same(step.before, time) { time = step.after }
+        return time
     }
 
     private static func field(of edit: PhoneEdit) -> PhoneMerge.Field? {

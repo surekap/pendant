@@ -93,6 +93,42 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Set(sent.map(\.id)).count, 1, "the same change keeps its ID")
     }
 
+    func testThePrivateSwitch() async throws {
+        var one = recording("One")
+        one.tags = ["Work"]
+        nonisolated(unsafe) var isThere = true, library = one, sent: [PhoneEdit] = []
+        FakeMac.answer = { request, body in
+            guard isThere else { return (503, Data()) }
+            guard request.url?.path == "/v1/changes" else { return (200, Self.data([library], revision: library.tags.joined())) }
+            let changes = try! PhoneLink.decoder.decode([PhoneChange].self, from: body)
+            sent += changes.map(\.edit)
+            for change in changes { _ = change.edit.apply(to: &library) }
+            return (200, try! PhoneLink.encoder.encode(changes.map { ChangeAnswer(id: $0.id, result: .applied) }))
+        }
+        let store = store()
+        store.refresh()
+        await until { store.hasLibrary && !store.isRefreshing }
+        isThere = false
+        XCTAssertNil(store.edit(store.recordings[0], .privateMark(true, on: store.recordings[0])))
+        XCTAssertTrue(store.recordings[0].isPrivate)
+        XCTAssertEqual(store.recordings[0].visibleTags, ["Work"])
+        XCTAssertTrue(store.isPrivateMarkWaiting(one.id), "other apps can still get it")
+        await until { !store.isRefreshing }
+        isThere = true
+        store.refresh()
+        await until { !store.isRefreshing }
+        XCTAssertTrue(library.isPrivate)
+        XCTAssertFalse(store.isPrivateMarkWaiting(one.id))
+        XCTAssertNil(store.edit(store.recordings[0], .title(old: "One", new: "Two")))
+        XCTAssertFalse(store.isPrivateMarkWaiting(one.id), "this is another change")
+        await until { !store.isRefreshing }
+        XCTAssertNil(store.edit(store.recordings[0], .privateMark(false, on: store.recordings[0])))
+        store.refresh()
+        await until { !store.isRefreshing && !store.isWaiting(one.id) }
+        XCTAssertEqual(library.tags, ["Work"])
+        XCTAssertEqual(sent.first, .tags(added: ["Private"], removed: []), "a message that every version of the Mac app knows")
+    }
+
     func testAnEditThatTheMacDoesNotTakeStopsNeitherTheLibraryNorTheOthers() async throws {
         let bad = recording("Bad"), good = recording("Good", at: 100)
         for (status, isLasting) in [(400, true), (503, false)] {

@@ -1,5 +1,6 @@
 import Domain
 import Foundation
+import PendantKit
 import Security
 
 /// The addresses on the Mac. The connection is plain HTTP, which is safe only because Tailscale encrypts it. So the link
@@ -11,6 +12,7 @@ extension PhoneLinkCode {
     var pages: URL { url("pages") }
     var library: URL { url("library") }
     var changes: URL { url("changes") }
+    var live: URL { url("live") }
     func audio(_ recording: UUID) -> URL { url("audio/\(recording.uuidString)") }
 
     func request(_ url: URL, _ method: String = "GET") -> URLRequest {
@@ -123,6 +125,23 @@ struct MacClient: Sendable {
             return nil
         }
         return try await Task.detached { (try Self.decode(LibrarySnapshot.self, data), data) }.value
+    }
+
+    /// One request at a time, and a short wait: the next one brings what this one could not.
+    func live(_ body: LiveRequest) async -> LiveSender.Reply {
+        var request = link.request(link.live, "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 5
+        do {
+            let data = try await ask(request, body: PhoneLink.encoder.encode(body)).0
+            return .taken(try Self.decode(LiveAnswer.self, data))
+        } catch MacError.problem("http-404") {
+            return .notFound
+        } catch MacError.wrongKey {
+            return .wrongKey
+        } catch {
+            return .failed
+        }
     }
 
     func send(_ changes: [PhoneChange]) async throws -> [ChangeAnswer] {

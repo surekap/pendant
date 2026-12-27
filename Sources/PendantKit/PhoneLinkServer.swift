@@ -2,7 +2,8 @@ import Domain
 import Foundation
 
 /// The small HTTP server for the iPhone. It listens on the Mac's Tailscale address only, and takes connections only from
-/// Tailscale addresses. Each request needs the key. Tailscale encrypts the link.
+/// Tailscale addresses. Each request needs the key. Tailscale encrypts the link. The gateway for other apps is a second one of
+/// these, with its own router and address (`GatewayServer.swift`).
 public actor PhoneLinkServer {
     public enum State: Equatable, Sendable {
         case stopped
@@ -32,7 +33,7 @@ public actor PhoneLinkServer {
     private struct Open { let socket: PhoneSocket, number: Int; var hasPlace = false }
 
     private let port: Int
-    private let router: PhoneLinkRouter
+    private let router: any HTTPRouter
     private let address: @Sendable () -> String?
     private let allowsPeer: @Sendable (String) -> Bool
     private let limits: Limits
@@ -58,13 +59,19 @@ public actor PhoneLinkServer {
 
     init(port: Int, key: String, handlers: PhoneLinkHandlers, address: @escaping @Sendable () -> String?, allowsPeer: @escaping @Sendable (String) -> Bool,
          limits: Limits = Limits(), answers: (@Sendable (String, Int) async -> Bool)? = nil, onState: @escaping @Sendable (State) -> Void = { _ in }) {
+        self.init(port: port, router: PhoneLinkRouter(key: key, handlers: handlers), address: address, allowsPeer: allowsPeer, limits: limits,
+                  answers: answers ?? { host, port in await PhoneLinkConnection.selfCheck(host: host, port: port, key: key, limit: limits.selfCheck) }, onState: onState)
+    }
+
+    init(port: Int, router: any HTTPRouter, address: @escaping @Sendable () -> String?, allowsPeer: @escaping @Sendable (String) -> Bool, limits: Limits,
+         answers: @escaping @Sendable (String, Int) async -> Bool, onState: @escaping @Sendable (State) -> Void) {
         self.port = port
-        router = PhoneLinkRouter(key: key, handlers: handlers)
+        self.router = router
         self.address = address
         self.allowsPeer = allowsPeer
         self.limits = limits
         self.onState = onState
-        self.answers = answers ?? { host, port in await PhoneLinkConnection.selfCheck(host: host, port: port, key: key, limit: limits.selfCheck) }
+        self.answers = answers
     }
 
     /// Looks for the address now and then, so that the server follows Tailscale when it starts, stops or gets another address.
@@ -175,7 +182,7 @@ public actor PhoneLinkServer {
         let id = ObjectIdentifier(socket)
         connections[id] = Open(socket: socket, number: lastNumber)
         Task.detached { [router, limits] in
-            await PhoneLinkConnection(socket: socket, limits: limits).serve(router) { await self.takePlace(id) }
+            await PhoneLinkConnection(socket: socket, limits: limits, router: router).serve { await self.takePlace(id) }
             await socket.close()
             await self.ended(id)
         }
@@ -195,16 +202,17 @@ public actor PhoneLinkServer {
 }
 
 /// One connection with one request.
-private struct PhoneLinkConnection: Sendable {
+struct PhoneLinkConnection: Sendable {
     enum Problem: Error { case tooLarge }
 
     let socket: PhoneSocket
     let limits: PhoneLinkServer.Limits
+    let router: any HTTPRouter
 
     /// `takePlace` is asked after the key was right.
-    func serve(_ router: PhoneLinkRouter, takePlace: () async -> Bool) async {
-        guard let (data, rest) = try? await readHead(within: limits.head) else { return }
-        guard let head = HTTPRequestHead(data) else { return await finish(.problem(400, "This is not a request.")) }
+    func serve(takePlace: () async -> Bool) async {
+        guard let (data, rest) = try? await Self.readHead(from: socket, within: limits.head) else { return }
+        guard let head = HTTPRequestHead(data) else { return await finish(router.problem(400, "This is not a request.")) }
         if let refusal = router.refusal(head) {
             if let length = head.contentLength, length > rest.count, length <= limits.drain, head.headers["expect"] == nil {
                 let end = ContinuousClock.now + .seconds(limits.idle * 2)
@@ -212,7 +220,7 @@ private struct PhoneLinkConnection: Sendable {
             }
             return await finish(refusal)
         }
-        guard await takePlace() else { return await finish(.problem(503, "The Mac is busy. Try again later.")) }
+        guard await takePlace() else { return await finish(router.problem(503, "The Mac is busy. Try again later.")) }
         var body = rest
         let length = head.contentLength ?? 0
         if length > body.count {
@@ -225,22 +233,20 @@ private struct PhoneLinkConnection: Sendable {
     }
 
     /// A request from the server to itself. True when the answer is good. It does not count as contact from the iPhone.
-    static func selfCheck(host: String, port: Int, key: String, limit: TimeInterval) async -> Bool {
+    static func selfCheck(host: String, port: Int, key: String, limit: TimeInterval, expecting good: String = "HTTP/1.1 200 ") async -> Bool {
         guard let socket = try? await PhoneSocket.connect(host: host, port: port, within: limit) else { return false }
-        var limits = PhoneLinkServer.Limits()
-        limits.head = limit
         let request = "GET /v1/hello HTTP/1.1\r\nHost: \(host)\r\nAuthorization: Bearer \(key)\r\n\(PhoneLinkRouter.selfCheckHeader): 1\r\n\r\n"
         var works = false
         if (try? await socket.send(Data(request.utf8), within: limit)) != nil,
-           let head = try? await PhoneLinkConnection(socket: socket, limits: limits).readHead(within: limit).0 {
-            works = String(decoding: head, as: UTF8.self).hasPrefix("HTTP/1.1 200 ")
+           let head = try? await readHead(from: socket, within: limit).0 {
+            works = String(decoding: head, as: UTF8.self).hasPrefix(good)
         }
         await socket.close()
         return works
     }
 
     /// The limit is for the whole head, so that a connection cannot stay with one byte now and then.
-    private func readHead(within seconds: TimeInterval) async throws -> (Data, Data) {
+    private static func readHead(from socket: PhoneSocket, within seconds: TimeInterval) async throws -> (Data, Data) {
         let end = ContinuousClock.now + .seconds(seconds)
         var data = Data()
         while true {
@@ -263,14 +269,14 @@ private struct PhoneLinkConnection: Sendable {
     /// again does no harm either.
     private func withinWorkLimit(_ work: @escaping @Sendable () async -> HTTPAnswer) async -> HTTPAnswer {
         let (answers, first) = AsyncStream.makeStream(of: HTTPAnswer.self)
-        let timer = Task { [limits] in
+        let timer = Task { [limits, router] in
             try await Task.sleep(for: .seconds(limits.work))
-            first.yield(.problem(503, "This takes too long. Try again later."))
+            first.yield(router.problem(503, "This takes too long. Try again later."))
         }
         Task { first.yield(await work()) }
         defer { timer.cancel() }
         for await answer in answers { return answer }
-        return .problem(503, "The Mac cannot do this now. Try again later.")
+        return router.problem(503, "The Mac cannot do this now. Try again later.")
     }
 
     private func finish(_ wanted: HTTPAnswer) async {
@@ -281,7 +287,7 @@ private struct PhoneLinkConnection: Sendable {
             if let handle = try? FileHandle(forReadingFrom: url), let size = try? handle.seekToEnd(), (try? handle.seek(toOffset: 0)) != nil {
                 (file, length) = (handle, Int(size))
             } else {
-                answer = .problem(503, "The audio could not be read.")
+                answer = router.problem(503, "The audio could not be read.")
             }
         }
         defer { try? file?.close() }

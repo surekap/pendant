@@ -163,6 +163,9 @@ final class Notifier {
 
     /// Asks the person one time, while the app is on the screen. Nothing waits for the answer. `answered` says if it is new.
     func askPermission(answered: @escaping @MainActor (Bool) -> Void) {
+        #if targetEnvironment(simulator)
+        if MadeUpStart.link != nil { return } // nobody is there to answer, and the question covers the screen
+        #endif
         Task {
             let isAllowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
             guard UserDefaults.standard.object(forKey: Self.allowedKey) as? Bool != isAllowed else { return }

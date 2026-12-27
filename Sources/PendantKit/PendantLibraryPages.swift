@@ -96,6 +96,8 @@ public struct RecordingDeletion: Sendable {
     public static let registryProblem = "The list of deleted pages could not be saved, so nothing was deleted."
     public static let vaultProblem = "The stored Pendant pages could not be opened, so nothing was deleted."
 
+    public static let privateProblem = "A Private recording was not deleted: it is not certain which stored Pendant pages belong to it, so its audio could come back without the mark. To delete it anyway, turn off Private first."
+
     public static let chosenPagesProblem = "Its Pendant pages are not exactly the ones you chose, so it was not deleted."
 
     let store: LocalLibraryStore
@@ -153,6 +155,11 @@ public struct RecordingDeletion: Sendable {
                 others.release(id)
                 let free = mine.filter { !others.mayBeHeld($0.identity) }
                 if mine.contains(where: { !others.isHeld($0.identity) && others.mayBeHeld($0.identity) }) { kept = true }
+                if kept, part == .recording, recording.isPrivate {
+                    report.problem = Self.privateProblem
+                    report.failed.append(id)
+                    continue
+                }
                 do { added = try registry.insert(free.map(\.deleted)) } catch {
                     report.problem = Self.registryProblem
                     report.failed.append(id)

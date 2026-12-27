@@ -11,7 +11,9 @@ import Foundation
 /// The tracker cannot see a page that never arrived. `freeing(within:)` adds that, and is the only limit to send.
 struct StoredPageAckTracker {
     private(set) var ackIndex: UInt64?
-    private(set) var storedCount = 0
+    /// The pages of the run that were not freed yet.
+    private var run = IndexSet()
+    var storedCount: Int { run.count }
     private var blocked = false
     /// Why nothing can be freed, when something went wrong; for the sync status line.
     private(set) var blockReason: String?
@@ -25,7 +27,7 @@ struct StoredPageAckTracker {
         }
         guard !blocked else { return }
         ackIndex = index
-        storedCount += 1
+        if let number = Int(exactly: index), number < Int.max { run.insert(number) }
     }
 
     /// An encrypted page was stored. The pendant must keep it, and everything after it, because the
@@ -46,6 +48,13 @@ struct StoredPageAckTracker {
     /// stays eligible, nothing after it does, unless it is not above the run (or has no index).
     mutating func recordFailure(index: UInt64?, reason: String = "a page could not be stored") {
         stop(at: index, reason: reason)
+    }
+
+    /// The pendant freed its pages up to this one. What stopped the run still stops it, and a freed page that comes again
+    /// is still out of order.
+    mutating func drop(through index: Int) {
+        guard index >= 0, index < Int.max else { return }
+        run.remove(integersIn: 0...index)
     }
 
     /// The final limit: never above `ackIndex`, and never above what the coverage says the Mac holds.
@@ -83,7 +92,7 @@ struct StoredPageAckTracker {
     private mutating func cancel(_ reason: String) {
         block(reason)
         ackIndex = nil
-        storedCount = 0
+        run = IndexSet()
     }
 }
 

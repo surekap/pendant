@@ -186,6 +186,22 @@ final class RecordingDeletionTests: XCTestCase {
         XCTAssertEqual(after.count, 1, "the audio comes back; it is never hidden")
     }
 
+    /// Its audio could come back as a new recording, and that one would not be Private.
+    func testAPrivateRecordingIsNotDeletedWhileItsAudioCanComeBack() async throws {
+        for n in [0, 1, 3] { try send(n, at: Double(n)) }
+        var shown = try await sync()[0]
+        shown = try await store.update(id: shown.id) { $0.clockAnchors = []; $0.setPrivate(true) }
+        try send(2, at: 2)
+        let report = try await delete([shown])
+        XCTAssertEqual(report.failed, [shown.id])
+        XCTAssertTrue(try XCTUnwrap(report.message(for: .recording)).contains("turn off Private"))
+        let left = await library()
+        XCTAssertEqual(left.map(\.isPrivate), [true])
+        let open = try await store.update(id: shown.id) { $0.setPrivate(false) }
+        let second = try await delete([open])
+        XCTAssertEqual(second.done, [shown.id])
+    }
+
     func testPagesThatAnUnclearRecordingMayHoldAreKept() async throws {
         for (n, t) in [0.0, 1, 600, 601].enumerated() { try send(n, at: t) }
         let two = try await sync()

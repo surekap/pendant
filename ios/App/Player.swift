@@ -40,16 +40,19 @@ struct AudioCache {
 
 /// The pages of a recording of the Mac, when this iPhone has all of them.
 enum OwnPages {
-    static func of(_ recording: LibraryRecording, in ledger: PendantPageLedger) -> [PendantPageIdentity]? {
+    static func of(_ recording: LibraryRecording, in ledger: PendantPageLedger) -> [PendantPageIdentity]? { read(recording, in: ledger)?.map(\.page) }
+
+    /// Also nil when the task was cancelled.
+    static func read(_ recording: LibraryRecording, in ledger: PendantPageLedger) -> [(page: PendantPageIdentity, fact: LocalRecordings.Fact)]? {
         guard let key = recording.pendantEncounterKey, let endedAt = recording.endedAt, let parser = try? FlashPageParser() else { return nil }
         let all = ledger.records.map(\.identity).sorted { ($0.pageIndex, $0.sequence) < ($1.pageIndex, $1.sequence) }
         guard let first = all.firstIndex(where: { $0.stableKey == key }) else { return nil }
-        var found: [PendantPageIdentity] = []
+        var found: [(page: PendantPageIdentity, fact: LocalRecordings.Fact)] = []
         for page in all[first...] {
-            guard let file = try? ledger.rawPageURL(for: page), let data = try? Data(contentsOf: file), let content = try? parser.decode(data) else { return nil }
+            guard !Task.isCancelled, let file = try? ledger.rawPageURL(for: page), let data = try? Data(contentsOf: file), let content = try? parser.decode(data) else { return nil }
             if let time = content.timestamp, Date(timeIntervalSince1970: Double(time) / 1_000) > endedAt.addingTimeInterval(0.01) { return found.isEmpty ? nil : found }
-            if let last = found.last, page.pageIndex > last.pageIndex + 1 { return nil } // a page is missing
-            found.append(page)
+            if let last = found.last, page.pageIndex > last.page.pageIndex + 1 { return nil } // a page is missing
+            found.append((page, LocalRecordings.fact(of: content, identity: page)))
         }
         return found.isEmpty ? nil : found
     }
@@ -68,21 +71,31 @@ final class Player: NSObject, ObservableObject {
     @Published var problem: String?
     @Published var speed: Float = 1 { didSet { if isPlaying { sound?.rate = speed }; tellTheSystem() } }
 
+    /// Why nothing may play now. Playing would take the sound route from a recording.
+    var block: () -> String? = { nil }
     private var sound: AVAudioPlayer?
     var file: URL? { sound?.url }
     private var ticking: Task<Void, Never>?
     private var loading: Task<Void, Never>?
-    private var title = ""
+    private var title = "", version = ""
+    @Published private var otherID: String?
     private var hasCommands = false
 
-    /// `file` finds the sound. It can take some time.
-    func play(_ id: String, title: String, from start: TimeInterval? = nil, file: @escaping @MainActor () async throws -> URL) {
-        if self.id == id, sound != nil {
+    /// The recording that the sound belongs to now, after the import of the Mac.
+    func became(_ id: String) { if self.id != nil, otherID != id { otherID = id } }
+    /// If the loaded sound is of this recording.
+    func isPlaying(from id: String) -> Bool { self.id == id || (self.id != nil && otherID == id) }
+
+    /// `file` finds the sound. It can take some time. `version`: a place is only right in the sound that has it, so a
+    /// recording that grew is loaded again for a place, but not when the person only goes on.
+    func play(_ id: String, version: String = "", title: String, from start: TimeInterval? = nil, file: @escaping @MainActor () async throws -> URL) {
+        if let reason = block() { return problem = reason }
+        if self.id == id, sound != nil, start == nil || self.version == version {
             if let start { seek(to: start) }
             return resume()
         }
         stop()
-        (self.id, self.title, isLoading, problem) = (id, title, true, nil)
+        (self.id, self.version, self.title, isLoading, problem) = (id, version, title, true, nil)
         loading = Task {
             do {
                 let url = try await file()
@@ -105,6 +118,7 @@ final class Player: NSObject, ObservableObject {
 
     func resume() {
         guard let sound else { return }
+        if let reason = block() { return problem = reason }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
             try AVAudioSession.sharedInstance().setActive(true)
@@ -138,7 +152,7 @@ final class Player: NSObject, ObservableObject {
         loading?.cancel()
         ticking?.cancel()
         sound?.stop()
-        (sound, id, isLoading, isPlaying, time, length) = (nil, nil, false, false, 0, 0)
+        (sound, id, otherID, isLoading, isPlaying, time, length) = (nil, nil, nil, false, false, 0, 0)
         if hasCommands { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     }
 
@@ -194,14 +208,23 @@ struct PlayerProblem: Error { let text: String }
 
 extension AppModel {
     func play(_ recording: LibraryRecording, from start: TimeInterval? = nil) {
-        player.play(recording.id.uuidString, title: recording.title, from: start) { [weak self] in
+        player.play(recording.id.uuidString, version: AudioCache(folder: Storage.audio).file(recording).lastPathComponent, title: recording.title, from: start) { [weak self] in
             guard let self else { throw PlayerProblem(text: "The app is closing.") }
             return try await self.sound(of: recording)
         }
     }
 
-    func play(_ recording: LocalRecording) {
-        player.play(recording.id, title: "Waiting for text") { [weak self] in
+    func play(_ recording: LocalRecording, from line: QuickText.Line) {
+        guard let ledger else { return play(recording) }
+        Task {
+            let anchors = await Task.detached(priority: .userInitiated) { (try? QuickSound.clock(of: recording.pages, in: ledger).anchors) ?? [] }.value
+            play(recording, from: QuickSound.place(of: line, in: anchors))
+        }
+    }
+
+    func play(_ recording: LocalRecording, from start: TimeInterval? = nil) {
+        playingLocal = recording
+        player.play(recording.id, version: "\(recording.pages.count) \(recording.end)", title: "Waiting for text", from: start) { [weak self] in
             guard let self, let ledger = self.ledger else { throw PlayerProblem(text: "The stored pages are not open yet. Try again in a moment.") }
             return try await self.export(recording.pages, ledger)
         }

@@ -287,7 +287,8 @@ private struct LibraryRecordingRow: View {
                         Text("·")
                         Text(duration.formattedDuration)
                     }
-                    ForEach(recording.tags, id: \.self) { Text($0).padding(.horizontal, 5).background(.quaternary, in: Capsule()) }
+                    if recording.isPrivate { Image(systemName: "lock.fill").accessibilityLabel("Private").help("Other apps cannot get this recording") }
+                    ForEach(recording.visibleTags, id: \.self) { Text($0).padding(.horizontal, 5).background(.quaternary, in: Capsule()) }
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -799,6 +800,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettingsController
     @EnvironmentObject private var library: LibraryController
     @EnvironmentObject private var loginItem: LoginItemController
+    @EnvironmentObject private var gateway: GatewayController
     @State private var confirmingRetranscribeAll = false
     @State private var asksToFreeStorage = false
 
@@ -898,6 +900,8 @@ struct SettingsView: View {
                 }
             }
             PhoneLinkSection()
+            ConnectedAppsSection()
+            MCPSettingsSection(root: library.libraryFolder)
             Section("Pendant") {
                 Picker("Start a new recording after", selection: $settings.encounterGapMinutes) {
                     Text("30 seconds of silence").tag(0.5)
@@ -971,6 +975,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // Here and not on its section, which does not exist while it is scrolled away.
+        .sheet(isPresented: $gateway.showsRequest) { if let request = gateway.request { ConsentSheet(request: request, apps: gateway.apps).id(request.id) } }
         .navigationTitle("Settings")
         .confirmationDialog(
             "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.\(settings.transcriptionMode == .online ? " All their audio is uploaded to \(settings.onlineHost)." : "")",

@@ -38,28 +38,58 @@ final class PendantSyncGateTests: XCTestCase {
         XCTAssertEqual(gate.finish(pagesReceived: 50, elapsed: 900, isIdle: false, unhandled: 0), .timedOut)
     }
 
-    func testTheHardLimitGrowsWithTheBacklog() {
-        // Every read starts at the oldest page, so a fixed limit would never get past the same page.
+    /// The real numbers of 27 December: 11,565 pages, and the Pendant sent 4.4 each second.
+    func testASlowReadDoesNotEndByTimeWhileMissingPagesArrive() {
         var gate = PendantSyncGate()
-        gate.noteStatus(usedPages: 95_232, range: 1_000...96_231)
-        XCTAssertEqual(gate.maximumDuration, 9_523.2, accuracy: 0.01)
-        XCTAssertNil(gate.finish(pagesReceived: 50_000, elapsed: 9_523, isIdle: false, unhandled: 0))
-        XCTAssertEqual(gate.finish(pagesReceived: 50_000, elapsed: 9_524, isIdle: false, unhandled: 0), .timedOut)
+        gate.noteStatus(usedPages: 11_565, range: 1...11_565)
+        for page in 1...11_565 {
+            let now = Double(page) / 4.4
+            XCTAssertNil(gate.finish(pagesReceived: page - 1, elapsed: now, isIdle: false, unhandled: 0))
+            gate.notePage(.stored, index: page, at: now)
+        }
+        XCTAssertEqual(gate.finish(pagesReceived: 11_565, elapsed: 2_629, isIdle: false, unhandled: 0), .caughtUp)
+    }
+
+    func testAReadEndsByTimeAfterFiveMinutesWithoutAMissingPage() {
+        var gate = PendantSyncGate()
+        gate.noteStatus(usedPages: 20_000, range: 1...20_000)
+        gate.notePage(.stored, index: 1, at: 10)
+        XCTAssertNil(gate.finish(pagesReceived: 1, elapsed: 899, isIdle: false, unhandled: 0), "never before 15 minutes")
+        XCTAssertEqual(gate.finish(pagesReceived: 1, elapsed: 900, isIdle: false, unhandled: 0), .timedOut)
+        gate.notePage(.stored, index: 2, at: 1_000)
+        // The same page again, a page after the range, and a page that could not be saved bring nothing.
+        gate.notePage(.stored, index: 2, at: 1_200)
+        gate.notePage(.failed, index: 3, at: 1_200)
+        XCTAssertNil(gate.finish(pagesReceived: 4, elapsed: 1_299, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 4, elapsed: 1_300, isIdle: false, unhandled: 0), .timedOut)
+        gate.notePage(.flagged, index: 4, at: 1_290)
+        XCTAssertNil(gate.finish(pagesReceived: 5, elapsed: 1_589, isIdle: false, unhandled: 0), "the Pendant answered for page 4")
         XCTAssertEqual(gate.finish(pagesReceived: 0, elapsed: 5, isIdle: true, unhandled: 0), .idle, "a read in which nothing arrives still ends")
-        var count = PendantSyncGate() // the Pendant did not say which pages it holds
+    }
+
+    func testWithoutKnownPagesAReadStillEnds() {
+        // A Pendant that listens sends new pages for ever. They are no progress when nobody knows what is missing.
+        var silent = PendantSyncGate(), count = PendantSyncGate(), wrong = PendantSyncGate()
         count.noteStatus(usedPages: 20_000)
-        XCTAssertEqual(count.maximumDuration, 2_000)
-        // A Pendant cannot hold more pages than this. A status with a wrong number must not make a sync last for days.
-        var wrong = PendantSyncGate()
-        wrong.noteStatus(usedPages: 4_000_000_000, range: 0...3_999_999_999)
-        XCTAssertEqual(wrong.maximumDuration, 9_523.2, accuracy: 0.01)
-        XCTAssertEqual(PendantSyncGate(maximumDuration: 20_000).maximumDuration, 20_000)
+        wrong.noteStatus(usedPages: 2_000_000_000, range: 0...1_999_999_999)
+        for second in 0...9_600 {
+            silent.notePage(.stored, index: second, at: Double(second))
+            count.notePage(.stored, index: second, at: Double(second))
+            wrong.notePage(.stored, index: second, at: Double(second))
+        }
+        XCTAssertNil(silent.finish(pagesReceived: 899, elapsed: 899, isIdle: false, unhandled: 0))
+        XCTAssertEqual(silent.finish(pagesReceived: 900, elapsed: 900, isIdle: false, unhandled: 0), .timedOut)
+        XCTAssertNil(count.finish(pagesReceived: 9_600, elapsed: 9_600, isIdle: false, unhandled: 0), "the count ends it")
+        XCTAssertEqual(count.finish(pagesReceived: 9_601, elapsed: 9_900, isIdle: false, unhandled: 0), .timedOut)
+        // A Pendant cannot hold that many pages. A status with a wrong number must not make a sync last for days.
+        XCTAssertNil(wrong.finish(pagesReceived: 9_523, elapsed: 9_523, isIdle: false, unhandled: 0))
+        XCTAssertEqual(wrong.finish(pagesReceived: 9_524, elapsed: 9_524, isIdle: false, unhandled: 0), .timedOut)
     }
 
     // MARK: With a known range
 
-    private func gate(_ range: ClosedRange<Int> = 5...9, maximumDuration: TimeInterval = 900) -> PendantSyncGate {
-        var gate = PendantSyncGate(maximumDuration: maximumDuration)
+    private func gate(_ range: ClosedRange<Int> = 5...9, maximumDuration: TimeInterval = 900) -> PendantSyncGate { // a limit without the wait for progress
+        var gate = PendantSyncGate(shortestLimit: maximumDuration, longestStall: 0)
         gate.noteStatus(usedPages: range.count, range: range)
         return gate
     }
@@ -223,5 +253,33 @@ final class PendantSyncGateTests: XCTestCase {
         metrics.record(received: 10.2, stored: 10.26)
         XCTAssertEqual(try XCTUnwrap(metrics.pagesPerSecond), 10, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(metrics.averageIngestMilliseconds), 40, accuracy: 0.001)
+    }
+
+    func testFreedPagesAreNoProgressAndDoNotEndTheRead() {
+        var gate = PendantSyncGate()
+        gate.noteStatus(usedPages: 100, range: 1...100)
+        for page in 1...50 { gate.notePage(.stored, index: page, at: 700) }
+        gate.drop(through: 40)
+        XCTAssertEqual(gate.coverage.range, 41...100)
+        XCTAssertNil(gate.finish(pagesReceived: 100, elapsed: 999, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 100, elapsed: 1_000, isIdle: false, unhandled: 0), .timedOut)
+        // A freed page that comes again brings nothing.
+        gate.notePage(.stored, index: 5, at: 990)
+        XCTAssertEqual(gate.finish(pagesReceived: 101, elapsed: 1_000, isIdle: false, unhandled: 0), .timedOut)
+        for page in 51...100 { gate.notePage(.stored, index: page, at: 1_000) }
+        XCTAssertEqual(gate.finish(pagesReceived: 151, elapsed: 1_000, isIdle: false, unhandled: 0), .caughtUp)
+    }
+
+    func testTheWaitForMissingPagesBeginsAgainAfterACheckpoint() {
+        // A pendant that works on a command may send nothing for some seconds. That says nothing about the missing page.
+        var gate = gate()
+        store([5, 7, 8, 9], in: &gate, at: 100)
+        gate.checkpointEnded(at: 112)
+        XCTAssertNil(gate.finish(pagesReceived: 4, elapsed: 116.9, isIdle: false, unhandled: 0))
+        XCTAssertEqual(gate.finish(pagesReceived: 4, elapsed: 117, isIdle: false, unhandled: 0), .idle)
+        var early = self.gate()
+        store([5], in: &early, at: 100)
+        early.checkpointEnded(at: 112)
+        XCTAssertNil(early.finish(pagesReceived: 1, elapsed: 500, isIdle: false, unhandled: 0), "no wait began")
     }
 }

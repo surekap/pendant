@@ -75,6 +75,19 @@ struct FreeingTestRequest: Codable, Equatable {
     func isForbidden(stopped: Date?) -> Bool { stopped.map { !isByPerson || $0 >= asked } ?? false }
 }
 
+/// Checkpoints free confirmed pages while the Pendant is still being read, so a lost connection costs only a short time.
+enum CheckpointRule {
+    /// About 30 minutes of audio. The Mac needs time to confirm pages before the read ends.
+    static let fewestForTest = 1_200
+
+    static func isOn(freeing: Bool, testPassed: Bool, isStopped: Bool) -> Bool { freeing && testPassed && !isStopped }
+
+    /// Why the test during a copy cannot run with so many pages on the Pendant.
+    static func refusal(onPendant pages: Int) -> String? {
+        pages < fewestForTest ? "The Pendant holds less than 30 minutes of audio. Record more, and then test again." : nil
+    }
+}
+
 /// When the test may run, and which pages it takes. It is stricter than the freeing itself.
 enum FreeingTestPlan {
     static let allowed = 1...50, usual = 5

@@ -184,12 +184,22 @@ final class SyncScheduleTests: XCTestCase {
     private func end(
         _ finish: String, needed: Bool = true, ran: Bool = true, batchTarget: Int? = nil, planTarget: Int? = nil,
         pages: Int = 0, status: Bool = true, failures: Int = 0, encrypted: Int = 0, freed: Int = 0, freeing: Bool = false, missing: Int = 0,
-        reachedEnd: Bool? = nil, blocked: Bool = false
+        reachedEnd: Bool? = nil, blocked: Bool = false, during: Int = 0
     ) -> SyncOutcome {
         SyncOutcome(SyncReadEnd(
             reportFinish: finish, batchNeeded: needed, batchRan: ran, batchTarget: batchTarget, planTarget: planTarget,
             pagesReceived: pages, statusArrived: status, failures: failures, missing: missing, encrypted: encrypted,
-            freedPages: freed, freeingEnabled: freeing, reachedEnd: reachedEnd, oldestPageMissing: blocked))
+            freedPages: freed, freeingEnabled: freeing, reachedEnd: reachedEnd, oldestPageMissing: blocked, freedDuringRead: during))
+    }
+
+    func testAReadThatFreedPagesAndMissesOthersIsNotComplete() {
+        // The pendant stopped its backlog after a checkpoint, and then a page came that it recorded meanwhile.
+        func read(missing: Int, during: Int) -> SyncOutcome {
+            end("idle", batchTarget: 10_000, pages: 101, freed: 100, freeing: true, missing: missing, reachedEnd: true, during: during)
+        }
+        XCTAssertFalse(read(missing: 9_880, during: 100).completedRead)
+        XCTAssertTrue(read(missing: 0, during: 100).completedRead)
+        XCTAssertTrue(read(missing: 1, during: 0).completedRead, "a lost page, and pages freed only at the end")
     }
 
     func testAnIdleReadWithAStatusAndNoPagesIsAnEmptyPendant() {

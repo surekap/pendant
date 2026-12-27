@@ -5,8 +5,19 @@ import SwiftUI
 /// The icon in the menu bar. One system symbol for each kind of state, with the state in words for VoiceOver.
 struct MenuBarIcon: View {
     @ObservedObject var model: AppStatusModel
+    @ObservedObject var live: LiveController
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
+    /// The menu bar shows a symbol in one color, except when it is an image that is no template.
+    private static let redDot: NSImage = {
+        let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white, .systemRed])) ?? NSImage()
+        image.isTemplate = false
+        return image
+    }()
+
+    private var isLive: Bool { live.scribe.state == .live }
     private var symbol: String {
         switch model.status {
         case .connected, .phoneCollects: "waveform.circle.fill"
@@ -17,10 +28,16 @@ struct MenuBarIcon: View {
     }
 
     var body: some View {
-        Image(systemName: symbol)
-            .accessibilityLabel(model.status.accessibilityLabel)
+        (isLive ? Image(nsImage: Self.redDot) : Image(systemName: symbol))
+            .accessibilityLabel(isLive ? "Live audio arrives" : model.status.accessibilityLabel)
             // The icon exists from launch, so the Dock icon can open the window through this.
-            .onAppear { AppModel.shared.openMainWindow = { MainWindow.open(openWindow) } }
+            .onAppear {
+                AppModel.shared.openMainWindow = { MainWindow.open(openWindow) }
+                AppModel.shared.openSettings = {
+                    openSettings()
+                    NSApplication.shared.activate()
+                }
+            }
     }
 }
 
@@ -32,11 +49,19 @@ struct MenuBarView: View {
     @ObservedObject var sync: PendantSyncCoordinator
     @ObservedObject var loginItem: LoginItemController
     @ObservedObject var phone: PhoneLinkController
+    @ObservedObject var live: LiveController
+    @ObservedObject var navigation: AppNavigation
+    @ObservedObject var gateway: GatewayController
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let now = Date()
         Group {
+            if live.scribe.session != nil {
+                Button("Show live text") { navigation.destination = .live; MainWindow.open(openWindow) }
+                Button("Stop live") { live.stop() }
+                Divider()
+            }
             Text(MenuLines.pendant(status: model.status, isSetUp: client.hasRememberedPendant, batteryPercent: client.batteryPercent))
             if phone.collector == .iPhone {
                 Text(MenuLines.phone(phone.contact, now: now))
@@ -44,6 +69,7 @@ struct MenuBarView: View {
                 Text(MenuLines.lastSync(lastSuccess: background.lastSuccess, importedCount: background.lastSync.newRecordings, now: now))
             }
             Text(SecondBrainLine.text(receipt: model.receipt, now: now))
+            if let request = gateway.request { Button("“\(request.name)” waits for your answer…") { gateway.review() } }
             Divider()
             if phone.collector == .mac {
                 Button("Sync now") { background.syncNow() }

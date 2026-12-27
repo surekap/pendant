@@ -228,4 +228,44 @@ final class StoredPageAckTrackerTests: XCTestCase {
         tracker.recordStored(index: UInt64(UInt32.max) + 1)
         guard case .skip = tracker.freeing(within: coverage(5...6, stored: [5, 6])) else { return XCTFail() }
     }
+
+    // MARK: Pages that were freed
+
+    func testFreedPagesDoNotOpenABlock() {
+        var tracker = tracker([5, 6, 7])
+        tracker.recordEncrypted(index: 8)
+        tracker.drop(through: 6)
+        XCTAssertEqual(tracker.storedCount, 1)
+        [9, 10].forEach { tracker.recordStored(index: $0) }
+        var coverage = coverage(5...12, stored: Array(5...10))
+        coverage.drop(through: 6)
+        XCTAssertEqual(tracker.freeing(within: coverage), .free(through: 7, pages: 1))
+        XCTAssertNotNil(tracker.objection(to: 8, within: coverage))
+        tracker.drop(through: 7)
+        coverage.drop(through: 7)
+        XCTAssertEqual(tracker.freeing(within: coverage), .skip(reason: "a page is encrypted"))
+    }
+
+    func testAFreedPageThatComesAgainStopsTheFreeing() {
+        for again in 5...7 {
+            var tracker = tracker([5, 6, 7])
+            tracker.drop(through: 7)
+            XCTAssertEqual(tracker.storedCount, 0)
+            tracker.recordStored(index: UInt64(again))
+            XCTAssertNil(tracker.ackIndex)
+            tracker.recordStored(index: 8)
+            var coverage = coverage(5...9, stored: Array(5...8))
+            coverage.drop(through: 7)
+            guard case .skip = tracker.freeing(within: coverage) else { return XCTFail("\(again)") }
+        }
+    }
+
+    func testTheRunGoesOnAfterFreedPages() {
+        var tracker = tracker([5, 6, 7])
+        tracker.drop(through: 7)
+        tracker.recordStored(index: 8)
+        var coverage = coverage(5...9, stored: Array(5...8))
+        coverage.drop(through: 7)
+        XCTAssertEqual(tracker.freeing(within: coverage), .free(through: 8, pages: 1))
+    }
 }

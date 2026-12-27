@@ -76,6 +76,67 @@ final class FreeingTests: XCTestCase {
         for count in [-1, 0, 51, 10_000] { guard case .wait = decide(count, used: 20_000, newestRead: 20_000, isConfirmed: { _ in true }) else { return XCTFail("\(count)") } }
     }
 
+    func testCheckpointsNeedTheSwitchTheirOwnTestAndNoStop() {
+        for isOn in [false, true] {
+            for passed in [false, true] {
+                for stopped in [false, true] {
+                    XCTAssertEqual(CheckpointRule.isOn(freeing: isOn, testPassed: passed, isStopped: stopped), isOn && passed && !stopped)
+                }
+            }
+        }
+    }
+
+    func testTheTestDuringACopyNeedsHalfAnHourOfAudio() {
+        XCTAssertNotNil(CheckpointRule.refusal(onPendant: 1_199))
+        XCTAssertNil(CheckpointRule.refusal(onPendant: 1_200))
+        XCTAssertGreaterThanOrEqual(FreeingGate.audio(inPages: CheckpointRule.fewestForTest), 30 * 60)
+    }
+
+    @MainActor
+    func testTheTestDuringACopyIsRefusedBeforeTheFirstTest() throws {
+        let keys = ["Phone.freeing", "Phone.freeingTestPassed", "Phone.checkpointTestPassed"], defaults = UserDefaults.standard
+        let note = Storage.vault.appendingPathComponent("freeing-stopped.json")
+        func clean() { keys.forEach(defaults.removeObject); try? FileManager.default.removeItem(at: note) }
+        clean()
+        defer { clean() }
+        try FileManager.default.createDirectory(at: Storage.vault, withIntermediateDirectories: true)
+        let model = AppModel(isUnlocked: { true }, request: LaunchRequest([]), makeUploader: { Uploader(journal: $0, makeSession: { _ in URLSession(configuration: .ephemeral) }) })
+        model.launched(forBluetooth: true)
+        model.askForCopyTest()
+        XCTAssertNil(model.copyTestAsked)
+        XCTAssertFalse(model.checkpointsAreOn)
+
+        defaults.set(true, forKey: "Phone.freeingTestPassed")
+        XCTAssertTrue(model.setFreeing(true, by: "the test"))
+        XCTAssertFalse(model.checkpointsAreOn, "the first test says nothing about a command during a read")
+        XCTAssertTrue(model.wantsFreeing)
+        model.askForCopyTest()
+        XCTAssertNotNil(model.copyTestAsked)
+        XCTAssertFalse(model.wantsFreeing, "the pages must stay until the test has begun")
+        model.cancelCopyTest()
+        XCTAssertTrue(model.wantsFreeing)
+
+        defaults.set(true, forKey: "Phone.checkpointTestPassed")
+        XCTAssertTrue(model.checkpointsAreOn)
+        try Data("{}".utf8).write(to: note)
+        XCTAssertFalse(model.checkpointsAreOn)
+        try FileManager.default.removeItem(at: note)
+        model.checkpointEnded("exact")
+        XCTAssertTrue(model.checkpointsAreOn)
+        model.checkpointEnded("unknown")
+        XCTAssertTrue(model.checkpointWasCut, "the connection ended, and the next read asks for the result")
+        model.readBegins()
+        XCTAssertFalse(model.checkpointWasCut, "from now on, a note that stays is a problem")
+        model.checkpointEnded("wrong")
+        XCTAssertFalse(model.checkpointsAreOn, "a wrong result needs a new test")
+        defaults.set(true, forKey: "Phone.checkpointTestPassed")
+        model.freeingWentWrong()
+        XCTAssertFalse(model.checkpointsAreOn, "also when it is seen at the end of a read")
+        defaults.set(true, forKey: "Phone.checkpointTestPassed")
+        model.setFreeing(false, by: "the test")
+        XCTAssertFalse(model.checkpointsAreOn)
+    }
+
     func testARequestForATestDoesNotLastForever() {
         let request = FreeingTestRequest(pages: 5, asked: now, isByPerson: false)
         XCTAssertFalse(request.isOver(at: now))

@@ -85,14 +85,7 @@ private struct PhoneLinkCodeView: View {
             }
             Text("Scan this with the Pendant app on the iPhone, or copy the code and paste it there. Anybody on your Tailscale network who has this code can read your recordings.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Copy Link Code") {
-                let item = NSPasteboardItem()
-                item.setString(text, forType: .string)
-                // Programs that keep a history of the clipboard leave this out.
-                item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.writeObjects([item])
-            }
+            Button("Copy Link Code") { NSPasteboard.general.copyConcealed(text) }
         }
         .padding(.top, 6)
     }

@@ -5,12 +5,15 @@ import PendantKit
 struct LocalRecording: Identifiable, Equatable, Sendable {
     /// The name of its first page.
     let id: String
+    /// The earliest and the latest clock of its sound, also when the clock was set back.
     let start: Date
     let end: Date
     /// In the order of the Pendant.
     let pages: [PendantPageIdentity]
     /// Seconds of sound in the pages.
     let audio: TimeInterval
+
+    var span: DateInterval { DateInterval(start: start, end: max(start, end)) }
 }
 
 /// Finds them. It remembers what it read from each page, so a look reads only the new ones.
@@ -37,18 +40,24 @@ actor LocalRecordings {
         return Self.group(records.compactMap { record in kept[record.identity].map { (record.identity, $0.fact) } })
     }
 
-    private static func fact(of page: FlashPageSummary, identity: PendantPageIdentity) -> Fact {
+    static func fact(of page: FlashPageSummary, identity: PendantPageIdentity) -> Fact {
         let sessions = PendantSessionAssembler().assemble([PendantSessionPage(identity: identity, summary: page)]).sessions
         let samples = sessions.flatMap(\.contributions).flatMap(\.sampleCounts).reduce(0, +)
         return Fact(time: page.timestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) }, audio: Double(samples) / Double(OpusDecoder.sampleRate))
     }
 
+    /// The clock and the length of each page. It throws when a page cannot be read.
+    static func facts(of pages: [PendantPageIdentity], in ledger: PendantPageLedger) throws -> [Fact] {
+        let parser = try FlashPageParser()
+        return try pages.map { try Task.checkCancellation(); return fact(of: try parser.decode(Data(contentsOf: ledger.rawPageURL(for: $0))), identity: $0) }
+    }
+
     /// The page index grows over all sessions of the Pendant, so it gives the order.
     static func group(_ pages: [(PendantPageIdentity, Fact)]) -> [LocalRecording] {
         var found: [LocalRecording] = [], current: [PendantPageIdentity] = []
-        var start = Date.distantPast, end = Date.distantPast, audio: TimeInterval = 0
+        var start = Date.distantPast, end = Date.distantPast, latest = Date.distantPast, audio: TimeInterval = 0
         func close() {
-            if let first = current.first, audio >= shortest { found.append(LocalRecording(id: PageName.text(for: first), start: start, end: end, pages: current, audio: audio)) }
+            if let first = current.first, audio >= shortest { found.append(LocalRecording(id: PageName.text(for: first), start: start, end: latest, pages: current, audio: audio)) }
             (current, audio) = ([], 0)
         }
         for (identity, fact) in pages.sorted(by: { ($0.0.pageIndex, $0.0.sequence) < ($1.0.pageIndex, $1.0.sequence) }) where fact.audio > 0 {
@@ -57,11 +66,12 @@ actor LocalRecordings {
             if !current.isEmpty, abs(time.timeIntervalSince(end)) > gap { close() }
             if current.isEmpty {
                 guard fact.time != nil else { continue }
-                start = time
+                (start, latest) = (time, time)
             }
             current.append(identity)
             audio += fact.audio
-            end = max(time.addingTimeInterval(fact.audio), start)
+            end = time.addingTimeInterval(fact.audio)
+            (start, latest) = (min(start, time), max(latest, end))
         }
         close()
         return found

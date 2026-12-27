@@ -24,9 +24,14 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var isRefreshing = false
     /// False until a library of the Mac was here one time.
     var hasLibrary: Bool { snapshot != nil }
+    var importedPages: [String: Int] { snapshot?.importedPages ?? [:] }
 
     var link: PhoneLinkCode?
     var note: (String) -> Void = { _ in }
+    /// The person deleted this recording. The Mac can still ask about it.
+    var deleted: (LibraryRecording) -> Void = { _ in }
+    /// The library or the local recordings were looked at again.
+    var looked: () -> Void = {}
     /// The tests give another one.
     var makeClient: (PhoneLinkCode) -> MacClient = { MacClient($0) }
 
@@ -258,7 +263,9 @@ final class LibraryStore: ObservableObject {
 
     func delete(_ recording: LibraryRecording) -> String? {
         guard let seen = snapshot?.recordings.first(where: { $0.id == recording.id }) else { return "This recording is not in the library any more." }
-        return edit(recording, .delete(seenUpdatedAt: seen.updatedAt, seenEndedAt: seen.endedAt))
+        let wrong = edit(recording, .delete(seenUpdatedAt: seen.updatedAt, seenEndedAt: seen.endedAt))
+        if wrong == nil { deleted(seen) }
+        return wrong
     }
 
     private func change(_ action: (inout ChangeQueue) throws -> Void) {
@@ -280,6 +287,7 @@ final class LibraryStore: ObservableObject {
     func deleteAnyway(_ item: ChangeQueue.Item) {
         guard let seen = snapshot?.recordings.first(where: { $0.id == item.change.recordingID }) else { return drop(item) }
         change { try $0.replace(item.id, with: PhoneChange(recordingID: seen.id, seenUpdatedAt: seen.updatedAt, edit: .delete(seenUpdatedAt: seen.updatedAt, seenEndedAt: seen.endedAt)), title: seen.title) }
+        deleted(seen)
         refresh()
     }
 
@@ -289,6 +297,13 @@ final class LibraryStore: ObservableObject {
     var needThePerson: [ChangeQueue.Item] { changes?.items.filter(\.needsThePerson) ?? [] }
     var waitingChanges: Int { changes?.items.filter { $0.state == .waiting }.count ?? 0 }
     func isWaiting(_ id: UUID) -> Bool { changes?.items.contains { $0.state == .waiting && $0.change.recordingID == id } ?? false }
+    /// Until the Mac has it, other apps can still get the recording.
+    func isPrivateMarkWaiting(_ id: UUID) -> Bool {
+        changes?.items.contains { item in
+            guard item.state == .waiting, item.change.recordingID == id, case .tags(let added, let removed) = item.change.edit else { return false }
+            return (added + removed).contains(where: PrivateMark.isMark)
+        } ?? false
+    }
 
     // MARK: Recordings that the Mac does not know yet
 
@@ -310,6 +325,7 @@ final class LibraryStore: ObservableObject {
                 if local != found { local = found.reversed() }
             } while mustFindAgain
             isFinding = false
+            looked()
         }
     }
 }

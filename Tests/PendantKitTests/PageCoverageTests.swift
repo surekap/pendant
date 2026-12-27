@@ -221,4 +221,38 @@ final class PageCoverageTests: XCTestCase {
         XCTAssertGreaterThan(skipped, 1_000)
         XCTAssertGreaterThan(lowered, 100)
     }
+
+    // MARK: Pages that were freed
+
+    private func stored(_ pages: [Int]) -> PageCoverage {
+        var coverage = PageCoverage()
+        coverage.setRange(oldest: 5, newest: 9)
+        pages.forEach { coverage.stored($0) }
+        return coverage
+    }
+
+    func testFreedPagesAreForgotten() {
+        var all = stored([5, 6, 7, 8, 9])
+        all.drop(through: 6)
+        XCTAssertEqual(all.range, 7...9)
+        XCTAssertTrue(all.isComplete)
+        XCTAssertEqual(all.safeLimit(9), 9)
+        var gap = stored([5, 6, 7, 9])
+        gap.drop(through: 6)
+        XCTAssertEqual(Array(gap.missing), [8])
+        XCTAssertEqual(gap.safeLimit(9), 7)
+    }
+
+    func testAFreedRangeNeverTakesTheEnd() {
+        for index in [-1, 4, 9, 10, Int.max] {
+            var coverage = stored([5, 6, 7, 8, 9])
+            coverage.drop(through: index)
+            XCTAssertEqual(coverage.range, 5...9, "\(index)")
+            XCTAssertEqual(coverage.safeLimit(9), 9)
+        }
+        var unknown = PageCoverage()
+        unknown.stored(5)
+        unknown.drop(through: 5)
+        XCTAssertNil(unknown.range)
+    }
 }

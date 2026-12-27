@@ -15,15 +15,22 @@ final class AppModel {
     let navigation = AppNavigation()
     let sync = PendantSyncCoordinator()
     let phone: PhoneLinkController
+    let live: LiveController
     let background: BackgroundSync
     let status: AppStatusModel
+    let gateway: GatewayController
     /// Opens the one window. Set by the menu bar icon, which exists from launch, so the Dock icon can use it.
     var openMainWindow: (() -> Void)?
+    /// Set at the same place.
+    var openSettings: (() -> Void)?
 
     private init() {
         phone = PhoneLinkController(client: client, library: library, settings: settings, sync: sync)
+        live = LiveController(client: client, library: library, settings: settings)
+        phone.onLive = { [live] in await live.receive($0) }
         background = BackgroundSync(client: client, library: library, settings: settings, coordinator: sync, phone: phone)
         status = AppStatusModel(client: client, sync: sync, background: background, library: library, phone: phone)
+        gateway = GatewayController(library: library, client: client, background: background, phone: phone)
     }
 }
 
@@ -75,6 +82,8 @@ struct LessLimitlessApp: App {
     @StateObject private var background: BackgroundSync
     @StateObject private var status: AppStatusModel
     @StateObject private var phone: PhoneLinkController
+    @StateObject private var gateway: GatewayController
+    @StateObject private var live: LiveController
 
     init() {
         let model = AppModel.shared
@@ -86,8 +95,12 @@ struct LessLimitlessApp: App {
         _background = StateObject(wrappedValue: model.background)
         _status = StateObject(wrappedValue: model.status)
         _phone = StateObject(wrappedValue: model.phone)
+        _gateway = StateObject(wrappedValue: model.gateway)
+        _live = StateObject(wrappedValue: model.live)
         model.background.start()
+        model.live.start()
         model.phone.start()
+        model.gateway.start()
         model.status.start()
     }
 
@@ -101,6 +114,8 @@ struct LessLimitlessApp: App {
                 .environmentObject(sync)
                 .environmentObject(background)
                 .environmentObject(phone)
+                .environmentObject(gateway)
+                .environmentObject(live)
                 .frame(minWidth: 900, minHeight: 620)
         }
         .windowStyle(.automatic)
@@ -112,9 +127,9 @@ struct LessLimitlessApp: App {
             AppCommands(navigation: navigation, client: pendantClient, sync: sync, background: background, library: library, settings: settings, phone: phone)
         }
         MenuBarExtra {
-            MenuBarView(model: status, client: pendantClient, background: background, sync: sync, loginItem: status.loginItem, phone: phone)
+            MenuBarView(model: status, client: pendantClient, background: background, sync: sync, loginItem: status.loginItem, phone: phone, live: live, navigation: navigation, gateway: gateway)
         } label: {
-            MenuBarIcon(model: status)
+            MenuBarIcon(model: status, live: live)
         }
         .menuBarExtraStyle(.menu)
         Settings {
@@ -124,6 +139,7 @@ struct LessLimitlessApp: App {
                 .environmentObject(library)
                 .environmentObject(settings)
                 .environmentObject(phone)
+                .environmentObject(gateway)
                 .frame(width: 580, height: 640)
         }
     }

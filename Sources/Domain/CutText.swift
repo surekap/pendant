@@ -146,7 +146,7 @@ public extension [LibraryRecording] {
         for index in indices {
             self[index].setTranscript(pieces[index].transcript, heard: whole.language)
             self[index].englishSegments = pieces[index].english
-            self[index].tags = whole.tags
+            self[index].setTags(whole.tags) // a part that is Private already stays so
         }
         if plan?.leavesNotesBehind == true, count > 1 {
             var gone = self[0]

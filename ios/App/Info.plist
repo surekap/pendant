@@ -55,6 +55,10 @@
 	<string>The app collects the recordings from your Pendant, also while it is in the background.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera reads the link code that your Mac shows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The app records with your glasses when you press Record with glasses.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>The app makes a draft text of your recordings on this iPhone while you wait for the Mac.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

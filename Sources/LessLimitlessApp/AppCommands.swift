@@ -20,6 +20,7 @@ struct AppCommands: Commands {
             Button("Day") { navigation.destination = .day }.keyboardShortcut("2")
             Button("Speakers") { navigation.destination = .speakers }.keyboardShortcut("3")
             Button("Pendant") { navigation.destination = .pendant }.keyboardShortcut("4")
+            Button("Live") { navigation.destination = .live }.keyboardShortcut("6")
             if settings.showMacRecording {
                 Button("Record") { navigation.destination = .record }.keyboardShortcut("5")
             }

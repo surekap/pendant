@@ -262,16 +262,23 @@ final class LibraryController: ObservableObject {
     }
 
     /// Saves only the fields the detail page edits, on top of the latest stored recording,
-    /// so a stale page can never overwrite a newer transcript, summary or generated title.
+    /// so a stale page can never overwrite a newer transcript, summary or generated title. The Private mark has a switch.
     func saveEdits(of id: UUID, title: String, tags: [String], notes: String) async {
         guard let latest = recordings.first(where: { $0.id == id }),
-              latest.title != title || latest.tags != tags || latest.notes != notes else { return }
+              latest.title != title || latest.visibleTags != tags || latest.notes != notes else { return }
         let saved = await update(id, failure: "Could not save the recording") {
             $0.title = title
-            $0.tags = tags
+            $0.setTags(tags)
             $0.notes = notes
         }
         if saved, latest.title != title { await phoneChanges?.noteMacEdits([.title], of: id) }
+    }
+
+    /// The Private switch: other apps cannot get a private recording.
+    func setPrivate(_ on: Bool, of id: UUID) async {
+        guard let store else { return }
+        do { try await store.setPrivate(on, id: id, root: rootURL) } catch { errorMessage = "Could not save the Private switch for all parts of this recording" }
+        await reload()
     }
 
     /// Changes only the fields `change` touches, on top of the latest stored recording, so a
@@ -354,6 +361,7 @@ final class LibraryController: ObservableObject {
         deletedEncounters = result.deleted
         isChangingPages = false
         if let message = result.report.message(for: part) { errorMessage = message; notice = message }
+        if part == .recording { onDeleted?(before.library.filter { result.report.done.contains($0.id) }) }
         await reload()
         // The rows are gone now. Removing the pages from the raw vault takes seconds, so it goes on behind them, shown
         // in the sidebar. If it does not finish, the next import removes them after a day.
@@ -368,6 +376,9 @@ final class LibraryController: ObservableObject {
         }
         return result.report
     }
+
+    /// Gets the recordings that the user deleted for good. The live text of the same time must go too.
+    var onDeleted: (([LibraryRecording]) -> Void)?
 
     private var vaultRootURL: URL { rootURL.appendingPathComponent("RawPageVault", isDirectory: true) }
 
@@ -469,6 +480,7 @@ final class LibraryController: ObservableObject {
         lastImport = nil
         pages.checksOldFiles = !hasCheckedOldFiles
         let report: PendantLibrarySyncReport
+        var marks: PrivateImport
         let lookedAt = Date(), waits = waitsForLatePages
         do {
             // Audio deleted by an older version: its pages were not noted then, and would come back now.
@@ -480,11 +492,12 @@ final class LibraryController: ObservableObject {
             }
             pages.deleted = deletedEncounters
             let now = pages
-            report = try await Task.detached(priority: .utility) {
+            (report, marks) = try await Task.detached(priority: .utility) {
                 let pipeline = try now.pipeline()
                 // Only pages that the user deleted are removed. Silent pages stay on the Mac.
                 _ = try? pipeline.removeDeletedPages(receivedBefore: Date().addingTimeInterval(-86_400))
-                return pipeline.describeForLibrary(waitingAt: waits ? lookedAt : nil)
+                let report = pipeline.describeForLibrary(waitingAt: waits ? lookedAt : nil)
+                return (report, pipeline.privateImport(of: report.exportedSessions, into: now.library) { Self.plausibleStart(of: $0) })
             }.value
         } catch {
             fail("Could not sync pendant pages to the library")
@@ -519,9 +532,9 @@ final class LibraryController: ObservableObject {
         }
         var importedCount = 0
         var createdCount = 0
-        for session in report.exportedSessions {
+        for session in marks.sessions {
             let relative = session.mediaRelativePath
-            let plausibleStart = session.earliestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
+            let plausibleStart = Self.plausibleStart(of: session)
             let ended = session.latestTimestampMilliseconds.flatMap { Self.plausibleDate(fromMilliseconds: $0) }
             // A new recording starts at its first sound. The first page can hold only log entries, and its time
             // is the one used to find an existing recording (`plausibleStart`), so the two are kept apart.
@@ -546,10 +559,13 @@ final class LibraryController: ObservableObject {
                 if grew, session.lostPages > 0, !existing.clockAnchors.isEmpty, anchors.count < existing.clockAnchors.count {
                     fail("\(session.lostPages) page(s) of a recording could not be read, so its audio was left as it was.")
                     removeSupersededExport(relative, keeping: known)
+                    marks.failed(session, in: await store.recordings())
                     continue
                 }
+                // It is Private, and a part of its audio could not be saved elsewhere yet. The next import does both.
+                if grew, !marks.mayChange(existing.id) { continue }
                 do {
-                    let updated = try await store.update(id: existing.id) { latest in
+                    let updated = try await store.update(id: existing.id, privateWith: grew ? marks.sources(of: session) : []) { latest in
                         latest.pendantEncounterKey = session.encounterKey
                         latest.clockAnchors = anchors // the pages and their times, now that the audio may have grown
                         if separated { latest.audioChangedAt = Date() }
@@ -576,6 +592,7 @@ final class LibraryController: ObservableObject {
                     }
                 } catch {
                     fail("Could not update a pendant recording in the library")
+                    marks.failed(session, in: await store.recordings())
                 }
                 continue
             }
@@ -594,12 +611,12 @@ final class LibraryController: ObservableObject {
                 audioChangedAt: Date()
             )
             do {
-                try await store.create(recording)
-                known.append(recording)
+                known.append(try await store.create(recording, privateWith: marks.sources(of: session)))
                 importedCount += 1
                 createdCount += 1
             } catch {
                 fail("Could not register a pendant recording in the library")
+                marks.failed(session, in: await store.recordings())
             }
         }
         hasCheckedOldFiles = true
@@ -1310,6 +1327,10 @@ final class LibraryController: ObservableObject {
         }
     }
 
+    nonisolated private static func plausibleStart(of session: PendantLibraryExportedSession) -> Date? {
+        session.earliestTimestampMilliseconds.flatMap(plausibleDate(fromMilliseconds:))
+    }
+
     nonisolated private static func plausibleDate(fromMilliseconds ms: UInt64) -> Date? {
         let date = Date(timeIntervalSince1970: Double(ms) / 1_000)
         return date > Date(timeIntervalSince1970: 1_577_836_800) ? date : nil
@@ -1672,7 +1693,7 @@ extension LibraryController {
                     startedAt: recording.startedAt.addingTimeInterval(edges[index]),
                     endedAt: recording.startedAt.addingTimeInterval(edges[index + 1])
                 )
-                try await store.create(piece)
+                try await store.create(piece, privateWith: [recording.id])
                 created.append(piece.id)
             }
             try await store.update(id: recording.id) { latest in
@@ -1769,8 +1790,8 @@ extension LibraryController {
         })
         let items = chosen.flatMap(\.actionItems).map { $0.moved(to: first.id) }
         let notes = chosen.map(\.notes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
-        var tags: [String] = []
-        for tag in chosen.flatMap(\.tags) where !tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) { tags.append(tag) }
+        // The rows as saved now: one can have become Private since.
+        let tags = LibraryRecording.joinedTags(of: chosen + after.library.filter { ids.contains($0.id) && $0.isPrivate })
         let changedAt = Date()
         do {
             try await store.update(id: first.id) { latest in
@@ -1788,7 +1809,7 @@ extension LibraryController {
                 latest.generatedArtifacts = []
                 latest.actionItems = items
                 latest.notes = notes
-                latest.tags = tags
+                latest.setTags(tags)
             }
         } catch { errorMessage = "Could not update the merged recording"; return false }
         // Not `delete(_:)`: the pendant pages of the others now belong to the merged recording and must stay.

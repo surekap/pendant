@@ -13,8 +13,17 @@ final class Collector {
     /// Set in `Freeing+Client.swift`. Until then, nothing is freed.
     var wantsFreeing: @MainActor () -> Bool = { false }
     var mayFree: @MainActor (PendantPageIdentity, String) -> Bool = { _, _ in false }
+    var wantsCheckpoints: @MainActor () -> Bool = { false }
+    /// Gets the outcome of each checkpoint.
+    var checkpointEnded: (String) -> Void = { _ in }
+    var readBegins: () -> Void = {}
     private(set) var isSyncing = false
-    private var lastSync: Date?
+    /// When the last read ended, and if it brought everything.
+    private(set) var lastSync: Date?
+    private(set) var lastSyncWasComplete = false
+    /// Nil when the Pendant is not being read.
+    var progress: CopyProgress? { isReading ? CopyProgress(received: client.syncPagesReceived, onPendant: client.deviceStatus?.usedPages, freed: client.syncPagesFreed) : nil }
+    private var isReading = false
     /// The newest page on the Pendant when the last sync began. Nil when that sync missed anything, or the connection was lost.
     private(set) var newestOfFullSync: Int?
 
@@ -23,6 +32,7 @@ final class Collector {
     private var firstNew: FirstNewPage?
     private var watching: Set<AnyCancellable> = []
     private var lastState = PendantClientState.disabled
+    private var lastSkip: String?
     private var lastReason: (kind: String, date: Date)?
 
     init(journal: Journal) {
@@ -41,6 +51,19 @@ final class Collector {
             self?.seeCounters()
             self?.pagesMayHaveArrived()
         }
+        client.onCheckpoint = { [weak self] in self?.note($0) }
+    }
+
+    /// The same reason for no command can come every 15 seconds, so it gives one line.
+    private func note(_ checkpoint: PendantCheckpoint) {
+        if let through = checkpoint.through {
+            lastSkip = nil
+            journal.note("checkpoint through=\(through) pages=\(checkpoint.pages) outcome=\(checkpoint.outcome) seconds=\(String(format: "%.1f", checkpoint.seconds))")
+        } else if lastSkip != checkpoint.outcome {
+            lastSkip = checkpoint.outcome
+            journal.note("checkpoint without a command: \(checkpoint.outcome)")
+        }
+        checkpointEnded(checkpoint.outcome)
     }
 
     /// Bluetooth is on and allowed.
@@ -78,6 +101,24 @@ final class Collector {
         }
     }
 
+    /// A whole read of the Pendant, with one command for exactly so many pages while it runs. Nil when a sync runs.
+    func testDuringCopy(pages: Int, mayFree: @escaping @MainActor (PendantPageIdentity, String) -> Bool) async -> FreeingTestResult? {
+        guard client.state == .ready, !isSyncing, plan.begin(.now, asked: true) else { return nil }
+        return await whileBusy {
+            let time = ExtraTime("Test during a copy") { [journal] in journal.note("copy test: iOS ended the extra time") }
+            defer { time.end() }
+            isReading = true
+            defer { isReading = false }
+            lastSkip = nil
+            newestOfFullSync = nil
+            let result = await client.testFreeingDuringRead(pages: pages, mayFree: mayFree)
+            (lastSync, lastSyncWasComplete) = (.now, client.lastOutcome?.completedRead ?? false)
+            plan.ended(client.lastOutcome, freed: client.syncPagesFreed, at: .now)
+            pagesMayHaveArrived()
+            return result
+        }
+    }
+
     /// Every read and every delete command runs in here. At the end, the app looks one time at what is true then.
     func whileBusy<Result>(_ work: () async -> Result) async -> Result {
         isSyncing = true
@@ -91,21 +132,26 @@ final class Collector {
         let time = ExtraTime("Read the Pendant") { [journal] in journal.note("sync: iOS ended the extra time") }
         defer { time.end() }
         journal.note("sync start")
+        readBegins()
+        isReading = true
+        defer { isReading = false }
         let started = Date.now, newest = client.deviceStatus.flatMap(Self.newest)
         newestOfFullSync = nil
+        lastSkip = nil
         firstNew = FirstNewPage(received: client.syncPagesReceived, new: client.syncPagesNew)
         // The last packets of a sync can be stored after the last call of `onPayload`.
         let counting = Task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)); seeCounters() } }
-        let (details, outcome) = await client.syncStoredPages(freeAfterSync: wantsFreeing, mayFree: mayFree)
+        let (details, outcome) = await client.syncStoredPages(freeAfterSync: wantsFreeing, mayFree: mayFree, checkpoints: wantsCheckpoints)
         counting.cancel()
         let ended = Date.now
         lastSync = ended
+        lastSyncWasComplete = outcome?.completedRead ?? false
         if let outcome, outcome.completedRead, outcome.missing == 0, outcome.failures == 0, outcome.encrypted == 0, outcome.unreadable == 0, client.state == .ready {
             // Without a number from before the sync, the one from now: then later pages must be confirmed too, which is stricter.
             newestOfFullSync = newest ?? client.deviceStatus.flatMap(Self.newest)
         }
         if outcome != nil { seeCounters() }
-        plan.ended(complete: outcome?.completedRead ?? false, at: ended)
+        plan.ended(outcome, freed: client.syncPagesFreed, at: ended)
         func clock(_ date: Date) -> String { ClockText.of(date, beside: ended, in: .current) }
         let times = "from=\(clock(started)) to=\(clock(ended))"
         let next = plan.nextTry.map { " next-try-in=\(Int($0.timeIntervalSinceNow.rounded()))s" } ?? ""
@@ -113,7 +159,7 @@ final class Collector {
             let first = firstNew?.date.map { "first-new-page=\(clock($0)) read-before-it=\(firstNew?.readBefore ?? 0)" } ?? "first-new-page=none"
             journal.note("sync end \(times) finish=\(outcome.finish) received=\(outcome.received) on-pendant=\(outcome.target.map(String.init) ?? "unknown") "
                 + "new=\(client.syncPagesNew) \(first) missing=\(outcome.missing) failures=\(outcome.failures) encrypted=\(outcome.encrypted) "
-                + "unreadable=\(outcome.unreadable)\(wantsFreeing() ? " freeing=\(PhoneText.of(client.lastCleanup ?? "none"))" : "") seconds=\(Int(ended.timeIntervalSince(started)))\(next)")
+                + "unreadable=\(outcome.unreadable) freed=\(client.syncPagesFreed)\(wantsFreeing() ? " freeing=\(PhoneText.of(client.lastCleanup ?? "none"))" : "") seconds=\(Int(ended.timeIntervalSince(started)))\(next)")
         } else {
             journal.note("sync did not run \(times): \(details)\(next)")
         }

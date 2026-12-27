@@ -10,7 +10,7 @@ public struct SyncOutcome: Equatable, Sendable {
         case idle
         /// Every page was already stored and checked on this Mac, so none were read again.
         case verifiedLive
-        /// The time limit (`PendantSyncGate.maximumDuration`) ended the read before the backlog was done.
+        /// The time limit (see `PendantSyncGate`) ended the read before the backlog was done.
         case timedOut
         /// The link was lost, the task was cancelled, or the pendant never answered.
         case interrupted
@@ -48,10 +48,13 @@ public struct SyncOutcome: Equatable, Sendable {
     public var oldestPageMissing: Bool
     /// Pages that are saved as they came, but could not be read as a page. They do not stop freeing.
     public var unreadable: Int
+    /// Pages that the pendant freed while the read went on (checkpoints).
+    public var freedDuringRead: Int
 
     public init(finish: Finish, received: Int, target: Int?, failures: Int, missing: Int, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0) {
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0, freedDuringRead: Int = 0) {
         self.unreadable = unreadable
+        self.freedDuringRead = freedDuringRead
         self.finish = finish
         self.received = received
         self.target = target
@@ -89,7 +92,8 @@ public struct SyncOutcome: Equatable, Sendable {
             freeingEnabled: end.freeingEnabled,
             reachedEnd: end.reachedEnd,
             oldestPageMissing: end.oldestPageMissing,
-            unreadable: end.unreadable
+            unreadable: end.unreadable,
+            freedDuringRead: end.freedDuringRead
         )
     }
 
@@ -105,8 +109,11 @@ public struct SyncOutcome: Equatable, Sendable {
 
     /// The read got to the end of what the pendant held, and every page that arrived was saved. Pages can still be
     /// missing or encrypted: a page that is lost for good must not look like a sync that never ran.
+    /// After a checkpoint, the pendant may stop its backlog and send only a new page, which is after the end. So a read that
+    /// freed pages and misses others is not complete. The next one begins later. When a page is really lost, it becomes the
+    /// oldest one, nothing is freed during that read, and it counts as complete.
     public var completedRead: Bool {
-        guard failures == 0 else { return false }
+        guard failures == 0, missing == 0 || freedDuringRead == 0 else { return false }
         switch finish {
         case .caughtUp, .verifiedLive: return true
         case .idle: return reachedEnd ?? countReached
@@ -191,11 +198,13 @@ public struct SyncReadEnd: Equatable, Sendable {
     /// `PendantStorageCheck.oldestPageMissing` of this sync's cleanup.
     public var oldestPageMissing: Bool
     public var unreadable: Int
+    public var freedDuringRead: Int
 
     public init(reportFinish: String, batchNeeded: Bool, batchRan: Bool, batchTarget: Int?, planTarget: Int?,
                 pagesReceived: Int, statusArrived: Bool, failures: Int, missing: Int, encrypted: Int,
-                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0) {
+                freedPages: Int, freeingEnabled: Bool, reachedEnd: Bool?, oldestPageMissing: Bool, unreadable: Int = 0, freedDuringRead: Int = 0) {
         self.unreadable = unreadable
+        self.freedDuringRead = freedDuringRead
         self.reportFinish = reportFinish
         self.batchNeeded = batchNeeded
         self.batchRan = batchRan

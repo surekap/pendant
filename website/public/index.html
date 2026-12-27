@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chinwaggle: your chats, kept at home</title>
-<meta name="description" content="Chinwaggle is a free, open-source Mac and iPhone app for wearable recorders. It copies, transcribes and summarises your recordings on your own devices. No account, no subscription, no cloud.">
+<title>Chinwaggle | Use your Limitless Pendant with a Mac</title>
+<meta name="description" content="Save Limitless Pendant conversations on your Mac, review notes on iPhone and preview read-only transcript search from ChatGPT desktop and Codex via MCP.">
 <meta name="theme-color" content="#0f1f10">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/zilla-slab-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/zilla-slab-600.woff2" as="font" type="font/woff2" crossorigin>
-<meta property="og:title" content="Chinwaggle">
-<meta property="og:description" content="Your chats, kept at home. A free Mac and iPhone app for wearable recorders, with no cloud.">
+<meta property="og:title" content="Chinwaggle | Keep using your Limitless Pendant">
+<meta property="og:description" content="Keep conversations on your Mac. See how your AI assistant can compare a project brief with what you agreed three weeks later.">
 <meta property="og:image" content="https://chinwaggle.com/icon-512.png">
 <meta property="og:url" content="https://chinwaggle.com">
 <link rel="stylesheet" href="style.css">
@@ -29,16 +29,20 @@
         <a href="https://github.com/surekap/pendant">GitHub</a>
       </nav>
       <div class="hero-copy">
-        <h1 class="reveal">Your chats, kept at home</h1>
-        <p class="lead reveal">Chinwaggle is a free Mac and iPhone app for wearable voice recorders. It copies, transcribes and sums up your recordings on your own devices. No account, no subscription, no cloud.</p>
-        <a class="btn reveal" href="https://github.com/surekap/pendant">Get it on GitHub</a>
+        <h1>Keep using your<br> Limitless Pendant</h1>
+        <p class="lead">Your Mac turns conversations into searchable transcripts. Review notes on your iPhone or ask your AI assistant what changed since the last meeting.</p>
+        <div class="hero-actions">
+          <a class="btn" href="https://github.com/surekap/pendant/releases/latest">Build for Mac</a>
+          <a href="#assistant">See the MCP preview</a>
+        </div>
+        <p class="requirements">Free and open source<br>macOS 26+ · Xcode 26.4+ · Homebrew</p>
       </div>
     </header>
 
     <section class="sheet works" id="works" data-stage="devices" aria-labelledby="works-h">
       <div class="menu">
         <h2 id="works-h" class="reveal">What it works with</h2>
-        <p class="menu-note reveal">One home for the recordings of several recorder brands.</p>
+        <p class="menu-note reveal">You need a Mac. Pair your Pendant with either your Mac or your iPhone.</p>
         <div class="menu-group reveal">
           <h3>Recorders</h3>
           <dl>
@@ -49,25 +53,25 @@
         <div class="menu-group reveal">
           <h3>Your Apple devices</h3>
           <dl>
-            <div><dt>Mac</dt><dd>macOS 26</dd><p>Collects, checks, stores, transcribes and sums up.</p></div>
-            <div><dt>iPhone</dt><dd>iOS 26</dd><p>Optional. Collects while you are out and sends the audio to your Mac over Tailscale.</p></div>
+            <div><dt>Mac</dt><dd>macOS 26+</dd><p>Stores the original audio and runs transcription, speaker detection and summaries.</p></div>
+            <div><dt>iPhone</dt><dd>iOS 26+</dd><p>Optional. Collects audio while you’re out and sends it to your Mac over Tailscale. Requires a Tailscale sign-in and Apple signing.</p></div>
           </dl>
         </div>
         <div class="menu-group reveal">
           <h3>What it costs</h3>
           <dl>
             <div><dt>The apps</dt><dd>Free</dd></div>
-            <div><dt>An account</dt><dd>None</dd></div>
-            <div><dt>A subscription</dt><dd>None</dd></div>
+            <div><dt>Chinwaggle account</dt><dd>None</dd></div>
+            <div><dt>Chinwaggle subscription</dt><dd>None</dd></div>
             <div><dt>The licence</dt><dd>MIT</dd></div>
           </dl>
         </div>
-        <p class="menu-foot reveal">Store downloads are on the way.<br>Today you build it from the source.</p>
+        <p class="menu-foot reveal">Build from source with Xcode 26.4+ and Homebrew.<br><a href="#get">Choose your setup</a></p>
       </div>
     </section>
 
     <section class="sheet private" id="private" data-stage="private" aria-labelledby="private-h">
-      <h2 id="private-h" class="reveal">Private, and careful with every word</h2>
+      <h2 id="private-h" class="reveal">Where your audio goes</h2>
 
       <div class="proof reveal">
         <div class="proof-panel"><div data-ui class="ui ui-row">
@@ -75,8 +79,8 @@
           <span class="seg" role="presentation"><span>This Mac</span><span class="on">iPhone</span></span>
         </div></div>
         <div class="proof-text">
-          <h3>Nothing to sign up for</h3>
-          <p>No account, with us or with the recorder's maker. Your Mac or your iPhone talks to the recorder directly over Bluetooth.</p>
+          <h3>Direct Bluetooth sync</h3>
+          <p>Your Mac or iPhone reads the Pendant directly. You can use it without signing up with Chinwaggle or Limitless.</p>
         </div>
       </div>
 
@@ -89,7 +93,7 @@
         </div></div>
         <div class="proof-text">
           <h3>Transcribed on your Mac</h3>
-          <p>whisper.cpp writes the words and FluidAudio tells the voices apart, both on your Mac. Each part of a chat is written in the language spoken there.</p>
+          <p>By default, whisper.cpp transcribes on your Mac and FluidAudio labels speakers. If you switch on online transcription, the app sends audio to ElevenLabs.</p>
         </div>
       </div>
 
@@ -101,8 +105,8 @@
           <div class="ui-kv"><span>Written to disk</span><b>84</b></div>
         </div></div>
         <div class="proof-text">
-          <h3>Checked before it counts</h3>
-          <p>Every raw page from the recorder is hash-checked and kept before anything reads it. Transcripts and summaries can always be rebuilt from it.</p>
+          <h3>Verified on disk</h3>
+          <p>Chinwaggle saves the original audio in small chunks called pages. Your Mac reads each page back and checks its hash before confirming the copy.</p>
         </div>
       </div>
 
@@ -112,8 +116,8 @@
           <span class="switch" aria-hidden="true"></span>
         </div></div>
         <div class="proof-text">
-          <h3>The recorder forgets only when you say</h3>
-          <p>This switch is off at first. When you turn it on, the recorder frees space only for pages that are checked and stored on your Mac.</p>
+          <h3>Optional cleanup</h3>
+          <p>Cleanup is off by default. If enabled, it waits for a verified Mac copy. A separate <a href="https://github.com/surekap/pendant#erase-recordings-from-the-pendant">iPhone travel setting</a> can leave the only copy on your phone.</p>
         </div>
       </div>
 
@@ -124,7 +128,7 @@
         </div></div>
         <div class="proof-text">
           <h3>You choose the model</h3>
-          <p>Summaries use Apple Intelligence on your Mac by default. A local model through Ollama keeps the text on your Mac too. Other providers are your choice.</p>
+          <p>Use Apple Intelligence on a supported Mac or run a local model with Ollama. Choosing a remote provider sends transcript text to that provider.</p>
         </div>
       </div>
     </section>
@@ -179,6 +183,40 @@
 </div>
 
 <!-- full width from here -->
+<section class="assistant" id="assistant" aria-labelledby="assistant-h">
+  <div class="assistant-copy">
+    <p class="overline">Mac · MCP preview</p>
+    <h2 id="assistant-h">What changed since we wrote the plan?</h2>
+    <p>Three weeks ago, you agreed to buy a hose. Your project brief still says so. One conversation changed the plan.</p>
+    <p>Ask ChatGPT desktop or Codex to check the brief against your conversations. Chinwaggle supplies the original lines and timestamps. Your assistant reads the files you give it and puts the pieces together.</p>
+    <a href="#show">Try the transcript demo <span aria-hidden="true">↓</span></a>
+  </div>
+  <div class="example" aria-label="Fictional garden project">
+    <div class="example-head"><span>Garden project</span><span>Fictional example</span></div>
+    <p class="question">Does our watering plan still work?</p>
+    <p class="answer">The tap is 40 metres away. Dev cancelled the 30-metre hose and will get a quote for drip irrigation. <strong>The extra cost still needs approval.</strong></p>
+    <p class="source-label">Check the sources</p>
+    <details class="evidence" name="garden">
+      <summary><time datetime="2026-11-05">5 Nov</time>Garden planning <span>00:11</span></summary>
+      <blockquote>“I’ll order a thirty-metre hose tonight.” <cite>Dev · Transcript</cite></blockquote>
+    </details>
+    <details class="evidence" name="garden">
+      <summary><time datetime="2026-11-06">6 Nov</time>Project brief <span>File</span></summary>
+      <blockquote>“The current budget covers the hose. A change of watering system needs approval.” <cite>plan.md · Provided to the assistant</cite></blockquote>
+    </details>
+    <details class="evidence" name="garden" open>
+      <summary><time datetime="2026-11-26">26 Nov</time>Irrigation follow-up <span>00:02</span></summary>
+      <blockquote>“The south fence is forty metres from the tap. Did the hose arrive?” <cite>00:02 · Possibly Mira</cite></blockquote>
+      <blockquote>“I cancelled the hose order. We’ll use drip irrigation instead.” <cite>00:08 · Dev</cite></blockquote>
+      <blockquote>“I’ll get a quote on Friday. We still need approval for the extra cost.” <cite>00:17 · Dev</cite></blockquote>
+    </details>
+  </div>
+  <div class="access">
+    <h3>You choose what to share</h3>
+    <p>Access is off by default. In the preview build, open Settings → AI assistants (MCP) on your Mac. Choose one tag or all ready transcripts, then enable access. The connection is read-only and excludes audio, private notes and hidden lines. Your AI app may send the text it retrieves to its provider.</p>
+    <p>The preview is being tested on Mac. Check the <a href="https://github.com/surekap/pendant/releases/latest">release notes</a> for availability.</p>
+  </div>
+</section>
 <section class="band" id="band" aria-labelledby="band-h">
   <h2 id="band-h" class="reveal">A chinwag is as old as the doorstep</h2>
   <figure class="b1 reveal"><img src="assets/two-women-talking-bloch.jpg" width="1200" height="1601" alt="A painting of two old women in aprons and headscarves talking in a sunlit doorway" loading="lazy" decoding="async"><figcaption>Two women talking at a door, painted in 1874.</figcaption></figure>
@@ -193,7 +231,7 @@
   <div class="show-index reveal" role="tablist" aria-label="What you get back">
     <button role="tab" aria-selected="true" aria-controls="out-transcript" id="tab-transcript">Transcript</button>
     <button role="tab" aria-selected="false" aria-controls="out-summary" id="tab-summary">Summary</button>
-    <button role="tab" aria-selected="false" aria-controls="out-export" id="tab-export">Export</button>
+    <button role="tab" aria-selected="false" aria-controls="out-export" id="tab-export">JSON</button>
   </div>
   <div class="show-stage">
     <div class="name-it reveal">
@@ -229,11 +267,13 @@
     </div>
     <div class="out" id="out-export" role="tabpanel" aria-labelledby="tab-export" hidden>
       <div data-ui class="paper code">
-        <div class="paper-head"><b>Transcript export</b><span>JSON, for other programs</span></div>
+        <div class="paper-head"><b>Recording details</b><span>Selected JSON fields from <code>lesslimitless show &lt;id&gt;</code></span></div>
 <pre><code>{
-  "title": "Planning the garden",
-  "time": "14:02",
-  "speakerNames": ["You", "<span class="who">Speaker 2</span>"],
+  "summary": { "title": "Planning the garden" },
+  "speakerNames": {
+    "Speaker 1": "You",
+    "Speaker 2": "<span class="who">Speaker 2</span>"
+  },
   "decisions": [
     "The vegetable beds go along the south fence.",
     "The beds are raised, because the soil is clay."
@@ -245,13 +285,13 @@
       </div>
     </div>
   </div>
-  <p class="show-cap">A sample chat. Name a voice once, and Chinwaggle knows it in the next chat too.</p>
+  <p class="show-cap">Give Speaker 2 a name and follow it from the transcript to the tasks and JSON. In the app, you can confirm or correct speaker matches.</p>
 </section>
 
-<section class="how" id="how" aria-labelledby="how-h">
-    <div class="how-left">
+<section class="how" id="how" aria-labelledby="clause">
+  <div class="how-left">
     <h2 class="clause" aria-live="polite" id="clause">First, collect it</h2>
-    <p class="how-text" id="how-text">Your Mac or your iPhone connects to the recorder when it is in range, and copies the audio in the background.</p>
+    <p class="how-text" id="how-text">Your Mac or iPhone copies audio over Bluetooth. If your Mac is offline, recordings wait on your iPhone until it reconnects.</p>
   </div>
   <div class="how-right">
     <div data-ui class="win narrow" id="how-ui">
@@ -261,8 +301,8 @@
   </div>
   <div class="how-ctrl">
     <label class="sr-only" for="stage-range">Stage</label>
-    <div class="track" id="track"><input type="range" id="stage-range" min="0" max="3" step="1" value="0" aria-valuetext="Collect"></div>
-    <div class="how-names" aria-hidden="true"><span class="on">Collect</span><span>Check</span><span>Transcribe</span><span>Sum up</span></div>
+    <div class="track" id="track"><input type="range" id="stage-range" min="0" max="4" step="1" value="0" aria-valuetext="Collect"></div>
+    <div class="how-names" aria-hidden="true"><span class="on">Collect</span><span>Check</span><span>Transcribe</span><span>Sum up</span><span>Ask</span></div>
   </div>
 </section>
 
@@ -271,7 +311,7 @@
     <h2 id="open-h">Open source, and yours to keep</h2>
     <p>Chinwaggle is open source under the MIT licence. Every line of it is on GitHub, so you can read what it does with your recordings before you trust it with them.</p>
     <p>It began as a fork of <a href="https://github.com/Shadester/lesslimitless">Less Limitless</a>, and added an iPhone collector, automatic sync, a menu bar status and a far more careful way of freeing the recorder's storage.</p>
-    <p>There is no server behind it. When you stop using it, your library is still a folder on your Mac.</p>
+    <p>Your Mac hosts the library. Search it from the terminal with <code>lesslimitless search</code> or use <code>lesslimitless export</code> to get finished Pendant transcripts as JSON. <a href="https://github.com/surekap/pendant#use-the-library-from-an-llm">Explore the CLI</a>.</p>
     <p class="sign">Chinwaggle<span>Free, for Mac and iPhone</span></p>
     <div class="tear"><a href="https://github.com/surekap/pendant">github.com/surekap/pendant</a></div>
   </div>
@@ -280,34 +320,27 @@
 <section class="cta" id="get" aria-labelledby="get-h">
   <div class="cta-left reveal">
     <h2 id="get-h">Bring it home</h2>
-    <p>The apps are free. Store downloads are on the way; until then you build Chinwaggle from the source on your Mac, following <a href="https://github.com/surekap/pendant/releases/latest">the latest release</a>.</p>
+    <p>Start with the source code from the latest GitHub release. The Mac app installs as Pendant.app. For your first sync, leave storage cleanup off and check that your recording plays back.</p>
+    <p><a href="https://github.com/surekap/pendant/issues">Report a problem</a> without sharing recordings, transcripts or pairing codes.</p>
   </div>
   <div class="cta-right reveal">
-    <form data-ui class="dialog" action="https://github.com/surekap/pendant/releases/latest" method="get">
-      <div class="dialog-title">Set up Chinwaggle</div>
+    <div data-ui class="dialog">
+      <h3 class="dialog-title">Choose your setup</h3>
       <div class="field">
-        <span class="field-label" id="rec-l">Your recorder</span>
-        <div class="seg big" role="radiogroup" aria-labelledby="rec-l">
-          <button type="button" role="radio" aria-checked="true" class="on">Limitless Pendant</button>
-          <button type="button" role="radio" aria-checked="false">Plaud (soon)</button>
-        </div>
+        <p class="dialog-note">Pair the Pendant directly with your Mac. You’ll need macOS 26+, Xcode 26.4+ and Homebrew.</p>
+        <a class="btn dark" href="https://github.com/surekap/pendant/releases/latest">Build for Mac</a>
       </div>
       <div class="field">
-        <span class="field-label" id="col-l">Recordings come from</span>
-        <div class="seg big" role="radiogroup" aria-labelledby="col-l">
-          <button type="button" role="radio" aria-checked="false">This Mac</button>
-          <button type="button" role="radio" aria-checked="true" class="on">iPhone</button>
-        </div>
+        <p class="dialog-note">To collect on the go, build the Mac app first and pair the Pendant with an iPhone running iOS 26+. Both devices need Tailscale. Free Apple signing lasts seven days. Extended use with a locked iPhone is still being tested.</p>
+        <a class="btn dark" href="https://github.com/surekap/pendant/releases/latest">Set up Mac and iPhone</a>
       </div>
-      <p class="dialog-note" id="dialog-note">The iPhone collects while you are out and sends the audio to your Mac.</p>
-      <button type="submit" class="btn dark">Get the source on GitHub</button>
-    </form>
+    </div>
   </div>
 </section>
 
 <footer class="foot">
   <span>Chinwaggle, for wearable recorders</span>
-  <span class="foot-links"><a href="https://github.com/surekap/pendant">GitHub</a><a href="#works">Devices</a><a href="#private">Privacy</a></span>
+  <span class="foot-links"><a href="https://github.com/surekap/pendant">GitHub</a><a href="#works">Devices</a><a href="#private">Privacy</a><a href="#assistant">MCP</a></span>
   <span>Not affiliated with Limitless or Plaud. Ask people before you record them.</span>
   <span class="credits">Pictures: “Two women talking” by Carl Bloch, 1874, CC0, via Wikimedia Commons. “Three Beauties Chatting by a Veranda” by Katsukawa Shunsho, about 1792, CC0, via the Art Institute of Chicago. “Edison wax cylinder recorder”, CC0, via rawpixel.</span>
 </footer>

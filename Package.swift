@@ -10,7 +10,7 @@ import PackageDescription
 let forIOS = Context.environment["PENDANT_IOS"] == "1"
 
 #if os(Linux)
-var pendantKitExcludes = ["PendantClient.swift", "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneAudioCache.swift"]
+var pendantKitExcludes = ["PendantClient.swift", "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneAudioCache.swift", "GatewayServer.swift"]
 #else
 var pendantKitExcludes: [String] = []
 #endif
@@ -28,7 +28,10 @@ if forIOS {
         "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift",
         // The Mac's side of the link with the iPhone app.
         "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneLinkRouter.swift", "PhoneLinkSettings.swift", "PhonePageStore.swift", "PhoneChangeLog.swift",
-        "LateLeftovers.swift", "PhoneAudioCache.swift"
+        "LateLeftovers.swift", "PhoneAudioCache.swift",
+        // Other apps on the Mac.
+        "MCPServer.swift", "TranscriptTools.swift", "GatewayItem.swift", "GatewayLedger.swift",
+        "GatewayClients.swift", "GatewayReads.swift", "GatewayService.swift", "GatewayRouter.swift", "GatewayServer.swift"
     ]
 }
 
@@ -43,10 +46,11 @@ var targets: [Target] = [
     forIOS
         ? .binaryTarget(name: "COpus", path: ".build/ios/COpus.xcframework")
         : .systemLibrary(name: "COpus", pkgConfig: "opus", providers: [.apt(["libopus-dev"]), .brew(["opus"])]),
+    .target(name: "COpusEncoding", dependencies: ["COpus"], path: "Sources/COpusEncoding"),
     .target(name: "Domain", path: "Sources/Domain"),
     .target(
         name: "PendantKit",
-        dependencies: ["Domain", "COpus", .product(name: "Crypto", package: "swift-crypto")],
+        dependencies: ["Domain", "COpus", "COpusEncoding", .product(name: "Crypto", package: "swift-crypto")],
         path: "Sources/PendantKit",
         exclude: pendantKitExcludes
     )
@@ -54,8 +58,10 @@ var targets: [Target] = [
 
 if !forIOS {
     products.append(.executable(name: "lesslimitless", targets: ["lesslimitless"]))
+    products.append(.executable(name: "chinwaggle-mcp", targets: ["chinwaggle-mcp"]))
     targets += [
         .executableTarget(name: "lesslimitless", dependencies: ["Domain", "PendantKit"], path: "Sources/LessLimitlessCLI"),
+        .executableTarget(name: "chinwaggle-mcp", dependencies: ["Domain", "PendantKit"], path: "Sources/ChinwaggleMCP"),
         .testTarget(name: "DomainTests", dependencies: ["Domain"], path: "Tests/DomainTests"),
         .testTarget(name: "PendantKitTests", dependencies: ["PendantKit", "Domain", "COpus"], path: "Tests/PendantKitTests")
     ]

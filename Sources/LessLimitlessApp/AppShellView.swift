@@ -58,6 +58,7 @@ struct AppShellView: View {
         switch destination {
         case .library: LibraryView()
         case .day: DayTimelineView()
+        case .live: LiveView()
         case .record: RecordView()
         case .pendant: PendantView()
         case .speakers: SpeakersView()
@@ -68,6 +69,7 @@ struct AppShellView: View {
 enum Destination: String, CaseIterable, Identifiable {
     case library
     case day
+    case live
     case speakers
     case pendant
     case record
@@ -79,6 +81,7 @@ enum Destination: String, CaseIterable, Identifiable {
         switch self {
         case .library: "rectangle.stack"
         case .day: "chart.bar.xaxis"
+        case .live: "dot.radiowaves.left.and.right"
         case .record: "record.circle"
         case .pendant: "wave.3.right.circle"
         case .speakers: "person.2"

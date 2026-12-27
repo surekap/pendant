@@ -18,7 +18,8 @@ public enum PhoneMerge {
     }
 
     /// `macEditedAt` is when a person last changed this very field on the Mac. A delete is not done here.
-    public static func apply(_ change: PhoneChange, to recording: inout LibraryRecording, macEditedAt: Date?) -> ChangeResult {
+    /// `mayShare`: the iPhone saw this very version, so it can remove the Private mark. Otherwise the mark stays (`.merged`).
+    public static func apply(_ change: PhoneChange, to recording: inout LibraryRecording, macEditedAt: Date?, mayShare: Bool = true) -> ChangeResult {
         let phoneIsNewer = macEditedAt.map { change.madeAt >= $0 } ?? true
         switch change.edit {
         case .title(let old, let new):
@@ -46,9 +47,10 @@ public enum PhoneMerge {
             return .merged
 
         case .tags(let added, let removed):
-            recording.tags.removeAll { removed.contains($0) && !added.contains($0) }
-            for tag in added where !recording.tags.contains(tag) { recording.tags.append(tag) }
-            return .applied
+            let shares = recording.isPrivate && removed.contains(where: PrivateMark.isMark) && !added.contains(where: PrivateMark.isMark)
+            recording.tags.removeAll { PrivateMark.isMark($0) ? shares && mayShare : removed.contains($0) && !added.contains($0) }
+            addTags(added, to: &recording)
+            return shares && !mayShare ? .merged : .applied
 
         case .task(let old, let new):
             return applyTask(old: old, new: new, changeID: change.id, to: &recording)
@@ -86,7 +88,7 @@ public enum PhoneMerge {
             let added = "\(notesMark)\n\(new)"
             if blank(recording.notes) == nil { recording.notes = new } else if block(new, in: recording.notes) == nil { recording.notes += "\n\n\(added)" }
         case .tags(let added, _):
-            for tag in added where !recording.tags.contains(tag) { recording.tags.append(tag) }
+            addTags(added, to: &recording)
         case .task(let old, let new):
             guard let new else { break }
             _ = applyTask(old: nil, new: ActionItem(id: old == nil ? new.id : change.id, text: new.text, owner: new.owner, state: new.state,
@@ -98,6 +100,10 @@ public enum PhoneMerge {
             return .failed
         }
         return .merged
+    }
+
+    private static func addTags(_ added: [String], to recording: inout LibraryRecording) {
+        for tag in added where !recording.tags.contains(tag) && !(PrivateMark.isMark(tag) && recording.isPrivate) { recording.tags.append(tag) }
     }
 
     private static func applyTask(old: ActionItem?, new: ActionItem?, changeID: UUID, to recording: inout LibraryRecording) -> ChangeResult {

@@ -49,9 +49,18 @@ struct HTTPAnswer: Equatable, Sendable {
     static func problem(_ status: Int, _ text: String) -> HTTPAnswer { json(["error": text], status: status) }
 
     static func reason(_ status: Int) -> String {
-        [200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 409: "Conflict",
-         413: "Content Too Large", 422: "Unprocessable Content", 503: "Service Unavailable"][status] ?? "Error"
+        [200: "OK", 202: "Accepted", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+         405: "Method Not Allowed", 409: "Conflict", 410: "Gone", 413: "Content Too Large", 422: "Unprocessable Content", 503: "Service Unavailable"][status] ?? "Error"
     }
+}
+
+/// What one server answers, without the network.
+protocol HTTPRouter: Sendable {
+    /// Looked at before the body is read. Nil: read `contentLength` bytes and call `answer`.
+    func refusal(_ head: HTTPRequestHead) -> HTTPAnswer?
+    func answer(_ head: HTTPRequestHead, body: Data) async -> HTTPAnswer
+    /// For what the server itself finds.
+    func problem(_ status: Int, _ text: String) -> HTTPAnswer
 }
 
 /// What the Mac app does for each request. An error that is thrown becomes 503, "try again".
@@ -65,26 +74,29 @@ public struct PhoneLinkHandlers: Sendable {
     public var audio: @Sendable (UUID) async throws -> URL?
     public var changes: @Sendable ([PhoneChange]) async throws -> [ChangeAnswer]
     public var log: @Sendable (String) async throws -> Void
-    /// Called for each request with the right key.
+    /// Called for each request with the right key, except live audio, which comes each second.
     public var contact: @Sendable () -> Void
+    /// Live audio. Nil: this Mac does not take it.
+    public var live: @Sendable (LiveRequest) async -> LiveAnswer?
 
     public init(hello: @escaping @Sendable () async throws -> HelloAnswer, pages: @escaping @Sendable (Data) async throws -> PagesAnswer,
                 library: @escaping @Sendable (String?) async throws -> LibrarySnapshot?, audio: @escaping @Sendable (UUID) async throws -> URL?,
                 changes: @escaping @Sendable ([PhoneChange]) async throws -> [ChangeAnswer], log: @escaping @Sendable (String) async throws -> Void,
-                contact: @escaping @Sendable () -> Void) {
-        (self.hello, self.pages, self.library, self.audio, self.changes, self.log, self.contact) = (hello, pages, library, audio, changes, log, contact)
+                contact: @escaping @Sendable () -> Void, live: @escaping @Sendable (LiveRequest) async -> LiveAnswer? = { _ in nil }) {
+        (self.hello, self.pages, self.library, self.audio, self.changes, self.log, self.contact, self.live) = (hello, pages, library, audio, changes, log, contact, live)
     }
 }
 
 /// The wire contract, without the network.
-struct PhoneLinkRouter: Sendable {
+struct PhoneLinkRouter: HTTPRouter {
     /// The Mac asks itself, only to see that the server answers.
     static let selfCheckHeader = "x-self-check"
 
     let key: String
     let handlers: PhoneLinkHandlers
 
-    /// Looked at before the body is read. Nil: read `contentLength` bytes and call `answer`.
+    func problem(_ status: Int, _ text: String) -> HTTPAnswer { .problem(status, text) }
+
     func refusal(_ head: HTTPRequestHead) -> HTTPAnswer? {
         guard isAuthorized(head) else { return .problem(401, "The key is wrong.") }
         let limit: Int
@@ -93,6 +105,7 @@ struct PhoneLinkRouter: Sendable {
         case ("GET", let target) where target.hasPrefix("/v1/audio/"): limit = 0
         case ("POST", "/v1/pages"), ("POST", "/v1/changes"): limit = PhoneLink.maximumBodyBytes
         case ("POST", "/v1/log"): limit = PhoneLink.maximumLogBytes
+        case ("POST", "/v1/live"): limit = LiveLimits.bodyBytes
         default: return .problem(404, "There is nothing here.")
         }
         guard let length = head.contentLength ?? (head.method == "GET" ? 0 : nil), length >= 0 else { return .problem(400, "Content-Length is missing or wrong.") }
@@ -101,6 +114,10 @@ struct PhoneLinkRouter: Sendable {
 
     func answer(_ head: HTTPRequestHead, body: Data) async -> HTTPAnswer {
         if head.headers[Self.selfCheckHeader] != nil, head.target == "/v1/hello" { return .json([String: String]()) }
+        if head.target == "/v1/live" {
+            guard let request = try? PhoneLink.decoder.decode(LiveRequest.self, from: body), request.isValid else { return .problem(400, "The live audio could not be read.") }
+            return await handlers.live(request).map { .json($0) } ?? .problem(404, "There is nothing here.")
+        }
         handlers.contact()
         do {
             switch (head.method, head.target) {

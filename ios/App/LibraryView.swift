@@ -10,18 +10,21 @@ struct LibraryDays {
     }
     struct Day: Identifiable { let id: Date; let rows: [Row] }
 
-    static func days(_ recordings: [LibraryRecording], _ local: [LocalRecording], search: String, calendar: Calendar = .current) -> [Day] {
+    static func days(_ recordings: [LibraryRecording], _ local: [LocalRecording], texts: [QuickText] = [], search: String, calendar: Calendar = .current) -> [Day] {
         let words = search.split(separator: " ").map(String.init)
-        var rows = recordings.filter { found($0, words) }.map(Row.recording)
-        if words.isEmpty { rows += local.map(Row.local) }
+        let rows = (recordings.map(Row.recording) + local.map(Row.local)).filter { row in
+            words.isEmpty || found(row, words, QuickRules.lines(of: row, in: texts))
+        }
         return Dictionary(grouping: rows) { calendar.startOfDay(for: $0.start) }
             .map { Day(id: $0.key, rows: $0.value.sorted { $0.start > $1.start }) }.sorted { $0.id > $1.id }
     }
 
     /// Each word must be somewhere in the recording.
-    static func found(_ recording: LibraryRecording, _ words: [String]) -> Bool {
+    static func found(_ row: Row, _ words: [String], _ draft: [QuickText.Line]) -> Bool {
         words.allSatisfy { word in
             func has(_ text: String) -> Bool { text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+            if draft.contains(where: { has($0.text) }) { return true }
+            guard case .recording(let recording) = row else { return false }
             return has(recording.title) || has(recording.notes) || recording.tags.contains(where: has) || recording.speakerNames.values.contains(where: has)
                 || recording.actionItems.contains { has($0.text) } || recording.latestSummary.map { has($0.text) } ?? false
                 || recording.visibleSegments.contains { has($0.text) }
@@ -38,24 +41,30 @@ struct LibraryDays {
 struct LibraryView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var library: LibraryStore
+    @ObservedObject var quick: QuickTextMaker
     @State private var search = ""
     @State private var showsState = false
     @State private var showsLink = false
-    @State private var path: [UUID] = []
+    @State private var path: [Place] = []
+
+    /// `local`: the ID of a recording that the Mac has not imported yet.
+    enum Place: Hashable { case recording(UUID), local(String), clip(UUID) }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 notices
-                let days = LibraryDays.days(library.recordings, library.local, search: search)
+                if search.isEmpty { GlassesSection(model: model, glasses: model.glasses, clips: model.clips, quick: quick, player: model.player) }
+                let days = LibraryDays.days(library.recordings, library.local, texts: quick.texts, search: search)
                 ForEach(days) { day in
                     Section(LibraryDays.name(of: day.id)) {
                         ForEach(day.rows) { row in
+                            let draft = QuickRules.lines(of: row, in: quick.texts)
                             switch row {
                             case .recording(let recording):
-                                NavigationLink(value: recording.id) { RecordingRow(recording: recording, isWaiting: library.isWaiting(recording.id)) }
+                                NavigationLink(value: Place.recording(recording.id)) { RecordingRow(recording: recording, draft: draft, isWaiting: library.isWaiting(recording.id)) }
                             case .local(let local):
-                                LocalRow(model: model, player: model.player, recording: local)
+                                NavigationLink(value: Place.local(local.id)) { LocalRow(model: model, player: model.player, recording: local, draft: draft) }
                             }
                         }
                     }
@@ -63,7 +72,13 @@ struct LibraryView: View {
                 if days.isEmpty { empty }
             }
             .navigationTitle("Recordings")
-            .navigationDestination(for: UUID.self) { RecordingView(model: model, library: library, player: model.player, id: $0) }
+            .navigationDestination(for: Place.self) { place in
+                switch place {
+                case .recording(let id): RecordingView(model: model, library: library, player: model.player, quick: quick, id: id)
+                case .local(let id): LocalRecordingView(model: model, library: library, player: model.player, quick: quick, id: id)
+                case .clip(let id): ClipView(model: model, glasses: model.glasses, clips: model.clips, quick: quick, player: model.player, id: id)
+                }
+            }
             .searchable(text: $search, prompt: "Title, text, notes, people")
             .refreshable {
                 await model.askTheMac()
@@ -71,6 +86,7 @@ struct LibraryView: View {
                 while library.isRefreshing { try? await Task.sleep(for: .milliseconds(100)) }
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { GoLiveButton(model: model, live: model.live) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showsState = true } label: {
                         Label("State", systemImage: model.allProblems.isEmpty ? "dot.radiowaves.left.and.right" : "exclamationmark.triangle.fill")
@@ -79,7 +95,7 @@ struct LibraryView: View {
                     .accessibilityLabel(model.allProblems.isEmpty ? "State" : "State: \(model.allProblems.count) problems")
                 }
             }
-            .sheet(isPresented: $showsState) { StateView(model: model, library: library, journal: model.journal) }
+            .sheet(isPresented: $showsState) { StateView(model: model, library: library, quick: quick, journal: model.journal) }
             .sheet(isPresented: $showsLink) { LinkView(model: model) }
             #if targetEnvironment(simulator)
             .task {
@@ -87,12 +103,23 @@ struct LibraryView: View {
                 if MadeUpStart.screen == "link" { showsLink = true }
                 while MadeUpStart.screen == "recording", path.isEmpty {
                     try? await Task.sleep(for: .milliseconds(200))
-                    if let one = library.recordings.first(where: { $0.title == MadeUpStart.title }) { path = [one.id] }
+                    if let one = library.recordings.first(where: { $0.title == MadeUpStart.title }) { path = [.recording(one.id)] }
+                }
+                while MadeUpStart.screen == "local", path.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if let one = library.local.first { path = [.local(one.id)] }
+                }
+                while MadeUpStart.screen == "clip", path.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if let one = model.glasses.recordings.first { path = [.clip(one.id)] }
                 }
             }
             #endif
-            .safeAreaInset(edge: .bottom) { if model.player.id != nil || model.player.problem != nil { PlayBar(player: model.player) } }
+            .safeAreaInset(edge: .bottom) { PlayBarWhenNeeded(player: model.player) }
         }
+        .liveBar(model.live)
+        .glassesBar(model.glasses)
+        .glassesSharing(model.glasses)
     }
 
     @ViewBuilder private var notices: some View {
@@ -107,6 +134,7 @@ struct LibraryView: View {
                 Button("Add Pendant") { model.addPendant() }
             }
         }
+        if model.hasLink { QuickQuestion(model: model, quick: quick) }
         if let problem = library.fileProblem { Section { Problem(text: problem) } }
         ForEach(library.needThePerson) { item in
             Section { DecisionRow(library: library, item: item) }
@@ -159,6 +187,7 @@ struct RowLayout<Content: View>: View {
 
 struct RecordingRow: View {
     let recording: LibraryRecording
+    let draft: [QuickText.Line]
     let isWaiting: Bool
 
     var body: some View {
@@ -167,7 +196,11 @@ struct RecordingRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(recording.title.isEmpty ? "No title" : recording.title).lineLimit(2)
                 HStack(spacing: 6) {
-                    if let state { Text(state) } else if let text = recording.semanticPreview { Text(text.prefix(160)).lineLimit(1) }
+                    if recording.isPrivate { Image(systemName: "lock.fill").accessibilityLabel("Private") }
+                    if let first = draft.first {
+                        DraftMark()
+                        Text(recording.processingState == .failed ? "The text could not be made" : first.text).lineLimit(1)
+                    } else if let state { Text(state) } else if let text = recording.semanticPreview { Text(text.prefix(160)).lineLimit(1) }
                     if isWaiting { Image(systemName: "arrow.triangle.2.circlepath").accessibilityLabel("A change waits for the Mac") }
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -190,25 +223,25 @@ struct LocalRow: View {
     let model: AppModel
     @ObservedObject var player: Player
     let recording: LocalRecording
+    let draft: [QuickText.Line]
+
+    private var isPlaying: Bool { player.id == recording.id && player.isPlaying }
 
     var body: some View {
-        Button {
-            if player.id == recording.id, player.isPlaying { player.pause() } else { model.play(recording) }
-        } label: {
-            RowLayout {
-                Text(ClockTime.clock(recording.start)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Waiting for text").foregroundStyle(.primary)
-                    Text("On this iPhone").font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Text(ClockTime.minutes(recording.end.timeIntervalSince(recording.start))).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                Image(systemName: player.id == recording.id && player.isPlaying ? "pause.circle.fill" : "play.circle").foregroundStyle(.tint)
+        RowLayout {
+            Text(ClockTime.clock(recording.start)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                if let first = draft.first { HStack(alignment: .firstTextBaseline, spacing: 6) { DraftMark(); Text(first.text).lineLimit(2) } } else { Text("Waiting for text") }
+                Text("On this iPhone").font(.subheadline).foregroundStyle(.secondary)
             }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Text(ClockTime.minutes(recording.end.timeIntervalSince(recording.start))).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            Button(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.circle.fill" : "play.circle") {
+                if isPlaying { player.pause() } else { model.play(recording) }
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
         }
-        .foregroundStyle(.primary)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Plays the recording")
     }
 }
 
@@ -259,6 +292,9 @@ enum ClockTime {
         let minutes = Int((seconds / 60).rounded())
         return minutes < 1 ? "<1 min" : minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
     }
+
+    /// A glasses recording can be a few seconds long.
+    static func short(_ seconds: TimeInterval) -> String { seconds < 59.5 ? "\(Int(seconds.rounded())) s" : minutes(seconds) }
 
     /// The place in a recording: "1:02:03" or "2:03".
     static func place(_ seconds: TimeInterval) -> String {

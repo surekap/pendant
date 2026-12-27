@@ -19,13 +19,46 @@ enum MadeUpPagesForTheSimulator {
 }
 
 /// What a start in the simulator can ask for, because nobody taps there: `-madeUpLink <link code>` and
-/// `-madeUpScreen state|link|recording`, with `-madeUpTitle <title> -madeUpPart Text|Notes|Tasks` for a recording.
+/// `-madeUpScreen state|link|recording|local`, with `-madeUpTitle <title> -madeUpPart Text|Notes|Tasks` for a recording.
 @MainActor
 enum MadeUpStart {
     static let link = UserDefaults.standard.string(forKey: "madeUpLink")
     static let screen = UserDefaults.standard.string(forKey: "madeUpScreen")
     static let title = UserDefaults.standard.string(forKey: "madeUpTitle")
     static let part = UserDefaults.standard.string(forKey: "madeUpPart").flatMap(RecordingView.Part.init)
+}
+
+/// The simulator has no speech engine. `-madeUpDraft ready|download|english|none` gives one with made-up lines.
+struct MadeUpQuickEngine: QuickEngine {
+    private let kind: String
+    init?() {
+        guard let kind = UserDefaults.standard.string(forKey: "madeUpDraft") else { return nil }
+        self.kind = kind
+    }
+
+    func language() async -> QuickLanguage {
+        switch kind {
+        case "download": UserDefaults.standard.bool(forKey: "madeUpDownloaded") ? .ready("mul-IN") : .needsDownload("mul-IN")
+        case "english": .needsDownload("en-IN")
+        case "none": .none
+        default: .ready("mul-IN")
+        }
+    }
+
+    func download(_ language: String) async throws {
+        try await Task.sleep(for: .seconds(3))
+        UserDefaults.standard.set(true, forKey: "madeUpDownloaded")
+    }
+
+    func pieces(in file: URL, language: String) async throws -> [LivePiece] {
+        try await Task.sleep(for: .seconds(2))
+        let lines = ["We can send the revised price on Monday.", "Hum kal payment bhej denge, but the invoice is not ready.", "Then we need the drawings before Friday."]
+        return lines.enumerated().map { place, line in
+            let start = 5 + Double(place) * 60
+            let words = line.split(separator: " ").enumerated().map { LiveWord(text: " \($1)", start: start + Double($0) * 0.4, end: start + Double($0) * 0.4 + 0.3, confidence: 0.9) }
+            return LivePiece(recognizer: LiveRecognizer(locale: language, languages: ["en"]), words: words, end: start + 10, isFinal: true)
+        }
+    }
 }
 
 enum MadeUpPage {

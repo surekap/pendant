@@ -5,11 +5,13 @@ import SwiftUI
 struct StateView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var library: LibraryStore
+    @ObservedObject var quick: QuickTextMaker
     @ObservedObject var journal: Journal
     @Environment(\.dismiss) private var dismiss
     @State private var showsLink = false
     @State private var asksTrip = false
     @State private var asksTest = false
+    @State private var asksCopyTest = false
     @State private var asksClash = false
 
     var body: some View {
@@ -27,13 +29,28 @@ struct StateView: View {
                         }
                     }
                 }
-                Section("Pendant") {
+                Section {
                     LabeledContent("Connection", value: model.pendantText)
                     if let battery = model.collector?.client.batteryPercent { LabeledContent("Battery", value: "\(battery)%") }
                     LabeledContent("Last copy", value: model.lastPage.map(ClockTime.text) ?? "none")
                     if let used = model.collector?.client.deviceStatus?.usedPages { LabeledContent("Audio on the Pendant", value: ClockTime.minutes(FreeingGate.audio(inPages: used))) }
-                    Button("Sync now") { model.syncNow() }.disabled(model.step != .collect)
+                    if let progress = model.collector?.progress {
+                        VStack(alignment: .leading) {
+                            LabeledContent("Copying", value: progress.text)
+                            ProgressView(value: progress.share)
+                        }
+                    } else {
+                        if let last = model.collector?.lastSync {
+                            LabeledContent("Last check", value: "\(ClockTime.text(last)), \(model.collector?.lastSyncWasComplete == true ? "complete" : "stopped early")")
+                        }
+                        Button("Sync now") { model.syncNow() }.disabled(model.step != .collect)
+                    }
                     Button("Add Pendant") { model.addPendant() }.disabled((model.step != .addPendant || model.macCollects) && model.step != .collect)
+                } header: { Text("Pendant") } footer: {
+                    if model.collector?.progress != nil {
+                        Text("Keep the Pendant near this iPhone and the app open. If the connection ends, the copy "
+                            + (model.showsCheckpoints ? "goes on from about the same place." : "begins again from the oldest audio."))
+                    }
                 }
                 Section("Mac") {
                     LabeledContent("Last contact", value: model.uploader?.lastAnswer.map(ClockTime.text) ?? "none")
@@ -41,7 +58,9 @@ struct StateView: View {
                     if library.waitingChanges > 0 { LabeledContent("Changes waiting", value: library.waitingChanges.formatted()) }
                     Button(model.hasLink ? "Link again" : "Link with the Mac") { showsLink = true }
                 }
+                QuickSettings(model: model, quick: quick)
                 freeing
+                GlassesState(glasses: model.glasses)
                 Section {
                     if let end = model.signature?.end { LabeledContent("This app works until", value: end.formatted(.dateTime.day().month(.wide).year())) }
                     NavigationLink("Log") { LogView(model: model, journal: journal) }
@@ -54,6 +73,8 @@ struct StateView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $showsLink) { LinkView(model: model) }
         }
+        .liveBar(model.live)
+        .glassesBar(model.glasses)
     }
 
     private var freeing: some View {
@@ -73,8 +94,8 @@ struct StateView: View {
                 LabeledContent("Test", value: "waits: \(model.freeTestWaits ?? "it begins soon")")
             } else {
                 if let result = model.freeTestResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
-                if !model.mayTurnOnFreeing {
-                    Button(model.freeingTestPassed || model.isFreeingStopped || model.freeTestResult != nil ? "Test again" : "Test with \(FreeingTestPlan.usual) pages") { asksTest = true }
+                if model.needsFreeTest {
+                    Button(model.freeingTestPassed || model.isShownAsStopped || model.freeTestResult != nil ? "Test again" : "Test with \(FreeingTestPlan.usual) pages") { asksTest = true }
                         .disabled(model.step != .collect)
                         .alert("Test the freeing?", isPresented: $asksTest) {
                             Button("Cancel", role: .cancel) {}
@@ -87,8 +108,24 @@ struct StateView: View {
                         }
                 }
             }
+            if model.copyTestAsked != nil {
+                LabeledContent("Test during a copy", value: model.copyTestRuns ? "it runs now" : "waits: \(model.copyTestWaits ?? "it begins soon")")
+                if !model.copyTestRuns { Button("Do not test") { model.cancelCopyTest() } }
+            } else {
+                if let result = model.copyTestResult { Text(result).font(.footnote).foregroundStyle(.secondary) }
+                if !model.needsFreeTest, !model.checkpointTestPassed {
+                    Button("Test during a copy") { asksCopyTest = true }
+                        .disabled(model.step != .collect || model.freeTest != nil)
+                        .alert("Test during a copy?", isPresented: $asksCopyTest) {
+                            Button("Cancel", role: .cancel) {}
+                            Button("Test", role: .destructive) { model.askForCopyTest() }
+                        } message: {
+                            Text("This erases the \(FreeingTestPlan.usual) oldest pages from the Pendant, about 8 seconds of audio. The Mac has them. The Pendant is then read from its oldest audio on, and it must hold 30 minutes of audio or more. If the test goes well, a copy keeps its progress when the connection ends.")
+                        }
+                }
+            }
         } header: { Text("Space") } footer: {
-            Text((model.mayTurnOnFreeing ? "" : "The first switch can be turned on only after a test that went well. ") + "The first switch removes from the Pendant only audio that the Mac has confirmed. The second one is for a long trip: when the Mac was not reached for 24 hours and the Pendant holds more than 6 hours of audio, it also removes audio that is only on this iPhone.")
+            Text((!model.needsFreeTest ? "" : "The first switch can be turned on only after a test that went well. ") + "The first switch removes from the Pendant only audio that the Mac has confirmed. The second one is for a long trip: when the Mac was not reached for 24 hours and the Pendant holds more than 6 hours of audio, it also removes audio that is only on this iPhone.")
         }
     }
 }

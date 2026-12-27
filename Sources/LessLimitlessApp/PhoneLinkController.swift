@@ -16,6 +16,9 @@ final class PhoneLinkController: ObservableObject {
     /// Why the key cannot be used or saved.
     @Published private(set) var keyProblem: String?
 
+    /// Takes live audio from the iPhone. Set before `start`.
+    var onLive: ((LiveRequest) async -> LiveAnswer)?
+
     private let client: PendantClient
     private let library: LibraryController
     private let settings: AppSettingsController
@@ -181,8 +184,11 @@ final class PhoneLinkController: ObservableObject {
                 return try await self.apply(changes)
             },
             log: { text in try logFile.append(text) },
-            contact: { [weak self] in Task { @MainActor in self?.noteContact() } })
+            contact: { [weak self] in Task { @MainActor in self?.noteContact() } },
+            live: { [weak self] in await self?.takeLive($0) })
     }
+
+    private func takeLive(_ request: LiveRequest) async -> LiveAnswer? { await onLive?(request) }
 
     private func noteContact(newPages: Int = 0) {
         contact.note(newPages: newPages, at: Date())
@@ -199,7 +205,7 @@ final class PhoneLinkController: ObservableObject {
                                             summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
     }
 
-    private func audioCopy(of id: UUID) async throws -> URL? {
+    func audioCopy(of id: UUID) async throws -> URL? {
         await library.waitForStartup()
         guard library.isOpen else { throw Problem.notReady }
         guard let recording = await library.allRecordings().first(where: { $0.id == id }), recording.mediaRelativePath != nil else { return nil }

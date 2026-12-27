@@ -32,6 +32,32 @@ The new name is **Chinwaggle**. The code does not use it everywhere yet. Until t
 
 When this README says "Pendant" for an app, a folder or a command, use that name exactly. "The Pendant" alone is the Limitless device.
 
+## What's new
+
+These changes are in the branch `pendant`. They come after release 0.3.0 and are not in a release yet. Some of them were not tested on real devices: see [What was not tested](#what-was-not-tested).
+
+**New on the iPhone**
+
+- **Drafts.** Apple's speech engine makes a quick text on the iPhone while you wait for the Mac. The text has the mark DRAFT, and the text of the Mac replaces it. Hindi and Telugu are in Latin letters. This is off until you turn it on.
+- **Personal notes with glasses.** Record your own voice with Bluetooth glasses, such as Ray-Ban Meta, also with the iPhone locked. Each recording says if speech was heard. The recordings stay on the iPhone.
+- **Go live.** The iPhone sends new audio to the Mac, and the Mac shows the text on its **Live** page while people speak.
+- **The progress of a copy.** The State screen shows how far a copy from the Pendant is, and if the last one stopped early.
+- **An interrupted copy can keep its progress.** The iPhone can erase confirmed pages while the copy goes on. This is off until its own test goes well.
+
+**New on the Mac**
+
+- **Ask ChatGPT desktop or Codex about your transcripts.** A read-only helper (MCP) finds the original lines and their times. It is off until you allow it. See [Connect ChatGPT desktop or Codex](#connect-chatgpt-desktop-or-codex).
+- **Connected Apps.** Other apps on the same Mac can read the library through a local gateway. You allow each app yourself. It is off at first. See [the Mac gateway](docs/GATEWAY.md).
+- **Start skipped transcriptions.** `lesslimitless transcribe <id>...` puts recordings that the app skipped back in its queue.
+
+**On both**
+
+- **Private recordings.** Mark a recording **Private** on the Mac or on the iPhone. It then never goes to an assistant, to another app or into an export.
+
+**Fixed**
+
+- The length of a recording ends at its last sound. Before, a recording of one minute could show as one hour.
+
 ## What is different from Less Limitless
 
 This list compares Pendant with Less Limitless 0.2.6, the version it was forked from. See also [every change in the code](https://github.com/surekap/pendant/compare/main...pendant).
@@ -44,6 +70,8 @@ This list compares Pendant with Less Limitless 0.2.6, the version it was forked 
 - **"This is me".** Mark your own voice once. The app then knows which lines are yours, also after you change the name.
 - **More careful voice guesses.** The export marks a name that the app only guessed. If two known voices are too much alike, the app leaves the name empty.
 - **Several languages in one recording.** Each part is transcribed in the language spoken there, all on your Mac. The app starts with the languages set on your Mac. If you speak others too, tick them in Settings, or unclear speech can be written in the wrong language. Short Tamil and Telugu sentences can still get the wrong language, and transcribing takes longer than with one language.
+- **Drafts, live text and personal notes with glasses.** See [What's new](#whats-new).
+- **Read-only access for assistants and other apps.** You allow each one, and recordings that you mark Private stay out.
 - **Transcript export for other programs.** `lesslimitless export` gives finished pendant transcripts as JSON.
 
 **Safer with your recordings**
@@ -238,6 +266,8 @@ At the end, the agent tells the person what it installed, how long the signature
 
 - 📡 **Pendant sync**: pairing, battery and download over Bluetooth. The app syncs by itself while the pendant is connected, and shows its state in the menu bar. Every raw page is hash-verified and kept before anything is parsed, and the pendant is never told to delete a page until it is stored. Freeing pendant storage is opt-in.
 - 📱 **iPhone link**: an iPhone can collect the recordings and send them to the Mac over Tailscale. The Mac stores each page, transcribes it, and gives the iPhone the library and the audio.
+- ✏️ **Drafts on the iPhone** (opt-in): Apple's speech engine makes a quick text on the iPhone while you wait for the Mac. It has the mark DRAFT, also when you copy or share it, and the text of the Mac replaces it. Hindi and Telugu are in Latin letters.
+- 🕶️ **Personal notes with glasses** (first step, iPhone only): the iPhone app records your voice with Bluetooth glasses, such as Ray-Ban Meta, without the camera and without a Meta login. The glasses favor the person who wears them, so other people are faint. Use the Pendant for conversations. Each recording says if speech was heard, and with drafts on, it gets a draft text. You can play, share and delete these recordings on the iPhone. They do not go to the Mac yet. If a recording has no sound, turn the glasses off and on, then record again.
 - 🎧 **Mac capture**: system or per-app audio plus an optional microphone. The **Record** page (⌘5) is on by default and can be hidden in Settings.
 - 🗣️ **Transcription**: whisper.cpp on your Mac, in any language it detects, also when one recording has several. Growing recordings only transcribe the new audio, and junk like subtitle credits and repeated phrases is filtered out. Optionally use ElevenLabs Scribe instead (off until you add a key and agree to the upload).
 - 👥 **Speakers and voice prints**: [FluidAudio](https://github.com/FluidInference/FluidAudio) (CoreML, on your Mac) labels who spoke when. Name speakers on the **Speakers** page (⌘3) or in a recording. Voices you named before get a guessed name. The app uses the guess at once and marks it. Press **Confirm** if it is right. The automatic summary waits until every speaker has a name.
@@ -291,6 +321,9 @@ Only the raw pages are the source of truth. Exports, transcripts and summaries c
 - **You can make changes on the iPhone.** You can change the title, notes, tags, tasks and speaker names, and delete a recording. Each change has effect one time.
 - **No text is lost when both devices change the same thing.** Both notes stay, one below the other. The newer title or name shows, and the other one goes into the notes. Two versions of a task both stay. A recording that changed on the Mac is not deleted: the iPhone asks again.
 - **A speaker name never goes to another person.** The Mac can transcribe a recording again, and "Speaker 1" can then be another voice. A name that you gave before that goes into the notes.
+- **The iPhone shows how far a copy is.** The State screen shows the progress, and if the last copy was complete or stopped early.
+- **The length of a recording ends at its last sound.** The Pendant also sends pages without sound. They do not make a recording longer.
+- **The command line can start skipped transcriptions.** `lesslimitless transcribe <id>...` puts recordings that the app skips back in its queue.
 - **The log of the iPhone** is in `~/Library/Logs/Pendant/iphone.log`.
 
 The Mac must be awake and connected to Tailscale. When it is not, the recordings wait on the iPhone.
@@ -302,8 +335,10 @@ The folder `ios` has an app for iOS 26. It is for a time when the Pendant is not
 - **It collects.** The iPhone reads the Pendant over Bluetooth, also in the background, and stores each page.
 - **It sends.** The pages go to the Pendant app on the Mac through Tailscale. A page counts as safe only after the Mac returned its hash. Without the Mac, the pages wait on the iPhone.
 - **It shows the library.** You can read, search, play and change the recordings of the Mac. New audio plays before the Mac has it. A change that the Mac cannot make stays visible until you decide.
+- **It can send live audio.** Tap **Go live** on the iPhone. The Mac then shows the text while people speak, on its **Live** page. This text is a draft: the usual transcript comes later from the stored audio. Apple's speech recognition on the Mac makes the text. The Live page says which of your languages have no live text. When Apple's shared model for Indian languages is available, it writes them in Latin letters. The Mac downloads a missing model only when you choose it in the language menu. When the Mac itself collects the recordings, use **Go live** on its Live page. The live text stays on the Mac until the usual transcript is ready, or for about 7 days. **Stop** ends only the live audio: the Pendant keeps recording.
 - **It warns.** You get a notification when nothing was copied or sent for 24 hours, when the iPhone is almost full, when Bluetooth is off, and before the signature of the app ends (3 days, or 14 days when it is for a year).
 - **It can free the space of the Pendant.** This is off at first. See [Erase recordings from the Pendant](#erase-recordings-from-the-pendant).
+- **It can keep the progress of an interrupted copy.** This is also off at first, and it needs its own test. See [Keep the progress of a copy](#keep-the-progress-of-a-copy).
 
 The install steps are in [Install with an AI agent](#install-with-an-ai-agent). You can also follow them by hand.
 
@@ -330,8 +365,23 @@ The Pendant has room for about 38 hours of audio. The iPhone app can erase old p
 
 The Mac app has its own switch, for when the Mac collects: **Free pendant storage after syncing**. It is also off by default, and it has no 5-page test. It also stops after an unclear result. The Mac app has no button to test again.
 
+### Keep the progress of a copy
+
+The Pendant always sends its oldest audio first. If the connection ends, the next copy begins again from the oldest page on the Pendant. The iPhone app can erase confirmed pages during a copy, so the next copy begins later.
+
+- **It is off until a test goes well.** First do the 5-page test above. Then press **Test during a copy** in the part **Space**.
+- **The test erases the 5 oldest pages.** The Mac must have them. The Pendant must hold 30 minutes of audio or more.
+- **The test reads the whole Pendant again.** Keep the Pendant near the iPhone and the app open. The app checks that exactly these pages are gone and that the next pages arrive in order.
+- **After a good test, it works together with "Free the Pendant's space".** The app looks every 15 seconds for pages that the Mac has confirmed. It erases them when there are 20 or more.
+- **The same safety rules apply.** After an unclear result, the erasing stops.
+
+The Mac app does not erase pages during a copy.
+
 ### What was not tested
 
+- **Live audio with a real Pendant.** It was tested only with made-up pages and synthetic voices, and in separate parts: the whole way from an iPhone to the installed Mac app did not run yet. The delay from speech to text is not known.
+- **Long recordings with glasses.** One pair of Ray-Ban Meta (Gen 1) worked for less than a minute, also with the iPhone locked. Before a restart of the glasses, the recordings were silent.
+- **Erasing pages during a copy on a real Pendant.** Only automated tests with a simulated Pendant were done.
 - **Collecting for a long time with the iPhone locked.** iOS decides when an app may work in the background. Open the app now and then, and look at **Last copy**.
 - **Uploads on mobile data for a long time.** Look at **Audio waiting** on the State screen.
 - **The install steps on a new Mac with a new Apple Account.** This includes the empty app that registers the iPhone.
@@ -341,7 +391,7 @@ The 5-page test and the erasing of confirmed pages worked on one real Pendant. O
 ## Privacy and safety
 
 - No Limitless API, account, telemetry, analytics or remote logging.
-- One destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". The app first writes the pages to the disk, reads each file again and checks its hash. It frees from the oldest page up to the first page that fails. A page that the pendant itself could not read stays on the pendant, and so does every later page. Reset, Wi-Fi, backend and key commands are not exposed.
+- One destructive pendant command is used: freeing pages already stored locally, and only if you turn on "free pendant storage after a sync". The app first writes the pages to the disk, reads each file again and checks its hash. It frees from the oldest page up to the first page that fails. The iPhone app can also do this during a copy, after its own test. A page that the pendant itself could not read stays on the pendant, and so does every later page. Reset, Wi-Fi, backend and key commands are not exposed.
 - The iPhone link sends recordings and transcripts only between your Mac and your iPhone, through Tailscale. Nothing listens until you link an iPhone.
 - By default, transcription and speaker detection run on the Mac. Speaker models download once from Hugging Face on first use. No audio or text is sent.
 - If you turn on **Online** transcription, the audio of recordings you transcribe (and, after a sync, new recordings) is uploaded to `api.elevenlabs.io`. The sidebar then says "Audio sent to api.elevenlabs.io". Switch back to **On this Mac** at any time.
@@ -409,6 +459,18 @@ The last 100 sync reports are stored locally in `~/Library/Application Support/P
 The app does not update itself. To update, check https://github.com/surekap/pendant/releases/latest, check out the new tag, then build and install again (see [Build](#build)). Releases follow [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Use the library from an LLM
+
+### Connect ChatGPT desktop or Codex
+
+This Mac build includes a signed, read-only MCP helper. In **Settings → AI assistants (MCP)**, optionally limit sharing to a project tag, then turn on **Allow read-only transcript access**. Use **Copy ChatGPT & Codex command** and run the command once in Terminal with the Codex CLI installed. Refresh the connection or start a new session. For other local clients, choose **Copy MCP config**.
+
+The assistant can search titles and visible transcript lines across weeks, then retrieve timestamps, language and speaker details. It can compare them with project files it has separate permission to read. MCP excludes audio, hidden lines, private notes and summaries. Access is off by default and you can revoke it at any time. Your AI provider may receive retrieved text.
+
+Other apps on the same Mac can also read the library through a local gateway, when you allow each of them in **Settings → Connected Apps**. See [the Mac gateway](docs/GATEWAY.md). A recording that you mark **Private**, on the Mac or on the iPhone, never goes to an assistant, another app or an export.
+
+See the [setup and fictional demo](tools/chinwaggle-mcp/README.md) and [product design, Plaud comparison and MCP contract](DESIGN.md). The public v0.3.0 release predates this feature.
+
+### Command-line tools
 
 The app bundle includes `lesslimitless`. Link it into your path:
 

@@ -123,13 +123,13 @@ final class BeforeFreeingTests: XCTestCase {
 
     /// Pages 5 to 9 are stored and on the disk, and the Pendant holds 5 to 9.
     @MainActor
-    private func gated(only: Int? = nil, bad: Int? = nil, refused: Set<Int> = [], now: PendantDeviceStatus? = status(5, used: 5),
+    private func gated(only: Int? = nil, atMost: Int? = nil, bad: Int? = nil, refused: Set<Int> = [], now: PendantDeviceStatus? = status(5, used: 5),
                        during: @escaping @MainActor (inout Set<Int>) -> Void = { _ in }) async -> FreeingDecision {
         var coverage = PageCoverage(), tracker = StoredPageAckTracker(), refused = refused
         coverage.setRange(oldest: 5, newest: 9)
         for n in 5...9 { coverage.stored(n); tracker.recordStored(index: UInt64(n)) }
         return await BeforeFreeing.decide(
-            coverage: coverage, tracker: { tracker }, isConnected: { true }, isWanted: { true }, pagesWait: { false }, flush: {}, onlyThrough: only,
+            coverage: coverage, tracker: { tracker }, isConnected: { true }, isWanted: { true }, pagesWait: { false }, flush: {}, onlyThrough: only, atMost: atMost,
             firstBadPage: { range in bad.flatMap { range.contains($0) ? PageStop(index: $0, reason: "bad file") : nil } },
             mayFree: { !refused.contains($0) }, statusNow: { during(&refused); return now })
     }
@@ -188,6 +188,23 @@ final class BeforeFreeingTests: XCTestCase {
         XCTAssertEqual(bad, FreeingDecision(freeing: .skip(reason: "bad file"), stop: PageStop(index: 7, reason: "bad file")))
         let refused = await gated(only: 8, refused: [7])
         XCTAssertEqual(refused.freeing, .skip(reason: BeforeFreeing.gateClosed))
+    }
+
+    @MainActor
+    func testACheckpointFreesNoPageAfterItsLimit() async {
+        let limited = await gated(atMost: 7)
+        XCTAssertEqual(limited, FreeingDecision(freeing: .free(through: 7, pages: 3)))
+        let below = await gated(atMost: 4)
+        guard case .skip = below.freeing else { return XCTFail("nothing is left to free") }
+        // It only lowers the limit. Every other check still counts.
+        let high = await gated(atMost: 50)
+        XCTAssertEqual(high.freeing, .free(through: 8, pages: 4))
+        let bad = await gated(atMost: 7, bad: 6)
+        XCTAssertEqual(bad.freeing, .free(through: 5, pages: 1))
+        let refused = await gated(atMost: 7, refused: [5])
+        XCTAssertEqual(refused.freeing, .skip(reason: BeforeFreeing.gateClosed))
+        let test = await gated(only: 8, atMost: 7)
+        guard case .skip = test.freeing else { return XCTFail("a test frees exactly its pages, or none") }
     }
 
     func testTheFirstBadPageIsFoundOnTheDisk() async throws {

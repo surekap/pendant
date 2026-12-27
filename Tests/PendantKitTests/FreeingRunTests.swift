@@ -79,7 +79,7 @@ final class FreeingRunTests: XCTestCase {
     private func run(_ pendant: FakePendant, through: Int? = nil, wanted: Bool = true, wait: TimeInterval = 0.3,
                      mayFree: @escaping @MainActor (PendantPageIdentity, String) -> Bool = { _, _ in true }) async -> PendantStorageCheck {
         await FreeingRun(link: pendant, vault: vault, stop: vault.freeingStop, coverage: coverage, pages: pages, tracker: { self.tracker },
-                         request: FreeingRequest(isWanted: { wanted }, mayFree: mayFree, onlyThrough: through), statusWait: 0.3, resultWait: wait).run()
+                         request: FreeingRequest(isWanted: { wanted }, mayFree: mayFree, onlyThrough: through, atMost: nil), statusWait: 0.3, resultWait: wait).run()
     }
 
     func testAnExactResultLeavesNoStop() async throws {
@@ -203,7 +203,7 @@ final class FreeingRunTests: XCTestCase {
         let pendant = FakePendant()
         let stop = FreeingStop(folder: root, disk: DiskFlush(handOver: { _ in }, writeOut: { _ in throw POSIXError(.EIO) }))
         let check = await FreeingRun(link: pendant, vault: vault, stop: stop, coverage: coverage, pages: pages, tracker: { self.tracker },
-                                     request: FreeingRequest(isWanted: { true }, mayFree: { _, _ in true }, onlyThrough: nil), statusWait: 0.3, resultWait: 0.3).run()
+                                     request: FreeingRequest(isWanted: { true }, mayFree: { _, _ in true }, onlyThrough: nil, atMost: nil), statusWait: 0.3, resultWait: 0.3).run()
         XCTAssertEqual(check.skippedReason, FreeingRun.notNoted)
         XCTAssertEqual(pendant.sent, [])
     }

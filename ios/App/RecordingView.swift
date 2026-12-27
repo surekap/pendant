@@ -8,7 +8,9 @@ struct RecordingView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: Player
+    @ObservedObject var quick: QuickTextMaker
     let id: UUID
+    @State private var job = QuickPages.looking
     @Environment(\.dismiss) private var dismiss
     @State private var part = Part.text
     @State private var title = ""
@@ -41,12 +43,17 @@ struct RecordingView: View {
             }
             .listRowSeparator(.hidden)
             switch part {
-            case .text: TextPart(model: model, player: player, recording: recording, save: save)
+            case .text: TextPart(model: model, player: player, quick: quick, recording: recording, job: job, save: save)
             case .notes: NotesPart(library: library, recording: recording, save: save, finish: { wrong = library.saveDraft(id) })
             case .tasks: TasksPart(recording: recording, save: save)
             }
         }
         .listStyle(.plain)
+        // New pages matter only while some are missing. Each new page cancels the look before it, so a copy goes first.
+        .task(id: "\(QuickRules.waits(recording)?.description ?? "") \(quick.isOn == true) \(job == .missing ? model.storedPages : 0)") {
+            if job == .missing { try? await Task.sleep(for: .seconds(5)) }
+            if !Task.isCancelled, let found = await model.quickPages(of: recording) { job = found }
+        }
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
             Menu {
@@ -66,14 +73,14 @@ struct RecordingView: View {
             Button("Delete", role: .destructive) {
                 wrong = library.delete(recording)
                 if wrong == nil {
-                    if player.id == id.uuidString { player.stop() }
+                    if player.isPlaying(from: id.uuidString) { player.stop() }
                     dismiss()
                 }
             }
         } message: {
             Text("The recording, its text and its sound are also deleted from the Mac. This cannot be undone.")
         }
-        .safeAreaInset(edge: .bottom) { PlayBar(player: player, recording: recording) { model.play(recording) } }
+        .safeAreaInset(edge: .bottom) { PlayBar(player: player, id: recording.id.uuidString) { model.play(recording) } }
     }
 
     private func facts(_ recording: LibraryRecording) -> String {
@@ -91,7 +98,9 @@ struct RecordingView: View {
 private struct TextPart: View {
     let model: AppModel
     @ObservedObject var player: Player
+    @ObservedObject var quick: QuickTextMaker
     let recording: LibraryRecording
+    let job: QuickPages
     let save: (PhoneEdit) -> Void
     @State private var label: String?
     @State private var name = ""
@@ -102,6 +111,7 @@ private struct TextPart: View {
         if let summary = recording.latestSummary {
             Section("Summary") { Text(summary.text).textSelection(.enabled) }
         }
+        let shown = QuickRules.shown(recording, in: quick.texts)
         Section {
             if recording.visibleSegments.isEmpty {
                 Text(recording.isEmptyTranscript ? "There is no speech in this recording." : recording.processingState == .failed
@@ -133,6 +143,19 @@ private struct TextPart: View {
                 if new != old ?? "" { save(.speakerName(label: label, old: old, new: new.isEmpty ? nil : new)) }
             }
         } message: { Text("Leave it empty for no name. This is \($0) in the text.") }
+        switch shown {
+        case .none: EmptyView()
+        case .restWaits: Section { Text("The Mac is still working on the rest.").foregroundStyle(.secondary) }
+        case .draft(let lines, _): draft(lines)
+        case .rest(let lines, _):
+            if lines.isEmpty, !quick.canMake { Section { Text("The Mac is still working on the rest.").foregroundStyle(.secondary) } } else { draft(lines) }
+        }
+    }
+
+    private func draft(_ lines: [QuickText.Line]) -> some View {
+        QuickTextView(quick: quick, lines: lines, span: QuickRules.waits(recording), isFinal: QuickRules.isFinal(recording), job: job) { line in
+            model.play(recording, from: QuickRules.place(of: line, in: recording))
+        }
     }
 }
 
@@ -154,7 +177,7 @@ private struct NotesPart: View {
         }
         .onDisappear(perform: finish)
         Section("Tags") {
-            ForEach(recording.tags, id: \.self) { tag in
+            ForEach(recording.visibleTags, id: \.self) { tag in
                 HStack {
                     Text(tag)
                     Spacer()
@@ -167,6 +190,12 @@ private struct NotesPart: View {
                 if !new.isEmpty, !recording.tags.contains(new) { save(.tags(added: [new], removed: [])) }
                 tag = ""
             }
+        }
+        Section {
+            Toggle("Private", isOn: .init(get: { recording.isPrivate }, set: { if $0 != recording.isPrivate { save(.privateMark($0, on: recording)) } }))
+            if library.isPrivateMarkWaiting(recording.id) { Label("Waiting for the Mac", systemImage: "arrow.triangle.2.circlepath").font(.footnote).foregroundStyle(.secondary) }
+        } header: { Text("Sharing") } footer: {
+            Text("Other apps cannot get this recording from Chinwaggle. An app that already has a copy is asked to remove it.")
         }
     }
 }
@@ -218,13 +247,13 @@ private struct TasksPart: View {
     }
 }
 
-/// Play, skip and speed. With `recording`, it belongs to this recording; without, to the one that plays.
+/// Play, skip and speed. With `id`, it belongs to this recording; without, to the one that plays.
 struct PlayBar: View {
     @ObservedObject var player: Player
-    var recording: LibraryRecording?
+    var id: String?
     var play: () -> Void = {}
 
-    private var isMine: Bool { recording.map { player.id == $0.id.uuidString } ?? true }
+    private var isMine: Bool { id.map(player.isPlaying) ?? true }
 
     var body: some View {
         VStack(spacing: 6) {

@@ -116,11 +116,33 @@ public actor LocalLibraryStore {
         return records[id]
     }
 
-    public func create(_ recording: LibraryRecording) throws {
+    /// It becomes Private when one of `sources`, whose audio it takes, is Private at this moment.
+    @discardableResult
+    public func create(_ recording: LibraryRecording, privateWith sources: Set<UUID> = []) throws -> LibraryRecording {
         try locked {
             guard records[recording.id] == nil else { throw LocalLibraryStoreError.duplicateRecording(recording.id) }
+            var recording = recording
+            if isPrivate(sources) { recording.setPrivate(true) }
             try applyUpsert(recording)
+            return recording
         }
+    }
+
+    private func isPrivate(_ ids: Set<UUID>) -> Bool { ids.contains { records[$0]?.isPrivate == true } }
+
+    /// The switch of the owner. `root` is the library folder. The mark also goes to the recording that has the audio of a
+    /// merged one.
+    public func setPrivate(_ on: Bool, id: UUID, root: URL) throws {
+        try update(id: id) { $0.setPrivate(on) }
+        if on { try markHolder(of: id, root: root) }
+    }
+
+    func markHolder(of id: UUID, root: URL) throws {
+        guard let recording = recording(id: id), recording.isPrivate else { return }
+        let entries = try MergedRecordings(root: root).entries
+        guard MergedRecordings.isMergedAway(recording, entries: entries),
+              let holder = MergedRecordings.holder(of: id, in: recordings(), entries: entries), !holder.isPrivate else { return }
+        try update(id: holder.id) { $0.setPrivate(true) }
     }
 
     public func upsert(_ recording: LibraryRecording) throws {
@@ -143,10 +165,11 @@ public actor LocalLibraryStore {
     /// only the fields `change` touches are written. Prefer this over `upsert` whenever the
     /// caller's copy may be stale, for example after a long transcription or summary.
     @discardableResult
-    public func update(id: UUID, _ change: (inout LibraryRecording) -> Void) throws -> LibraryRecording {
+    public func update(id: UUID, privateWith sources: Set<UUID> = [], _ change: (inout LibraryRecording) -> Void) throws -> LibraryRecording {
         try locked {
             guard var recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
             change(&recording)
+            if isPrivate(sources) { recording.setPrivate(true) }
             recording.updatedAt = Date()
             try applyUpsert(recording)
             return recording
@@ -178,6 +201,18 @@ public actor LocalLibraryStore {
 
     public func delete(id: UUID) throws {
         try locked { try applyDelete(id: id) }
+    }
+
+    /// The end of a merge. A mark that came to `id` meanwhile goes to `holder`, which has its text, before the row is gone.
+    func delete(id: UUID, mergedInto holder: UUID) throws {
+        try locked {
+            if isPrivate([id]), var recording = records[holder], !recording.isPrivate {
+                recording.setPrivate(true)
+                recording.updatedAt = Date()
+                try applyUpsert(recording)
+            }
+            try applyDelete(id: id)
+        }
     }
 
     /// Deletes it only if `condition` is true for what is stored now. Returns whether it did.

@@ -69,19 +69,23 @@
   const names = document.querySelectorAll('.who');
   who.addEventListener('input', () => {
     const v = who.value.trim().replace(/[<>"]/g, '') || 'Speaker 2';
-    names.forEach((n) => { n.textContent = v; });
+    names.forEach((n) => {
+      n.textContent = n.closest('code') ? JSON.stringify(v).slice(1, -1) : v;
+    });
   });
 
   // How it works: drag through the stages.
   const stages = [
-    { name: 'Collect', clause: 'First, collect it', text: 'Your Mac or your iPhone connects to the recorder when it is in range, and copies the audio in the background, also with the window closed.',
+    { name: 'Collect', clause: 'First, collect it', text: 'Your Mac or iPhone copies audio over Bluetooth. If your Mac is offline, recordings wait on your iPhone until it reconnects.',
       body: '<div class="dev-name">Limitless Pendant</div><div class="ui-kv"><span>Connection</span><b class="ok">Connected</b></div><div class="ui-kv"><span>Copying</span><b>Page 61 of 84</b></div><div class="bar-prog"><i style="width:73%"></i></div>' },
-    { name: 'Check', clause: 'Then, check each page', text: 'Each raw page is hash-checked and written to your Mac before anything reads it. A page that is missing or unreadable stops the sync, and nothing is deleted.',
+    { name: 'Check', clause: 'Then, check each page', text: 'Your Mac saves the audio, reads it back and verifies each page. Storage cleanup is off by default.',
       body: '<div class="dev-name">Last sync</div><div class="ui-kv"><span>Pages copied</span><b>84</b></div><div class="ui-kv"><span>Hash checked</span><b>84</b></div><div class="ui-kv"><span>Written to disk</span><b>84</b></div><div class="ui-kv"><span>Unreadable</span><b>0</b></div>' },
-    { name: 'Transcribe', clause: 'Next, write it down', text: 'whisper.cpp transcribes the chat on your Mac, in each language you speak. FluidAudio labels who spoke when, and voices you named before get their names.',
+    { name: 'Transcribe', clause: 'Next, write it down', text: 'With a multilingual model, whisper.cpp checks for language changes at pauses. FluidAudio labels who spoke when. Short phrases can still be tricky to identify.',
       body: '<div class="dev-name">Planning the garden</div><div class="ui-kv"><span>Transcribing on this Mac</span><b>62%</b></div><div class="bar-prog"><i style="width:62%"></i></div><div class="ui-kv"><span>Languages</span><b>English, Hindi</b></div><div class="ui-kv"><span>Speakers found</span><b>2</b></div>' },
-    { name: 'Sum up', clause: 'Last, sum it up', text: 'Each recording gets a title, its decisions, action items with an owner and a link to the line, and the questions left open.',
+    { name: 'Sum up', clause: 'Review your notes', text: 'Choose a summary model to pull out decisions, tasks and open questions. By default, automatic summaries wait until you’ve named the speakers.',
       body: '<div class="dev-name">Planning the garden</div><div class="ui-kv"><span>Decisions</span><b>2</b></div><div class="ui-kv"><span>Action items</span><b>2</b></div><div class="ui-kv"><span>Open questions</span><b>1</b></div><div class="ui-kv"><span>Made by</span><b>Apple Intelligence</b></div>' },
+    { name: 'Ask', clause: 'Ask across weeks', text: 'In the MCP preview, your AI assistant can search the conversations you share and check the exact words against a project file. You can turn access off in Chinwaggle.',
+      body: '<div class="dev-name">AI assistants (MCP)</div><div class="ui-kv"><span>Access</span><b>Read-only</b></div><div class="ui-kv"><span>Tag</span><b>Garden</b></div><div class="ui-kv"><span>Transcript matches</span><b>2</b></div><div class="ui-kv"><span>Audio shared</span><b>None</b></div>' },
   ];
   const range = document.getElementById('stage-range');
   const clause = document.getElementById('clause');
@@ -92,7 +96,7 @@
   const setStage = (i, instant) => {
     const s = stages[i];
     range.setAttribute('aria-valuetext', s.name);
-    document.getElementById('track').style.setProperty('--p', `${(i / 3) * 100}%`);
+    document.getElementById('track').style.setProperty('--p', `${(i / (stages.length - 1)) * 100}%`);
     labels.forEach((l, j) => l.classList.toggle('on', j === i));
     const swap = () => { clause.textContent = s.clause; text.textContent = s.text; body.innerHTML = s.body; [clause, text, body].forEach((n) => { n.style.opacity = 1; }); };
     if (instant || reduce) return swap();
@@ -101,17 +105,4 @@
   };
   range.addEventListener('input', () => setStage(+range.value));
   setStage(0, true);
-
-  // The closing dialog: real choices.
-  document.querySelectorAll('.dialog .seg').forEach((seg) => {
-    const opts = [...seg.querySelectorAll('[role=radio]')];
-    opts.forEach((o) => o.addEventListener('click', () => {
-      opts.forEach((x) => { const on = x === o; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); });
-      const note = document.getElementById('dialog-note');
-      const pick = (label) => [...document.querySelectorAll('.dialog [aria-checked=true]')].some((x) => x.textContent.startsWith(label));
-      if (pick('Plaud')) note.textContent = 'Plaud support is in development. Watch the repository to hear when it lands.';
-      else if (pick('iPhone')) note.textContent = 'The iPhone collects while you are out and sends the audio to your Mac.';
-      else note.textContent = 'Your Mac connects to the recorder directly and keeps everything on its disk.';
-    }));
-  });
 })();

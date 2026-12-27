@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Pendant"
 EXECUTABLE="LessLimitlessApp"
 CLI="lesslimitless"
+MCP="chinwaggle-mcp"
 CONFIGURATION="release"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
@@ -159,6 +160,7 @@ if (( RUN_TESTS )); then swift test -c "$CONFIGURATION"; fi
 swift package resolve
 swift build -c "$CONFIGURATION" --product "$EXECUTABLE"
 swift build -c "$CONFIGURATION" --product "$CLI"
+swift build -c "$CONFIGURATION" --product "$MCP"
 BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
 
 DIST="$ROOT/dist"
@@ -169,6 +171,7 @@ rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$FRAMEWORKS"
 cp "$BIN_DIR/$EXECUTABLE" "$CONTENTS/MacOS/$EXECUTABLE"
 cp "$BIN_DIR/$CLI" "$CONTENTS/MacOS/$CLI"
+cp "$BIN_DIR/$MCP" "$CONTENTS/MacOS/$MCP"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
 # Icon Composer bundle -> Assets.car (macOS 26 icon) plus a fallback AppIcon.icns.
 xcrun actool "$ROOT/Resources/AppIcon.icon" --compile "$CONTENTS/Resources" \
@@ -187,7 +190,7 @@ OPUS_NAME="$(basename "$OPUS_DYLIB")"
 cp "$OPUS_DYLIB" "$FRAMEWORKS/$OPUS_NAME"
 
 # Make the executable self-contained rather than referring to a Homebrew path.
-for binary in "$EXECUTABLE" "$CLI"; do
+for binary in "$EXECUTABLE" "$CLI" "$MCP"; do
   while IFS= read -r dependency; do
     [[ "$dependency" == *libopus* ]] || continue
     install_name_tool -change "$dependency" "@executable_path/../Frameworks/$OPUS_NAME" "$CONTENTS/MacOS/$binary"
@@ -195,7 +198,7 @@ for binary in "$EXECUTABLE" "$CLI"; do
 done
 install_name_tool -id "@rpath/$OPUS_NAME" "$FRAMEWORKS/$OPUS_NAME"
 
-SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME" "$CONTENTS/MacOS/$CLI")
+SIGN_TARGETS=("$FRAMEWORKS/$OPUS_NAME" "$CONTENTS/MacOS/$CLI" "$CONTENTS/MacOS/$MCP")
 
 if (( ! SKIP_WHISPER )); then
   RESOURCES="$CONTENTS/Resources"

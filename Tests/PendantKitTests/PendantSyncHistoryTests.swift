@@ -42,6 +42,18 @@ final class PendantSyncHistoryTests: XCTestCase {
         XCTAssertEqual(saved.flaggedAfterRead.count, 1451)
     }
 
+    func testAReportWithoutFreedPagesCanStillBeRead() throws {
+        var report = PendantSyncReport(device: UUID(), started: Date(timeIntervalSince1970: 0))
+        let old = try JSONEncoder().encode(report)
+        XCTAssertFalse(String(decoding: old, as: UTF8.self).contains("freedDuringRead"))
+        XCTAssertNil(try JSONDecoder().decode(PendantSyncReport.self, from: old).freedDuringRead)
+        report.storage.skippedReason = "sync interrupted"
+        XCTAssertEqual(report.cleanupText, report.storage.message)
+        report.freedDuringRead = 40
+        XCTAssertEqual(report.cleanupText, "The Pendant freed 40 pages during the read. Cleanup skipped: sync interrupted.")
+        XCTAssertEqual(try JSONDecoder().decode(PendantSyncReport.self, from: JSONEncoder().encode(report)).freedDuringRead, 40)
+    }
+
     func testTheCleanupReportNamesTheFirstMissingPage() throws {
         var lowered = PendantStorageCheck(requestedThrough: 6, requestedCount: 2, usedBefore: 5, usedAfter: 3, writeCompleted: true)
         XCTAssertFalse(lowered.message.contains("not on this Mac"))

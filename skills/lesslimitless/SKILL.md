@@ -16,11 +16,14 @@ description: Search and read the user's recorded conversations and meetings (lib
 4. `lesslimitless day 2026-12-04` lists one day's recordings with summaries. `lesslimitless list` is metadata only.
 5. `lesslimitless tasks [--state open|completed|all]` lists action items with their recording.
 
+Recordings that the user marked Private do not show in any command. When you find nothing, say that private recordings are left out. Use the option `--include-private` only when the user asks for private recordings in this conversation, never on your own.
+
 IDs may be shortened to a unique prefix (6+ characters).
 
 ## Editing
 
 - `edit <id> [--title S] [--notes S] [--append-notes S] [--add-tag T] [--remove-tag T]`
+- `transcribe <id>...`: lets the app transcribe recordings that it skips. The app begins with its next queue, for example after a restart.
 - `task add <recording-id> <text>`, `task done|reopen|delete <task-id>`, `task edit <task-id> <text>`
 
 Ask the user before any edit. The app refreshes by itself. Re-summarizing a recording in the app regenerates its tasks, so manual task edits can be lost then.

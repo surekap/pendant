@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "recordings": [
+    {
+      "id": "C11A0001-3F13-4718-A3A6-674F34413200",
+      "source": { "pendant": { "deviceName": "Fictional Pendant" } },
+      "title": "Garden planning",
+      "startedAt": 1793854800, "endedAt": 1793854824,
+      "createdAt": 1793854824, "updatedAt": 1793854890,
+      "processingState": "ready",
+      "notes": "Example private note, excluded from MCP.",
+      "tags": ["garden"],
+      "language": "en",
+      "speakerNames": { "Speaker 1": "Dev", "Speaker 2": "Mira" },
+      "transcriptSegments": [
+        {
+          "id": "B10C2001-2F40-4146-B419-FE7184A425AB",
+          "startTime": 0, "endTime": 5, "speaker": "Speaker 2", "language": "en",
+          "text": "Let's plant the tomatoes by the south fence."
+        },
+        {
+          "id": "B10C2002-2F40-4146-B419-FE7184A425AB",
+          "startTime": 6, "endTime": 10, "speaker": "Speaker 2", "language": "hi",
+          "text": "लेकिन वहाँ तक पानी कैसे पहुँचाएँगे?"
+        },
+        {
+          "id": "B10C2003-2F40-4146-B419-FE7184A425AB",
+          "startTime": 11, "endTime": 16, "speaker": "Speaker 1", "language": "en",
+          "text": "I'll order a thirty-metre hose tonight."
+        }
+      ],
+      "generatedArtifacts": []
+    },
+    {
+      "id": "C11A0002-3F13-4718-A3A6-674F34413200",
+      "source": { "pendant": { "deviceName": "Fictional Pendant" } },
+      "title": "Irrigation follow-up",
+      "startedAt": 1795671000, "endedAt": 1795671030,
+      "createdAt": 1795671030, "updatedAt": 1795671090,
+      "processingState": "ready",
+      "notes": "",
+      "tags": ["garden"],
+      "language": "en",
+      "speakerNames": { "Speaker 1": "Mira", "Speaker 2": "Dev" },
+      "guessedSpeakerLabels": ["Speaker 1"],
+      "transcriptSegments": [
+        {
+          "id": "B10C2011-2F40-4146-B419-FE7184A425AB",
+          "startTime": 2, "endTime": 7, "speaker": "Speaker 1",
+          "text": "The south fence is forty metres from the tap. Did the hose arrive?"
+        },
+        {
+          "id": "B10C2012-2F40-4146-B419-FE7184A425AB",
+          "startTime": 8, "endTime": 16, "speaker": "Speaker 2",
+          "text": "I cancelled the hose order. We'll use drip irrigation instead."
+        },
+        {
+          "id": "B10C2013-2F40-4146-B419-FE7184A425AB",
+          "startTime": 17, "endTime": 23, "speaker": "Speaker 2",
+          "text": "I'll get a quote on Friday. We still need approval for the extra cost."
+        }
+      ],
+      "generatedArtifacts": []
+    }
+  ]
+}

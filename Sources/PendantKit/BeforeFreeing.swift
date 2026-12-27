@@ -22,6 +22,7 @@ enum BeforeFreeing {
     static let gateClosed = "this page is not yet confirmed"
     static let numbersChanged = "the Pendant did not confirm that it still holds the same pages"
     static let newestStays = "the newest page always stays on the Pendant"
+    static let nothingUpToLimit = "the pages of this checkpoint are not on the Pendant any more"
     static let notOnDisk = "the stored pages could not be written to the disk"
 
     /// Chooses the limit, puts the stored pages on the disk, and then asks everything again: the flush takes time. Only
@@ -33,11 +34,12 @@ enum BeforeFreeing {
     /// fails ends it. `firstBadPage` reads the files after the flush. `mayFree` is the gate of the app.
     /// `statusNow` asks the pendant again just before the command: the command goes by number, so the numbers must still
     /// belong to the pages that were read. With `onlyThrough`, exactly the pages up to that one are freed, or none.
+    /// `atMost` is the limit of a checkpoint. It only lowers the limit, and every check stays.
     @MainActor
     static func decide(
         coverage: PageCoverage, tracker: () -> StoredPageAckTracker, isConnected: () -> Bool, isWanted: () -> Bool,
         pagesWait: () throws -> Bool,
-        flush: () async throws -> Void, onlyThrough: Int? = nil,
+        flush: () async throws -> Void, onlyThrough: Int? = nil, atMost: Int? = nil,
         firstBadPage: (ClosedRange<Int>) async -> PageStop?, mayFree: (Int) -> Bool, statusNow: () async -> PendantDeviceStatus?
     ) async -> FreeingDecision {
         func skip(_ reason: String, firstMissing: Int? = nil, stop: PageStop? = nil) -> FreeingDecision {
@@ -48,6 +50,11 @@ enum BeforeFreeing {
         let chosen = tracker().freeing(within: coverage)
         guard case .free(let through, _, var firstMissing) = chosen, let read = coverage.range else { return FreeingDecision(freeing: chosen) }
         var upper = Int(through)
+        if let atMost, atMost < upper {
+            guard atMost >= read.lowerBound else { return skip(nothingUpToLimit) }
+            upper = atMost
+            firstMissing = nil
+        }
         if let onlyThrough {
             guard (read.lowerBound...upper).contains(onlyThrough) else {
                 return skip("page \(onlyThrough) is not one of the checked pages \(read.lowerBound) to \(upper)")

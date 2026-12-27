@@ -19,6 +19,10 @@ enum Storage {
     static let audio = notes.appendingPathComponent("audio", isDirectory: true)
     static let ownAudio = FileManager.default.temporaryDirectory.appendingPathComponent("own-audio", isDirectory: true)
 
+    /// Draft texts, and the sound for the speech engine while one is made.
+    static let quickTexts = notes.appendingPathComponent("quick-texts", isDirectory: true)
+    static let quickSound = FileManager.default.temporaryDirectory.appendingPathComponent("quick-sound", isDirectory: true)
+
     /// New files take the protection of their folder.
     static func prepare() throws {
         for folder in [library, notes] {

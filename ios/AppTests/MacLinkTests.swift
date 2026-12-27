@@ -27,7 +27,7 @@ final class MacLinkTests: XCTestCase {
     func testTheInfoPlistAndTheAppAgree() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
         XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central"])
-        XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Pendant")
+        XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Chinwaggle")
         XCTAssertNotNil(info["NSCameraUsageDescription"])
         let transport = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Any])
         XCTAssertNil(transport["NSAllowsArbitraryLoads"])

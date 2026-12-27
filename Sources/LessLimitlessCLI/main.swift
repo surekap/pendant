@@ -7,7 +7,7 @@ import PendantKit
 struct CLIError: Error { let message: String }
 
 let usage = """
-usage: lesslimitless [--library DIR] <command>
+usage: lesslimitless [--library DIR] [--include-private] <command>
 
   search <query> [--from D] [--to D] [--source pendant|mac|imported] [--tag T] [--limit N]
   list [--from D] [--to D] [--source S] [--tag T] [--limit N]
@@ -15,6 +15,7 @@ usage: lesslimitless [--library DIR] <command>
   transcript <id> [--start T] [--end T]
   tasks [--state open|completed|all] [--from D] [--to D]
   day <D>
+  transcribe <id>...            let the app transcribe recordings that it skips; it begins with its next queue
   edit <id> [--title S] [--notes S] [--append-notes S] [--add-tag T]... [--remove-tag T]...
   task add <recording-id> <text>
   task done|reopen|delete <task-id>
@@ -23,6 +24,7 @@ usage: lesslimitless [--library DIR] <command>
   export-done --at <ISO time>   record that SecondBrain imported it (ISO 8601, for example 2026-12-20T09:15:00Z)
 
 D is YYYY-MM-DD (local time, --to inclusive). T is seconds, mm:ss or h:mm:ss. <id> may be a unique prefix.
+Recordings with the tag Private are left out and cannot be changed. --include-private brings them back (not for export).
 """
 
 // MARK: arguments
@@ -252,11 +254,14 @@ func run(_ raw: [String]) async throws {
         root = URL(fileURLWithPath: raw[flag + 1], isDirectory: true)
         raw.removeSubrange(flag...flag + 1)
     }
+    let includesPrivate = raw.contains("--include-private")
+    raw.removeAll { $0 == "--include-private" }
     guard let command = raw.first, command != "help", command != "--help" else { print(usage); return }
     let args = try Arguments(Array(raw.dropFirst()))
 
     // These two never open the store: opening it creates the library folder, and the export must change nothing.
     if command == "export" || command == "export-done" {
+        if includesPrivate { throw CLIError(message: "\(command) never has private recordings") }
         if command == "export" { // checks the folder itself
             let json = try LibraryExport.read(root: root).json()
             signal(SIGPIPE, SIG_IGN) // a closed pipe must be an error here, not a silent stop
@@ -273,11 +278,17 @@ func run(_ raw: [String]) async throws {
     }
 
     let store = try LocalLibraryStore(rootURL: root)
-    let recordings = await store.recordings()
+    let library = await store.recordings()
+    let hidden = includesPrivate ? [] : try MergedRecordings(root: root).privateIDs(of: library)
+    let mayUse: @Sendable (LibraryRecording) -> Bool = { includesPrivate || !$0.isPrivate && !hidden.contains($0.id) }
+    let recordings = library.filter(mayUse)
 
     /// Changes only what `change` touches, on the latest stored copy, under the store's lock.
     func update(_ id: UUID, _ change: (inout LibraryRecording) -> Void) async throws -> LibraryRecording {
-        let updated = try await store.update(id: id, change)
+        let updated = try await store.update(id: id) {
+            // Looked at again: the owner may have marked it meanwhile.
+            if mayUse($0) { change(&$0) }
+        }
         return updated
     }
 
@@ -286,7 +297,7 @@ func run(_ raw: [String]) async throws {
         guard let query = args.positional.first else { throw CLIError(message: "search needs a query") }
         let wanted = try filter(from: args)
         let queryWords = Set(words(query))
-        let hits = await store.search(query).filter { wanted.matches($0.recording) }.prefix(try limit(from: args, default: 20))
+        let hits = await store.search(query).filter { mayUse($0.recording) && wanted.matches($0.recording) }.prefix(try limit(from: args, default: 20))
         try emit(hits.map { hit in
             let segments = hit.recording.visibleSegments.filter { !queryWords.isDisjoint(with: words($0.text)) }.prefix(3)
             return Hit(recording: Summary(hit.recording), score: hit.score,
@@ -337,6 +348,18 @@ func run(_ raw: [String]) async throws {
             for tag in args.values("remove-tag") { recording.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame } }
         }
         try emit(Detail(updated))
+
+    case "transcribe":
+        guard !args.positional.isEmpty else { throw CLIError(message: "transcribe needs at least one <id>") }
+        let ids = try args.positional.map { try resolve($0, in: recordings).id }
+        // Looked at again under the lock: the app may have begun with one of them.
+        try await store.update(ids: ids) { all in
+            for at in all.indices where mayUse(all[at]) && all[at].processingState == .captured && all[at].transcriptSegments.isEmpty && all[at].mediaRelativePath != nil {
+                all[at].skipTranscription = false
+            }
+        }
+        let now = await store.recordings()
+        print("\(now.count { ids.contains($0.id) && $0.processingState == .captured && !$0.skipTranscription }) of \(ids.count) wait for the app")
 
     case "task":
         let rest = Array(args.positional.dropFirst())

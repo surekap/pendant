@@ -50,6 +50,18 @@ final class MergeFinishTests: XCTestCase {
         XCTAssertEqual(Set(export.merged.map(\.into)), [first.id])
     }
 
+    /// The iPhone can mark one while the Mac still works on the merge.
+    func testAMarkOnADeletedPartGoesToTheJoinedRecording() async throws {
+        let first = ready("joined"), a = ready("a", started: -3000), b = ready("b", started: -2000)
+        for r in [first, a, b] { try await store.create(r) }
+        try await store.update(id: b.id) { $0.setPrivate(true) }
+        let failed = try await MergedRecordings(root: root).finishMerge([a.id, b.id], into: first.id, store: store, at: now)
+        XCTAssertEqual(failed, [])
+        let left = await store.recordings()
+        XCTAssertEqual(left.map(\.id), [first.id])
+        XCTAssertTrue(left[0].isPrivate)
+    }
+
     func testWhenTheEntriesCannotBeWrittenNothingIsDeleted() async throws {
         let first = ready("joined"), a = ready("a"), b = ready("b")
         for r in [first, a, b] { try await store.create(r) }

@@ -25,7 +25,7 @@ final class StartTests: XCTestCase {
         })
         model.launched(forBluetooth: true)
         model.systemHasUploadEvents { told += 1 }
-        _ = LibraryView(model: model, library: model.library).body
+        _ = LibraryView(model: model, library: model.library, quick: model.quick).body
         _ = model.allProblems
         model.refresh()
         model.writeNotes()

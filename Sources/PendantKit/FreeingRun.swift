@@ -27,6 +27,9 @@ struct PagesOfRead: Sendable {
         }
     }
 
+    /// The pendant freed its pages up to this one.
+    mutating func drop(through index: Int) { pages = pages.filter { $0.key > index } }
+
     /// The pendant could not read this page now, and an earlier read stored it.
     mutating func noteCopy(_ record: PendantPageRecord) {
         pages[record.identity.pageIndex] = Page(record: record, arrivedHash: record.rawPageHash)
@@ -39,6 +42,8 @@ struct FreeingRequest {
     let mayFree: @MainActor (PendantPageIdentity, String) -> Bool
     /// For `PendantClient.testFreeing`: exactly the pages up to this one, or none.
     let onlyThrough: Int?
+    /// For a checkpoint during a read: no page after this one.
+    let atMost: Int?
 }
 
 /// Why freeing cannot go on by itself.
@@ -133,19 +138,17 @@ struct FreeingRun {
 
     func run() async -> PendantStorageCheck {
         var check = PendantStorageCheck()
+        // A test may go on after a stop. Its command replaces the note, so the result of the earlier one is looked at first.
+        check.earlierOutcome = stop.isSet ? await settle() : nil
         if request.onlyThrough == nil, stop.isSet {
-            // The link was lost before the result was seen. The pendant can still show that it did exactly what it was asked.
-            guard let sent = stop.sent, sent.outcome == .unknown, let now = await freshStatus(), sent.judge(now) == .exact else {
-                check.skippedReason = Self.stopped
-                return check
-            }
-            stop.clear()
+            check.skippedReason = Self.stopped
+            return check
         }
         let pages = pages.pages
         let decision = await BeforeFreeing.decide(
             coverage: coverage, tracker: tracker, isConnected: { link.isOpen }, isWanted: request.isWanted,
             pagesWait: { try vault.hasConflictingPages() }, flush: { try await vault.flush() },
-            onlyThrough: request.onlyThrough,
+            onlyThrough: request.onlyThrough, atMost: request.atMost,
             firstBadPage: { await vault.firstBadPage(in: $0, pages: pages) },
             mayFree: { pages[$0].map { vault.holds($0.record) && request.mayFree($0.record.identity, $0.arrivedHash) } ?? false },
             statusNow: { await freshStatus() }
@@ -208,6 +211,25 @@ struct FreeingRun {
         case .unknown: break
         }
         return check
+    }
+
+    /// What an earlier command did, and `exact` when there is no note about one. The link can be lost before the result is
+    /// seen. The pendant can still show that it did exactly what it was asked, and then the note goes. A wrong result is
+    /// written into the note. It sends no command.
+    func settle() async -> FreeingOutcome {
+        guard stop.isSet else { return .exact }
+        guard var sent = stop.sent else { return .unknown }
+        guard sent.outcome == .unknown else { return sent.outcome }
+        guard let now = await freshStatus() else { return .unknown }
+        let outcome = sent.judge(now)
+        switch outcome {
+        case .exact: stop.clear()
+        case .wrong:
+            sent.outcome = .wrong
+            try? stop.save(sent) // the note is there already: if this fails, it still stops
+        case .unknown: break
+        }
+        return outcome
     }
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }

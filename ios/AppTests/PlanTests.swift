@@ -5,6 +5,26 @@ import XCTest
 final class PlanTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
 
+    // MARK: What the screen says about a copy
+
+    func testTheProgressOfACopy() {
+        XCTAssertEqual(CopyProgress(received: 0, onPendant: nil).text, "starting")
+        XCTAssertNil(CopyProgress(received: 0, onPendant: nil).share)
+        let half = CopyProgress(received: 5_700, onPendant: 11_400)
+        XCTAssertEqual(half.text, "50% (\(ClockTime.minutes(FreeingGate.audio(inPages: 5_700))) of \(ClockTime.minutes(FreeingGate.audio(inPages: 11_400))))")
+        XCTAssertEqual(half.share, 0.5)
+        // The Pendant records on while it is read, so more pages than expected can come. Not ready is never "100%".
+        XCTAssertEqual(CopyProgress(received: 120, onPendant: 100).share, 0.99)
+        XCTAssertEqual(CopyProgress(received: 5, onPendant: 0).text, "starting")
+    }
+
+    func testPagesThatWereFreedDuringTheCopyAreDone() {
+        let copy = CopyProgress(received: 500, onPendant: 1_000, freed: 400)
+        XCTAssertEqual(copy.share, 500.0 / 1_400)
+        XCTAssertEqual(copy.text, "35% (\(ClockTime.minutes(FreeingGate.audio(inPages: 500))) of \(ClockTime.minutes(FreeingGate.audio(inPages: 1_400))))")
+        XCTAssertNil(CopyProgress(received: 500, onPendant: nil, freed: 400).share)
+    }
+
     // MARK: What to do at a wake
 
     func testTheOrderOfTheSteps() {
@@ -74,6 +94,42 @@ final class PlanTests: XCTestCase {
             time = next
         }
         XCTAssertEqual(pauses, [60, 120, 300, 3_600, 3_600, 3_600])
+    }
+
+    func testAReadThatEndedEarlyGoesOnAtOnceOnlyWhenItFreedPages() {
+        var plan = SyncPlan()
+        plan.becameReady()
+        XCTAssertTrue(plan.begin(now))
+        plan.ended(complete: false, freed: 20, at: now)
+        XCTAssertEqual(plan.nextTry, now)
+        XCTAssertTrue(plan.begin(now), "the next read begins after the freed pages")
+        plan.ended(complete: false, freed: 0, at: now)
+        XCTAssertEqual(plan.nextTry, now.addingTimeInterval(60))
+        XCTAssertFalse(plan.begin(now))
+        XCTAssertTrue(plan.begin(now.addingTimeInterval(60)))
+        plan.ended(complete: true, freed: 20, at: now.addingTimeInterval(70))
+        XCTAssertNil(plan.nextTry)
+    }
+
+    func testABacklogThatStoppedAfterACheckpointGoesOnAtOnceAndALostPageEndsIt() {
+        func read(missing: Int, during: Int) -> SyncOutcome {
+            SyncOutcome(SyncReadEnd(reportFinish: "idle", batchNeeded: true, batchRan: true, batchTarget: 10_000, planTarget: nil, pagesReceived: 101,
+                                    statusArrived: true, failures: 0, missing: missing, encrypted: 0, freedPages: during, freeingEnabled: true,
+                                    reachedEnd: true, oldestPageMissing: false, freedDuringRead: during))
+        }
+        var plan = SyncPlan()
+        plan.becameReady()
+        XCTAssertTrue(plan.begin(now))
+        plan.ended(read(missing: 9_880, during: 100), freed: 100, at: now)
+        XCTAssertTrue(plan.begin(now), "the backlog goes on after the freed pages")
+        // Now the oldest page is the lost one. Nothing can be freed any more, so the reads end.
+        plan.ended(read(missing: 1, during: 0), freed: 0, at: now)
+        XCTAssertNil(plan.nextTry)
+        XCTAssertFalse(plan.begin(now.addingTimeInterval(86_400)))
+        plan.becameReady()
+        XCTAssertTrue(plan.begin(now))
+        plan.ended(nil, freed: 100, at: now)
+        XCTAssertEqual(plan.nextTry, now.addingTimeInterval(60), "no read ran, so the number is an old one")
     }
 
     func testANewConnectionOrThePersonStartsWithShortPausesAgain() {

@@ -58,24 +58,13 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
     /// A recording is exported when it is a Pendant recording, it is `ready`, its audio or text has not changed for
     /// `settleTime`, and it has at least one visible line with text. A recording that was merged into another one
     /// (it has an entry whose chain ends at a recording in the library) is never exported, also while that one is
-    /// not exported yet. `merged` has those entries, and those of recordings already deleted, whose chain ends in
+    /// not exported yet, and so is one with the Private mark. `merged` has those entries, and those of recordings already deleted, whose chain ends in
     /// this export.
     public static func make(recordings: [LibraryRecording], owner: OwnerProfile, merged: [MergedRecordings.Entry], now: Date) -> LibraryExport {
-        let library = Set(recordings.map(\.id))
-        var target: [UUID: UUID] = [:]
-        let changedAt = Dictionary(recordings.map { ($0.id, $0.audioChangedAt) }, uniquingKeysWith: { first, _ in first })
-        for entry in merged { // the last entry for an id wins
-            // A recording in the library whose audio changed after the entry was written is used again: the entry is out
-            // of date and counts for nothing, also as a step in the chain of another recording.
-            if let later = changedAt[entry.id] ?? nil, later > entry.at { target[entry.id] = nil; continue }
-            target[entry.id] = entry.into
-        }
-        let ends = target.keys.reduce(into: [UUID: UUID]()) { result, id in
-            if case .target(let end)? = chainEnd(of: id, in: target, library: library) { result[id] = end }
-        }
+        let library = Set(recordings.map(\.id)), ends = mergeEnds(recordings: recordings, merged: merged)
         let mergedAway = Set(ends.filter { library.contains($0.key) && library.contains($0.value) }.keys)
         let exported = recordings.filter { !mergedAway.contains($0.id) }.compactMap { recording -> Recording? in
-            guard case .pendant = recording.source, recording.processingState == .ready else { return nil }
+            guard case .pendant = recording.source, recording.processingState == .ready, !recording.isPrivate else { return nil }
             let changed = recording.audioChangedAt ?? recording.createdAt
             guard now.timeIntervalSince(changed) >= settleTime else { return nil } // also false when `changed` is in the future
             let lines = lines(of: recording, owner: owner)
@@ -87,6 +76,22 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
         let entries = ends.filter { exportedIDs.contains($0.value) }.map { Merge(id: $0.key, into: $0.value) }
             .sorted { $0.id.uuidString < $1.id.uuidString }
         return LibraryExport(exportedAt: now, recordings: exported, merged: entries)
+    }
+
+    /// Where the content of each merged recording is now: the end of its chain. Also of recordings that are deleted already.
+    static func mergeEnds(recordings: [LibraryRecording], merged: [MergedRecordings.Entry]) -> [UUID: UUID] {
+        let library = Set(recordings.map(\.id))
+        var target: [UUID: UUID] = [:]
+        let changedAt = Dictionary(recordings.map { ($0.id, $0.audioChangedAt) }, uniquingKeysWith: { first, _ in first })
+        for entry in merged { // the last entry for an id wins
+            // A recording in the library whose audio changed after the entry was written is used again: the entry is out
+            // of date and counts for nothing, also as a step in the chain of another recording.
+            if let later = changedAt[entry.id] ?? nil, later > entry.at { target[entry.id] = nil; continue }
+            target[entry.id] = entry.into
+        }
+        return target.keys.reduce(into: [UUID: UUID]()) { result, id in
+            if case .target(let end)? = chainEnd(of: id, in: target, library: library) { result[id] = end }
+        }
     }
 
     private enum ChainEnd { case loop, target(UUID) }

@@ -27,6 +27,9 @@ struct LibraryDetailView: View {
     @State private var confirmingResummarize = false
     @State private var confirmingTranslate = false
     @FocusState private var titleFocused: Bool
+    @FocusState private var tagsFocused: Bool
+    /// The field for tags while it is edited.
+    @State private var typedTags: String?
     @State private var tab: DetailTab
     @State private var confirmingClean = false
     @State private var editingCleanText = false
@@ -82,6 +85,7 @@ struct LibraryDetailView: View {
         if !draft.actionItems.isEmpty { actionItemsCard }
         if !draft.openQuestions.isEmpty { listCard(.openQuestions, draft.openQuestions) }
         notesCard
+        SharingCard(recording: draft)
         if draft.latestSummary == nil {
             Text(draft.transcriptSegments.isEmpty
                  ? "Nothing to summarize until the recording is transcribed."
@@ -311,13 +315,14 @@ struct LibraryDetailView: View {
             guard editable != baseline else { return }
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            await library.saveEdits(of: draft.id, title: draft.title, tags: draft.tags, notes: draft.notes)
+            await library.saveEdits(of: draft.id, title: draft.title, tags: editable.tags, notes: draft.notes)
         }
         .onReceive(playback.$isReady) { playerReady = $0 }
         .onDisappear {
             playback.stop()
             // The debounce is cancelled with the view, so flush any edit it had not saved yet.
             let id = draft.id, edits = editable, library = library
+            finishTags()
             if edits != baseline { Task { await library.saveEdits(of: id, title: edits.title, tags: edits.tags, notes: edits.notes) } }
         }
         .onReceive(library.$recordings) { recordings in
@@ -376,6 +381,19 @@ struct LibraryDetailView: View {
         .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private static func tags(in text: String) -> [String] {
+        text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The mark counts only when the user is done: "Private equity" begins with it.
+    private func finishTags() {
+        guard let typed = typedTags else { return }
+        typedTags = nil
+        guard !draft.isPrivate, Self.tags(in: typed).contains(where: PrivateMark.isMark) else { return }
+        let id = draft.id, library = library
+        Task { await library.setPrivate(true, of: id) }
+    }
+
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -385,9 +403,17 @@ struct LibraryDetailView: View {
             }
             Text("Also given to the summary, so write who is speaking or how names are spelled.").font(.caption).foregroundStyle(.secondary)
             TextField("Tags (comma-separated)", text: Binding(
-                get: { draft.tags.joined(separator: ", ") },
-                set: { draft.tags = $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+                get: { typedTags ?? draft.visibleTags.joined(separator: ", ") },
+                set: {
+                    // Not when the field only gets the focus.
+                    guard $0 != draft.visibleTags.joined(separator: ", ") || typedTags != nil else { return }
+                    typedTags = $0
+                    draft.setTags(Self.tags(in: $0).filter { !PrivateMark.isMark($0) })
+                }
             ))
+            .focused($tagsFocused)
+            .onSubmit { finishTags() }
+            .onChange(of: tagsFocused) { if !tagsFocused { finishTags() } }
             .textFieldStyle(.roundedBorder)
             TextEditor(text: $draft.notes)
                 .font(.body)

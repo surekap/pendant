@@ -10,7 +10,7 @@ struct PageCoverage {
     /// Stored pages, and pages the pendant flagged as unreadable (it sent no data, so there is nothing to lose).
     /// Pages can arrive before the first status, so they are kept here and judged when the range is known.
     private var held = IndexSet()
-    private var highestArrived: Int?
+    private(set) var highestArrived: Int?
 
     private static let validIndices = 0...Int(Int32.max)
 
@@ -20,6 +20,24 @@ struct PageCoverage {
         rangeDecided = true
         guard oldest <= newest, Self.validIndices.contains(oldest), Self.validIndices.contains(newest) else { return }
         range = oldest...newest
+    }
+
+    /// Forgets which pages arrived, but not the range.
+    mutating func startAgain() { (held, highestArrived) = (IndexSet(), nil) }
+
+    /// The pendant freed its pages up to this one, so its oldest page is the next one. Nothing changes when `index` is not one
+    /// of the known range, or is its end: pages are freed during a read only up to the page before the end.
+    mutating func drop(through index: Int) {
+        guard canDrop(through: index), let range else { return }
+        self.range = (index + 1)...range.upperBound
+        held.remove(integersIn: 0...index)
+    }
+
+    func canDrop(through index: Int) -> Bool { range.map { ($0.lowerBound..<$0.upperBound).contains(index) } ?? false }
+
+    /// The page is one of the known range, or no range is known, and it is not held.
+    func needs(_ index: Int) -> Bool {
+        Self.validIndices.contains(index) && !held.contains(index) && range?.contains(index) ?? true
     }
 
     /// The page is in the vault. Encrypted pages count too; `StoredPageAckTracker` keeps those on the pendant.

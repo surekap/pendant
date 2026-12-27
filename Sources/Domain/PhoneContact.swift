@@ -6,6 +6,9 @@ public struct PhoneContact: Codable, Equatable, Sendable {
     private var pages = 0
     private var pagesAt: Date?
 
+    /// The last time that new audio came.
+    public var lastPages: Date? { pagesAt }
+
     public init() {}
 
     public mutating func note(newPages: Int = 0, at now: Date, calendar: Calendar = .current) {

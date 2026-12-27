@@ -9,8 +9,8 @@ Both apps are free. There are no in-app purchases.
 | | iPhone | Mac |
 |---|---|---|
 | Platform | iOS | macOS |
-| Bundle ID | `capital.sureka.pendant.phone` (new app; see the checklist) | `capital.sureka.pendant` |
-| SKU | `pendant-ios` | `pendant-macos` |
+| Bundle ID | `capital.sureka.pendant.phonetest` (see the checklist) | `capital.sureka.pendant` |
+| SKU | `pendant-is` | `pendant-macos` |
 | App name | Chinwaggle | Chinwaggle |
 | Primary category | Productivity | Productivity |
 | Secondary category | Utilities | Utilities |

@@ -34,6 +34,7 @@ extension AppModel {
         openingProblem = nil
         ledger = pages.ledger
         ledgerChange = pages.change
+        quick.use(pages.ledger)
         uploader.start(ledger: pages.ledger, queue: pages.queue, newestPage: pages.newest?.receivedAt)
         journal.note("pages ready after-ms=\(DeviceFacts.millisecondsSinceAppStarted) stored=\(pages.ledger.recordCount) waiting=\(uploader.waiting)"
             + (pages.newest.map { " newest=\($0.identity.pageIndex) stored-seconds-ago=\(Int(-$0.receivedAt.timeIntervalSinceNow))" } ?? ""))

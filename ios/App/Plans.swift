@@ -56,11 +56,40 @@ struct SyncPlan {
         return true
     }
 
-    mutating func ended(complete: Bool, at now: Date) {
+    /// Nil: no read ran, so `freed` says nothing.
+    mutating func ended(_ outcome: SyncOutcome?, freed: Int, at now: Date) {
+        ended(complete: outcome?.completedRead ?? false, freed: outcome == nil ? 0 : freed, at: now)
+    }
+
+    /// `freed` pages left the Pendant during this read. Then the next read begins later in the audio, so it is worth it at once.
+    /// Each such read frees some pages, so this comes to an end.
+    mutating func ended(complete: Bool, freed: Int = 0, at now: Date) {
         running = false
         guard !complete else { early = 0; return }
+        guard freed == 0 else { return (early, nextTry) = (0, now) }
         nextTry = now.addingTimeInterval(Self.pauses[min(early, Self.pauses.count - 1)])
         early += 1
+    }
+}
+
+/// How far a read of the Pendant is, for the screen. The Pendant always sends all its pages, the oldest first.
+struct CopyProgress: Equatable {
+    var received: Int, onPendant: Int?
+    /// Pages that arrived in this read, and are not on the Pendant any more.
+    var freed = 0
+
+    private var all: Int? { onPendant.map { $0 + freed } }
+
+    /// Nil when it is not known yet. The end of the read is what says that it is ready, so this stays below 1.
+    var share: Double? {
+        guard let all, all > 0 else { return nil }
+        return min(Double(received) / Double(all), 0.99)
+    }
+
+    var text: String {
+        guard let share, let all else { return "starting" }
+        func audio(_ pages: Int) -> String { ClockTime.minutes(FreeingGate.audio(inPages: pages)) }
+        return "\(Int(share * 100))% (\(audio(min(received, all))) of \(audio(all)))"
     }
 }
 

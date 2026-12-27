@@ -11,6 +11,16 @@ final class AppModel: ObservableObject {
     let journal = Journal()
     let library = LibraryStore()
     let player = Player()
+    private(set) lazy var live = makeLive()
+    private(set) lazy var glasses = makeGlasses()
+    let quick: QuickTextMaker
+    /// The checks and the drafts of the glasses recordings.
+    let clips: ClipTexts
+    /// Which pages the newest recording of the Mac needs, because the answer takes time.
+    var newestQuick: (key: String, job: QuickJob?)?
+    var isFindingQuick = false
+    /// The last one that was played from the pages here.
+    var playingLocal: LocalRecording?
     /// What the start of the app asked for. Nil when it was handled.
     var request: LaunchRequest?
     /// Nil before the first unlock: it reads the saved settings when it is made, and they look empty then.
@@ -36,6 +46,19 @@ final class AppModel: ObservableObject {
         get { UserDefaults.standard.saved("Phone.freeingTestPassed") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "Phone.freeingTestPassed") }
     }
+    /// The person asked for a test during a copy. It is kept only while the app runs.
+    @Published private(set) var copyTestAsked: Date?
+    @Published var copyTestWaits: String?
+    @Published var copyTestRuns = false
+    @Published var copyTestResult: String?
+    func setCopyTest(_ asked: Date?) { (copyTestAsked, copyTestWaits) = (asked, nil) }
+    /// The last test during a copy did exactly what was asked, and no checkpoint had a wrong result since.
+    var checkpointTestPassed: Bool {
+        get { UserDefaults.standard.saved("Phone.checkpointTestPassed") as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: "Phone.checkpointTestPassed") }
+    }
+    /// The connection ended just after a command. The next read asks the Pendant for the result, so this is no problem yet.
+    var checkpointWasCut = false
     var lastAsked: Date?
     /// The Mac collects from the Pendant itself.
     @Published var macCollects = false
@@ -80,8 +103,18 @@ final class AppModel: ObservableObject {
     init(isUnlocked: @escaping () -> Bool = { FirstUnlock.isOver(mark: Storage.unlockMark) }, request: LaunchRequest = LaunchRequest(ProcessInfo.processInfo.arguments),
          makeUploader: @escaping (Journal) -> Uploader = { Uploader(journal: $0) }) {
         (self.isUnlocked, self.makeUploader) = (isUnlocked, makeUploader)
+        let engine = Self.makeQuickEngine()
+        quick = QuickTextMaker(engine: engine)
+        clips = ClipTexts(quick: quick, engine: engine)
         self.request = request.isEmpty ? nil : request
         library.note = { [journal] in journal.note($0) }
+        quick.note = { [journal] in journal.note($0) }
+        clips.note = { [journal] in journal.note($0) }
+        library.deleted = { [quick] in if let span = QuickRules.span($0) { quick.remove(span) } }
+        library.looked = { [weak self] in
+            self?.followThePlayer()
+            self?.lookForDraft()
+        }
     }
 
     // MARK: Starts
@@ -128,8 +161,11 @@ final class AppModel: ObservableObject {
         guard isStarted else { return }
         if uploader?.link == nil { loadLink() }
         collector?.wake()
+        glasses.appOpened()
         noteDevice()
         if uploader?.link != nil { Task { await askTheMac() } }
+        quick.activeChanged(true)
+        clips.activeChanged(true)
         looksForLocal() // in the background, nobody looked
         updateTimedNotices()
         notifier.askPermission { [weak self] isAllowed in
@@ -143,6 +179,8 @@ final class AppModel: ObservableObject {
     func wentToBackground() {
         guard wasOpened else { return } // a start in the background
         wentAway = .now
+        quick.activeChanged(false)
+        clips.activeChanged(false)
         writeNotes()
         journal.note("in the background")
         refresh()
@@ -178,8 +216,10 @@ final class AppModel: ObservableObject {
             loadFreeing()
             freeSpace = FreeDisk.bytes(at: Storage.library)
             library.open(folder: Storage.notes)
+            quick.open(folder: Storage.quickTexts)
             Task.detached(priority: .background) { AudioCache(folder: Storage.audio).clean() }
             LocalRecordings.clean(Storage.ownAudio)
+            Task { await glasses.open() }
             takeRequest()
             noteDevice()
             refresh()
@@ -243,6 +283,7 @@ final class AppModel: ObservableObject {
         let collector = Collector(journal: journal)
         self.collector = collector
         connectFreeing(to: collector)
+        collector.client.onStoredPage = { [weak self] in self?.live.take($0) } // directly after the page was stored
         collector.changed = { [weak self] in self?.refresh() }
         collector.pagesMayHaveArrived = { [weak self] in
             self?.lookForPagesSoon()
@@ -255,6 +296,15 @@ final class AppModel: ObservableObject {
         }
         picker.failed = { [weak self] in self?.problem = "The Pendant was not added (\($0)). Hold it near the iPhone and try again." }
         picker.removed = { [weak self] in self?.refresh() }
+    }
+
+    private func makeLive() -> Live {
+        let live = Live { [weak self] request in
+            guard let link = await self?.uploader?.link else { return .failed }
+            return await MacClient(link).live(request)
+        }
+        live.note = { [journal] in journal.note($0) }
+        return live
     }
 
     private func adopt(_ id: UUID) {
@@ -285,7 +335,10 @@ final class AppModel: ObservableObject {
             if !model.isStarted { model.journal.note("the iPhone was unlocked") }
             model.start()
         }
-        watch(.NSProcessInfoPowerStateDidChange) { $0.noteDevice() }
+        watch(.NSProcessInfoPowerStateDidChange) {
+            $0.noteDevice()
+            $0.clips.lookAgain()
+        }
         watch(UIDevice.batteryStateDidChangeNotification) { $0.noteDevice() }
         watch(UIApplication.backgroundRefreshStatusDidChangeNotification) { $0.noteDevice() }
         network.start { [weak self] in self?.journal.note("network changed: \($0.text)") }
@@ -317,9 +370,10 @@ final class AppModel: ObservableObject {
             uploader?.send()
             uploader?.sendLog()
             uploader?.noteSilence()
-            if UIApplication.shared.applicationState == .active { library.refreshIfDue() }
+            if UIApplication.shared.applicationState == .active { library.refreshIfDue(); lookForDraft() }
             await syncToFreeIfDue()
             await runFreeTestIfAsked()
+            startCopyTestIfAsked()
             updateTimedNotices()
             refresh()
         }
@@ -370,10 +424,13 @@ final class AppModel: ObservableObject {
     }
 
     private var hasFreeingNotice: Bool? {
-        Notice.freeing(hasProblem: freeingProblem != nil, isBusy: collector?.isSyncing ?? false, wasRead: collector?.client.lastOutcome != nil)
+        Notice.freeing(hasProblem: freeingProblem != nil, isBusy: checkpointWasCut || collector?.isSyncing ?? false, wasRead: collector?.client.lastOutcome != nil)
     }
     /// The same for the screen: while the client works, only a problem that was there before.
     var shownFreeingProblem: String? { hasFreeingNotice ?? notifier.given.contains(.freeing) ? freeingProblem : nil }
+
+    /// For the screen: the note is also there for a moment during each command, and that is no stop.
+    var isShownAsStopped: Bool { isFreeingStopped && shownFreeingProblem != nil }
 
     var problems: Set<Notice> {
         var found: Set<Notice> = []

@@ -7,7 +7,7 @@ struct PendantApp: App {
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
-        WindowGroup { LibraryView(model: delegate.model, library: delegate.model.library) }
+        WindowGroup { LibraryView(model: delegate.model, library: delegate.model.library, quick: delegate.model.quick) }
             .onChange(of: phase, initial: true) { _, phase in
                 switch phase {
                 case .active: delegate.model.opened()

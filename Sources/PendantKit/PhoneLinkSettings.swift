@@ -45,9 +45,20 @@ public struct PhoneLinkKeyFile: Sendable {
 
     /// Takes the place of an older key. The file never has other permissions, also not for a moment.
     public func save(_ key: String) throws {
-        let new = folder.appendingPathComponent(".\(Self.fileName)-\(UUID().uuidString)")
+        try SecretFile.write(Data((key + "\n").utf8), to: file)
+    }
+
+    public func remove() throws {
+        do { try FileManager.default.removeItem(at: file) } catch let error as CocoaError where error.code == .fileNoSuchFile {}
+    }
+}
+
+/// A file that only the owner's account can read.
+enum SecretFile {
+    static func write(_ data: Data, to file: URL) throws {
+        let folder = file.deletingLastPathComponent(), new = folder.appendingPathComponent(".\(file.lastPathComponent)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard FileManager.default.createFile(atPath: new.path, contents: Data((key + "\n").utf8), attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        guard FileManager.default.createFile(atPath: new.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
         do {
             try DiskFlush.disk.writeOut(new)
             guard rename(new.path, file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -56,10 +67,6 @@ public struct PhoneLinkKeyFile: Sendable {
             try? FileManager.default.removeItem(at: new)
             throw error
         }
-    }
-
-    public func remove() throws {
-        do { try FileManager.default.removeItem(at: file) } catch let error as CocoaError where error.code == .fileNoSuchFile {}
     }
 }
 

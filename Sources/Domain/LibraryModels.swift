@@ -207,13 +207,15 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         )
     }
 
-    /// Span from first to last recorded page timestamp; an approximation of audio
-    /// length, not a decode of the underlying media file. For a merged pendant
-    /// encounter this includes silence between bursts, so it can run noticeably
-    /// longer than the actual audio (~37% longer on a measured day of wear).
+    /// The time from the start to the last page with sound; an approximation of audio length, not a decode of the
+    /// underlying media file. The Pendant sends pages without sound after the speech, and `endedAt` is the time of the
+    /// last page of any kind, so it can be hours later. For a merged pendant encounter the length includes silence
+    /// between bursts, so it can run noticeably longer than the actual audio (~37% longer on a measured day of wear).
     public var duration: TimeInterval? {
         guard let endedAt else { return nil }
-        return max(0, endedAt.timeIntervalSince(startedAt))
+        // An older end counts: the first part of a recording that was cut keeps the page times of the whole.
+        let end = clockAnchors.lazy.map(\.wallTime).max().map { min($0, endedAt) } ?? endedAt
+        return max(0, end.timeIntervalSince(startedAt))
     }
 
     /// The audio of this recording was created or grew, so it must be transcribed again. The text export leaves it out

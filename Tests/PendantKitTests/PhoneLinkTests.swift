@@ -46,9 +46,10 @@ private final class ManualTime {
 private struct TestMac {
     let root: URL
     let pages: PhonePageStore
-    final class Counts: @unchecked Sendable { var contacts = 0, bundles = 0, logs: [String] = [] }
+    final class Counts: @unchecked Sendable { var contacts = 0, bundles = 0, logs: [String] = [], live: [LiveRequest] = [] }
     let counts = Counts()
     var audio: URL?
+    var takesLive = true
 
     init() throws {
         root = try folder()
@@ -63,7 +64,8 @@ private struct TestMac {
             audio: { [audio] _ in audio },
             changes: { $0.map { ChangeAnswer(id: $0.id, result: .applied) } },
             log: { [counts] in counts.logs.append($0) },
-            contact: { [counts] in counts.contacts += 1 })
+            contact: { [counts] in counts.contacts += 1 },
+            live: takesLive ? { [counts] in counts.live.append($0); return LiveAnswer(taken: $0.chunks.last?.number, stop: false) } : { _ in nil })
     }
 }
 
@@ -106,6 +108,49 @@ final class PhoneLinkRouterTests: XCTestCase {
         statuses.append(await request("GET", "/v1/audio/nonsense", to: mac).status)
         statuses.append(await request("GET", "/v1/audio/\(UUID())", to: mac).status)
         XCTAssertEqual(statuses, [404, 404, 400, 400, 422, 422, 413, 400, 404, 404])
+    }
+
+    private func live(chunks: Int = 1, codec: String = LiveRequest.opus) throws -> Data {
+        try PhoneLink.encoder.encode(LiveRequest(session: UUID(), source: "limitless-pendant", codec: codec, state: .live, chunks: (0..<chunks).map {
+            LiveChunk(number: $0, previous: $0 - 1, start: Date(timeIntervalSince1970: 1_800_000_000), samples: 320, packets: [Data([0xF8])])
+        }))
+    }
+
+    func testLiveAudioReachesTheMacAndIsNoContact() async throws {
+        let mac = try TestMac(), answer = await request("POST", "/v1/live", body: try live(chunks: 3), to: mac)
+        XCTAssertEqual(answer.status, 200)
+        guard case .data(let data) = answer.body else { return XCTFail() }
+        XCTAssertEqual(try PhoneLink.decoder.decode(LiveAnswer.self, from: data), LiveAnswer(taken: 2, stop: false))
+        XCTAssertEqual(mac.counts.live.first?.chunks.count, 3)
+        XCTAssertEqual(mac.counts.contacts, 0, "a contact is written to the settings, and live asks each second")
+        XCTAssertEqual(mac.counts.bundles, 0)
+    }
+
+    func testLiveNeedsTheKey() async throws {
+        let mac = try TestMac(), answer = await request("POST", "/v1/live", body: try live(), key: String(repeating: "b", count: 64), to: mac)
+        XCTAssertEqual(answer.status, 401)
+        XCTAssertTrue(mac.counts.live.isEmpty)
+    }
+
+    func testLiveRequestsThatAreTooLargeOrDamaged() async throws {
+        let mac = try TestMac()
+        let large = await request("POST", "/v1/live", body: Data(count: 1024 * 1024 + 1), to: mac)
+        XCTAssertEqual(large.status, 413)
+        for body in [Data("{".utf8), try live(chunks: 21), try live(codec: "pcm")] {
+            let answer = await request("POST", "/v1/live", body: body, to: mac)
+            XCTAssertEqual(answer.status, 400)
+        }
+        let wrongMethod = await request("GET", "/v1/live", to: mac)
+        XCTAssertEqual(wrongMethod.status, 404)
+        XCTAssertTrue(mac.counts.live.isEmpty)
+    }
+
+    /// The iPhone then says "Update Chinwaggle on your Mac", as with a Mac app from before live audio.
+    func testAMacWithoutLiveAnswers404() async throws {
+        var mac = try TestMac()
+        mac.takesLive = false
+        let answer = await request("POST", "/v1/live", body: try live(), to: mac)
+        XCTAssertEqual(answer.status, 404)
     }
 
     func testHeads() {
@@ -516,6 +561,7 @@ final class PhoneLinkSettingsTests: XCTestCase {
         contact.note(newPages: 2, at: noon.addingTimeInterval(60), calendar: calendar)
         contact.note(at: noon.addingTimeInterval(120), calendar: calendar)
         XCTAssertEqual(contact.last, noon.addingTimeInterval(120))
+        XCTAssertEqual(contact.lastPages, noon.addingTimeInterval(60))
         XCTAssertEqual(contact.pagesToday(now: noon, calendar: calendar), 5)
         XCTAssertEqual(contact.pagesToday(now: noon.addingTimeInterval(86_400), calendar: calendar), 0)
         contact.note(newPages: 1, at: noon.addingTimeInterval(86_400), calendar: calendar)

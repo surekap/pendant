@@ -61,6 +61,24 @@ public struct MergedRecordings: Sendable {
         return loses ? "Transcribe all selected recordings first, so that no corrections are lost." : nil
     }
 
+    /// The recording that has the audio of a merged one now.
+    static func holder(of id: UUID, in recordings: [LibraryRecording], entries: [Entry]) -> LibraryRecording? {
+        var id = id, seen: Set<UUID> = []
+        while seen.insert(id).inserted, let next = entries.last(where: { $0.id == id })?.into {
+            if let found = recordings.first(where: { $0.id == next }) { return found }
+            id = next
+        }
+        return nil
+    }
+
+    /// The recordings that must not go out: those that are Private, and rows whose audio is now in a private one, because they
+    /// still have the old text. Throws when the merges cannot be read and it matters.
+    public func privateIDs(of recordings: [LibraryRecording]) throws -> Set<UUID> {
+        let marked = Set(recordings.filter(\.isPrivate).map(\.id))
+        guard !marked.isEmpty else { return [] }
+        return marked.union(LibraryExport.mergeEnds(recordings: recordings, merged: try entries).filter { marked.contains($0.value) }.keys)
+    }
+
     /// True while an entry says that `recording` is merged away.
     public static func isMergedAway(_ recording: LibraryRecording, entries: [Entry]) -> Bool {
         entries.contains { isCurrent($0, for: recording) }
@@ -108,7 +126,7 @@ public struct MergedRecordings: Sendable {
         try addAll(others, into: first, at: at)
         var failed: [UUID] = []
         for id in others {
-            do { try await store.delete(id: id) } catch { failed.append(id) }
+            do { try await store.delete(id: id, mergedInto: first) } catch { failed.append(id) }
         }
         return failed
     }

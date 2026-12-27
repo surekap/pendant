@@ -20,6 +20,9 @@ struct PendantStorageCheck: Codable, Equatable, Sendable {
 
     /// What the pendant did with the command. Nil when none went out, and in older reports.
     var outcome: FreeingOutcome?
+    /// What an earlier command did, when its result was not known before this check. Nil when there was none.
+    var earlierOutcome: FreeingOutcome?
+    var sawWrongResult: Bool { outcome == .wrong || earlierOutcome == .wrong }
 
     /// Nothing was freed, and the oldest page on the pendant is missing here.
     var oldestPageMissing: Bool { requestedThrough == nil && firstMissingPage != nil }
@@ -73,18 +76,20 @@ public struct FreeingTestResult: Equatable, Sendable {
     public let message: String
 
     /// `check` is nil when the sync ended before anything was decided; `details` then says why.
-    init(askedThrough: Int, check: PendantStorageCheck?, details: String) {
+    /// `nextPagesArrived` is for a test during a read: the pendant went on sending, in order and without a gap.
+    init(askedThrough: Int, check: PendantStorageCheck?, details: String, nextPagesArrived: Bool? = nil) {
         self.askedThrough = askedThrough
         sent = check?.requestedThrough != nil
         oldestBefore = check?.oldestBefore
         oldestAfter = check?.oldestAfter
         usedBefore = check?.usedBefore
         usedAfter = check?.usedAfter
-        wentAsAsked = check?.outcome == .exact
+        wentAsAsked = check?.outcome == .exact && nextPagesArrived != false
         func text(_ value: Int?) -> String { value.map(String.init) ?? "unknown" }
         message = if let check, check.requestedThrough != nil {
             "\(check.message) Asked up to page \(askedThrough): oldest page \(text(oldestBefore)) before, \(text(oldestAfter)) after; "
                 + "pages in use \(text(usedBefore)) before, \(text(usedAfter)) after."
+                + (nextPagesArrived == false ? " The next \(CheckpointRun.pagesAroundTest) pages did not arrive in order after that." : "")
         } else {
             "Nothing was freed. \(check?.message ?? details)"
         }
@@ -112,6 +117,8 @@ struct PendantSyncReport: Codable, Sendable {
     var missing: Int?
     /// Pages that were saved but could not be read as a page. Nil in older reports.
     var savedUnread: Int?
+    /// Pages that the pendant freed while this read went on. Nil without checkpoints, and in older reports.
+    var freedDuringRead: Int?
     var pagesPerSecond: Double?
     var averageIngestMilliseconds: Double?
     var readableIndices = IndexSet()
@@ -141,6 +148,12 @@ struct PendantSyncReport: Codable, Sendable {
             windows[position].flagged += 1
             if index < UInt64(Int.max) { unreadableIndices.insert(Int(index)) }
         }
+    }
+
+    /// What was freed during the read, and what the check at its end did.
+    var cleanupText: String {
+        guard let freedDuringRead, freedDuringRead > 0 else { return storage.message }
+        return ["The Pendant freed \(freedDuringRead) pages during the read.", storage.message].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// Shown after a sync, so only what went wrong. The numbers are in sync-history.json.
