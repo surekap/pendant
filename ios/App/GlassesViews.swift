@@ -8,7 +8,7 @@ private struct GlassesBar: ViewModifier {
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .top, spacing: 0) {
-            if glasses.isOn {
+            if glasses.isOn, !glasses.isForLive {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Glasses.text(glasses.state, isSilent: glasses.isSilent, wasHeard: glasses.wasHeard)).font(.headline).lineLimit(1).minimumScaleFactor(0.6) // a third line would cover the title below
@@ -52,18 +52,17 @@ private struct SoundLevel: View {
     }
 }
 
-/// The button and the recordings of the glasses, in the list of the main screen.
-struct GlassesSection: View {
-    @ObservedObject var model: AppModel
+/// The button that records with the glasses. The recordings are in the list with all others.
+struct GlassesSection<More: View>: View {
     @ObservedObject var glasses: Glasses
-    @ObservedObject var clips: ClipTexts
-    @ObservedObject var quick: QuickTextMaker
-    @ObservedObject var player: Player
-    @State private var asksDelete: SoundRecording?
+    @ViewBuilder var more: More
 
     var body: some View {
         Section {
-            if !glasses.isOn { Button("Record with glasses", systemImage: "eyeglasses") { Task { await glasses.press() } } }
+            if !glasses.isOn {
+                Button("Record a personal note", systemImage: "eyeglasses") { Task { await glasses.press() } }
+                    .accessibilityLabel("Record a personal note with glasses")
+            }
             if let problem = glasses.problem {
                 HStack(alignment: .top) {
                     Problem(text: problem)
@@ -71,79 +70,38 @@ struct GlassesSection: View {
                     Button("Close", systemImage: "xmark") { glasses.problem = nil }.labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
             }
-            ForEach(glasses.recordings) { recording in
-                row(recording)
-                    .swipeActions {
-                        Button("Delete", systemImage: "trash") { asksDelete = recording }.tint(.red)
-                        share(recording).tint(.blue)
-                    }
-                    .contextMenu {
-                        share(recording)
-                        Button("Delete", systemImage: "trash", role: .destructive) { asksDelete = recording }
-                    }
-            }
-        } header: { if !glasses.recordings.isEmpty { Text("Glasses") } } footer: {
-            if !glasses.recordings.isEmpty { Text("These recordings are only on this iPhone. Tap one to see its text.") }
+            more
+            if glasses.unreadable > 0 { Problem(text: "Recordings that cannot be read: \(glasses.unreadable). Their files stay on this iPhone.") }
+        } footer: {
+            if !glasses.isOn { Text("The glasses record mainly you. For conversations, use the Pendant.") }
         }
         .confirmationDialog("Which headset are your glasses?", isPresented: .init(get: { glasses.choices != nil }, set: { if !$0 { glasses.choices = nil } }), titleVisibility: .visible) {
             ForEach(glasses.choices ?? []) { headset in Button(headset.name) { glasses.choose(headset) } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The app records only with this one.") }
-        .clipDeletion($asksDelete, glasses, player)
-    }
-
-    /// Not a `ShareLink`: in a swipe, its sheet does not stay open. See `GlassesSharing`.
-    private func share(_ recording: SoundRecording) -> some View {
-        Button("Share sound", systemImage: "square.and.arrow.up") { Task { await glasses.share(recording, playing: player.file) } }
-    }
-
-    private func row(_ recording: SoundRecording) -> some View {
-        let isPlaying = player.id == recording.id.uuidString && player.isPlaying, lines = clips.lines(of: recording.id)
-        return NavigationLink(value: LibraryView.Place.clip(recording.id)) {
-            RowLayout {
-                Text(ClockTime.text(recording.start)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ClipTexts.text(clips.check(of: recording.id), hasText: !lines.isEmpty))
-                    if let first = lines.first { HStack(alignment: .firstTextBaseline, spacing: 6) { DraftMark(); Text(first.text).lineLimit(2) }.font(.subheadline) }
-                    Group {
-                        if let status = clips.status(of: recording.id).text { Text(status) }
-                        if recording.damaged > 0 { Text("Parts that cannot be read: \(recording.damaged)") }
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
-                Text(ClockTime.short(recording.audio)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                if glasses.preparing == recording.id { ProgressView() } else {
-                    Button(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.circle.fill" : "play.circle") {
-                        if isPlaying { player.pause() } else { model.play(recording) }
-                    }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                }
-            }
-        }
     }
 }
 
-/// Asks before the only copy goes.
+/// Asks before the sound goes.
 private struct ClipDeletion: ViewModifier {
     @Binding var asked: SoundRecording?
+    let hasLink: Bool
     let glasses: Glasses
     let player: Player
 
     func body(content: Content) -> some View {
-        content.alert("Delete this recording?", isPresented: .init(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) { recording in
+        content.alert("Delete this personal note?", isPresented: .init(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) { recording in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
                 if player.id == recording.id.uuidString { player.stop() }
                 Task { await glasses.delete(recording) }
             }
-        } message: { _ in Text("This is the only copy of the sound, and its draft text goes too. They cannot be brought back.") }
+        } message: { _ in Text("Its sound and its text are deleted on this iPhone\(hasLink ? " and on the Mac" : ""). They cannot be brought back.") }
     }
 }
 
 extension View {
-    func clipDeletion(_ asked: Binding<SoundRecording?>, _ glasses: Glasses, _ player: Player) -> some View { modifier(ClipDeletion(asked: asked, glasses: glasses, player: player)) }
+    func clipDeletion(_ asked: Binding<SoundRecording?>, _ model: AppModel) -> some View { modifier(ClipDeletion(asked: asked, hasLink: model.hasLink, glasses: model.glasses, player: model.player)) }
 }
 
 struct SharedSound: Identifiable {
@@ -152,7 +110,7 @@ struct SharedSound: Identifiable {
 }
 
 /// The share sheet of iOS.
-private struct ShareSheet: UIViewControllerRepresentable {
+struct ShareSheet: UIViewControllerRepresentable {
     let file: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [file], applicationActivities: nil) }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
@@ -164,6 +122,7 @@ private struct GlassesSharing: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sheet(item: $glasses.shared) { ShareSheet(file: $0.file).presentationDetents([.medium, .large]) }
+            .alert("That did not work", isPresented: .init(get: { glasses.failure != nil }, set: { if !$0 { glasses.failure = nil } }), presenting: glasses.failure) { _ in Button("OK") {} } message: { Text($0) }
     }
 }
 
@@ -177,24 +136,6 @@ struct PlayBarWhenNeeded: View {
     var body: some View { if player.id != nil || player.problem != nil { PlayBar(player: player) } }
 }
 
-/// The headset, on the State screen.
-struct GlassesState: View {
-    @ObservedObject var glasses: Glasses
-    @AppStorage(Glasses.callModeKey) private var isCallMode = false
-
-    var body: some View {
-        if let headset = glasses.headset {
-            Section {
-                LabeledContent("Headset", value: headset.name)
-                Button("Choose another one") { glasses.forgetHeadset() }.disabled(glasses.isOn)
-            } header: { Text("Glasses") } footer: { Text("After \u{201C}Choose another one\u{201D}, the next recording asks which headset are your glasses.") }
-            Section { Toggle("Test: record as in a phone call", isOn: $isCallMode).disabled(glasses.isOn) } footer: {
-                Text("Only for a test, when a recording has no voice. iOS then takes the sound of the glasses in another way. Other sound can be less loud during the recording.")
-            }
-        }
-    }
-}
-
 extension AppModel {
     func play(_ recording: SoundRecording, from line: QuickText.Line, in store: SoundPartStore) {
         Task {
@@ -204,7 +145,7 @@ extension AppModel {
     }
 
     func play(_ recording: SoundRecording, from start: TimeInterval? = nil) {
-        player.play(recording.id.uuidString, title: "Glasses recording", from: start) { [glasses, player] in try await glasses.wav(recording, playing: player.file) }
+        player.play(recording.id.uuidString, title: LibraryDays.Sound.title, from: start) { [glasses, player] in try await glasses.wav(recording, playing: player.file) }
     }
 
     func makeGlasses() -> Glasses {
@@ -214,11 +155,68 @@ extension AppModel {
         let glasses = Glasses()
         #endif
         glasses.note = { [journal] in journal.note($0) }
-        glasses.willStart = { [player] in player.stop() }
-        glasses.looked = { [clips] in clips.take($0, in: $1) }
-        glasses.turned = { [clips] in clips.lookAgain() }
-        clips.isRecording = { [weak glasses] in glasses?.isOn == true }
-        player.block = { [weak glasses] in glasses?.isOn == true ? "Stop the glasses recording first." : nil }
+        glasses.willStart = { [weak self, player] in
+            self?.assistant.makeWay()
+            player.stop()
+        }
+        glasses.looked = { [weak self] recordings, store in
+            guard let self else { return }
+            clips.take(recordings, in: store)
+            Task { await self.sounds.take(recordings.map(\.id)) }
+        }
+        glasses.willDelete = { [weak self] in try self?.sounds.willDelete($0) }
+        glasses.deleted = { [library] in library.refresh() }
+        glasses.turned = { [weak self, weak glasses, clips] in
+            clips.lookAgain()
+            if let glasses, !glasses.isOn { self?.live.ended(LiveDevice.glassesID, problem: glasses.problem) }
+        }
+        glasses.sound = { [weak self] in self?.live.take($0, from: LiveDevice.glassesID) }
+        glasses.goes = { [weak self] in self?.live.remove(DateInterval(start: $0.start, end: max($0.start, $0.end)), of: LiveDevice.glassesID) }
+        clips.running = { [weak glasses] in glasses?.running }
+        clips.isRecording = { [weak self, weak glasses] in glasses?.isOn == true || self?.live.isBusy == true || self?.assistant.isHearing == true } // the live text needs the engine
+        player.block = { [weak self, weak glasses] in glasses?.isOn == true ? "Stop the personal note first." : self?.assistant.isHearing == true ? "End your question first." : nil }
         return glasses
+    }
+
+    func makeSounds() -> SoundLink {
+        let sounds = SoundLink(parts: glasses.store, folder: Storage.notes) { [weak self] in self?.glasses.running }
+        sounds.note = { [journal] in journal.note($0) }
+        sounds.deletedOnTheMac = { [weak self] in
+            await self?.glasses.deletedOnTheMac($0)
+            self?.assistant.deletedOnTheMac($0)
+        }
+        sounds.changed = { [weak self] in
+            self?.uploader?.sounds.lookAgain()
+            self?.uploader?.send()
+        }
+        files.importAgain = { [weak self] in self?.importAgain($0) }
+        sounds.statesCame = { [files] in await files.statesCame($0) }
+        files.changed = { [weak self] in
+            guard let self else { return }
+            sounds.changed()
+            if sounds.macTakesSound != true { library.refresh() } // it asks the Mac
+        }
+        library.beforeLibrary = { [weak self] in await self?.sounds.talk($0) }
+        return sounds
+    }
+
+    /// The uploader sends all sound that `SoundLink` knows.
+    func connect(_ uploader: Uploader) {
+        sounds.open()
+        uploader.sounds.isAllowed = { [weak self] in self?.sounds.macTakesSound == true }
+        uploader.sounds.macHasNoInbox = { [weak self] in self?.sounds.macHasNoInbox() }
+        uploader.sounds.answered = { [weak self] in Task { await self?.sounds.look(); await self?.files.look() } }
+        sounds.sources[SoundLink.imports] = files.source
+        sounds.sources[SoundLink.assistant] = assistantSource
+        uploader.sounds.sources = sounds.sources
+    }
+
+    /// The row of this recording is gone on the Mac, and nobody deleted it.
+    func importAgain(_ id: UUID) {
+        guard let link = uploader?.link else { return }
+        Task {
+            if let wrong = await sounds.importAgain(id, MacClient(link)) { glasses.failure = wrong }
+            library.refresh()
+        }
     }
 }

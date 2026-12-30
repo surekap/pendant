@@ -107,7 +107,7 @@ struct GatewayItem: Equatable, Sendable {
         case .pendant(let name): Source(kind: "pendant", deviceId: pendant, name: name.isEmpty ? "Pendant" : name)
         case .macApplication(let name): Source(kind: "mac", deviceId: mac, name: name)
         case .systemAudio: Source(kind: "mac", deviceId: mac, name: "System Audio")
-        case .imported: Source(kind: "imported", deviceId: nil, name: "Imported")
+        case .imported: Source(kind: "imported", deviceId: nil, name: recording.deviceName)
         }
     }
 

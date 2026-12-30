@@ -7,6 +7,7 @@ import SwiftUI
 /// Settings: who collects, and the link with the iPhone.
 struct PhoneLinkSection: View {
     @EnvironmentObject private var phone: PhoneLinkController
+    @EnvironmentObject private var settings: AppSettingsController
     @State private var asksForNewKey = false
     @State private var asksToRemove = false
     @State private var showsCode = false
@@ -21,30 +22,58 @@ struct PhoneLinkSection: View {
                  ? "This Mac does not connect to the Pendant. The iPhone collects the recordings and sends them here."
                  : "The Pendant works with one device at a time. After a change, it needs a new pairing. Its recordings stay on it.")
                 .font(.caption).foregroundStyle(.secondary)
+            LabeledContent("Transfer routes", value: phone.routes.label)
+            LabeledContent("Transcription", value: settings.transcriptionMode.title)
+            LabeledContent("Summaries", value: settings.summaryDestination ?? "On this Mac")
+            LabeledContent("Rewrites", value: settings.rewriteDestination ?? "On this Mac")
+            if phone.cloud.isAvailable { CloudLinkLines(cloud: phone.cloud) }
             if phone.key == nil {
-                Button("Link an iPhone") { phone.makeNewKey(); showsCode = true }
+                Button(phone.cloud.isAvailable ? "Link with a Code Instead (Tailscale)" : "Link an iPhone") { phone.makeNewKey(); showsCode = true }
             } else {
                 PhoneLinkLines()
+                AssistantOfferLines()
                 if let code = phone.linkCode {
                     DisclosureGroup("Link code", isExpanded: $showsCode) { PhoneLinkCodeView(text: code.text) }
                 }
                 HStack {
                     Button("Make a New Key…") { asksForNewKey = true }
-                    Button("Remove iPhone…", role: .destructive) { asksToRemove = true }
+                    Button("Remove Tailscale Link…", role: .destructive) { asksToRemove = true }
                 }
             }
             if let problem = phone.keyProblem { Text(problem).font(.caption).foregroundStyle(.red) }
+            if let warning = AppProfileEnd.warning(end: AppProfileEnd.ofThisApp, now: .now) { Text(warning).font(.caption).foregroundStyle(.red) }
         }
         .confirmationDialog("Make a new key?", isPresented: $asksForNewKey) {
             Button("Make a New Key") { phone.makeNewKey(); showsCode = true }
         } message: {
-            Text("The iPhone cannot reach this Mac until you scan the new link code.")
+            Text("Tailscale transfers will pause until you scan the new code.")
         }
-        .confirmationDialog("Remove the iPhone?", isPresented: $asksToRemove) {
-            Button("Remove iPhone", role: .destructive) { phone.removePhone(); showsCode = false }
+        .confirmationDialog("Remove the Tailscale link?", isPresented: $asksToRemove) {
+            Button("Remove Tailscale Link", role: .destructive) { phone.removePhone(); showsCode = false }
+            if phone.cloud.isOn {
+                Button("Stop Both Routes", role: .destructive) { phone.removePhone(stopBoth: true); showsCode = false }
+            }
         } message: {
-            Text("Its key stops working at once. Recordings that it did not send yet stay on the iPhone.")
+            Text(phone.cloud.isOn
+                 ? "Removing the code leaves iCloud connected. Stopping both routes also turns off iCloud on this Mac. Unsent recordings stay on the iPhone."
+                 : "The code stops working. Unsent recordings stay on the iPhone.")
         }
+    }
+}
+
+/// The iCloud link. It sets itself up; the switch is only to turn it off.
+private struct CloudLinkLines: View {
+    @ObservedObject var cloud: CloudLinkController
+
+    var body: some View {
+        Toggle("Connect through iCloud", isOn: Binding(get: { cloud.isOn }, set: { cloud.set($0) }))
+        if cloud.isOn {
+            Text(cloud.status.text(on: .mac)).foregroundStyle(cloud.status.isProblem && cloud.status != .otherMac ? .red : .primary)
+            if cloud.status.asksPerson { Button(cloud.status == .otherMac ? "Use This Mac Instead" : "Use iCloud Again") { cloud.goOn() } }
+            if let last = cloud.lastCall { LabeledContent("Last message through iCloud", value: MenuTime.text(last, now: .now)) }
+        }
+        Text("The recordings go through your own iCloud storage, locked with a key that only your devices have. There is no code to copy.")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }
 

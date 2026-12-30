@@ -1,3 +1,5 @@
+import ChinwaggleUI
+import Domain
 import PendantKit
 import SwiftUI
 
@@ -7,6 +9,7 @@ struct ClipView: View {
     @ObservedObject var glasses: Glasses
     @ObservedObject var clips: ClipTexts
     @ObservedObject var quick: QuickTextMaker
+    @ObservedObject var link: SoundLink
     let player: Player
     let id: UUID
     @State private var asksDelete: SoundRecording?
@@ -19,19 +22,19 @@ struct ClipView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .clipDeletion($asksDelete, glasses, player)
+        .clipDeletion($asksDelete, model)
         .onChange(of: glasses.recordings.contains { $0.id == id }) { _, isThere in if !isThere { dismiss() } }
     }
 
     private func content(_ recording: SoundRecording) -> some View {
         let lines = clips.lines(of: id)
-        return List {
+        return LookList {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Glasses recording").font(.title2.bold())
+                    Text(LibraryDays.Sound.title).font(.system(.title2, design: .serif).bold()).foregroundStyle(Color.lookInk)
                     Text("\(recording.start.formatted(.dateTime.weekday().day().month())) · \(ClockTime.clock(recording.start)) · \(ClockTime.short(recording.audio))")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text("The sound and the text are only on this iPhone.").font(.footnote).foregroundStyle(.secondary)
+                    Text(SoundLink.place(link.progress[id], hasLink: model.hasLink, macTakesSound: link.macTakesSound)).font(.footnote).foregroundStyle(.secondary)
                     if recording.damaged > 0 { Text("Parts that cannot be read: \(recording.damaged)").font(.footnote).foregroundStyle(.secondary) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -42,9 +45,9 @@ struct ClipView: View {
             }
             .listRowSeparator(.hidden)
             Section {
-                ForEach(lines) { line in DraftLine(line: line, source: .glasses) { model.play(recording, from: line, in: glasses.store) } }
+                ForEach(lines) { line in DraftLine(line: line, allowed: { model.library.mayShare(id) }) { model.play(recording, from: line, in: glasses.store) } }
                 status
-                DraftButtons(lines: lines, source: .glasses)
+                DraftButtons(lines: lines, allowed: { model.library.mayShare(id) })
             } header: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("DRAFT").font(.headline).accessibilityLabel("Draft")
@@ -54,7 +57,17 @@ struct ClipView: View {
             }
             .listRowSeparator(.hidden)
             Section {
-                Button("Share sound", systemImage: "square.and.arrow.up") { Task { await glasses.share(recording, playing: player.file) } }.disabled(glasses.preparing != nil)
+                if model.hasLink, link.progress[id]?.place == RecordingState.Place.notInLibrary {
+                    Button("Put it in the library of the Mac again", systemImage: "arrow.uturn.backward") { model.importAgain(id) }
+                }
+                // Older drafts never go out: `AssistantSources.drafts`.
+                if !lines.isEmpty, recording.start > .now.addingTimeInterval(-AssistantSources.drafts) {
+                    Button("Ask about this recording", systemImage: "bubble.left.and.text.bubble.right") {
+                        model.assistant.attach(id, title: LibraryDays.Sound.title, start: recording.start)
+                        AssistantStart.shared.open()
+                    }
+                }
+                Button("Share sound", systemImage: "square.and.arrow.up") { Task { await glasses.share(recording, playing: player.file) { model.library.mayShare(id) } } }.disabled(glasses.preparing != nil || !model.library.mayShare(id))
                 Button("Delete", systemImage: "trash", role: .destructive) { asksDelete = recording }
             }
             .listRowSeparator(.hidden)

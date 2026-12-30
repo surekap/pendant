@@ -8,11 +8,21 @@ enum BundlePlan {
     static let open = 4
     static let enough = 20
     static let longest: TimeInterval = 60
+    /// Through iCloud, an answer can take hours, so many can be on their way. `CloudPhoneDesk` has the limit in bytes.
+    static let openInICloud = 90
+    /// Fewer and larger ones: each is a message with a push of Apple.
+    static let enoughForICloud = 100
+    static let longestForICloud: TimeInterval = 300
 
     /// `oldest`: when the first of the waiting pages came. `isLeaving`: iOS is about to suspend the app, so the last pages
     /// must not wait for the next time, which can be hours away. Then one small bundle is fine, but not more of them.
-    static func mayMake(pages: Int, oldest: Date?, open: Int, isLeaving: Bool, at now: Date) -> Bool {
-        guard pages > 0, open < Self.open else { return false }
+    static func mayMake(pages: Int, oldest: Date?, open: Int, isLeaving: Bool, isICloud: Bool = false, at now: Date) -> Bool {
+        guard pages > 0, open < (isICloud ? openInICloud : Self.open) else { return false }
+        if isICloud {
+            guard let oldest else { return true }
+            let age = now.timeIntervalSince(oldest)
+            return pages >= enoughForICloud || age < 0 || age >= (isLeaving ? longest : longestForICloud)
+        }
         if pages >= enough || (isLeaving && open == 0) { return true }
         guard let oldest else { return true }
         let age = now.timeIntervalSince(oldest)

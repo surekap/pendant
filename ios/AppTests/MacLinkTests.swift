@@ -10,7 +10,7 @@ final class MacLinkTests: XCTestCase {
         XCTAssertEqual(link.pages.absoluteString, "http://100.64.0.1:8765/v1/pages")
         XCTAssertEqual(link.audio(UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!).absoluteString, "http://100.64.0.1:8765/v1/audio/00000000-0000-0000-0000-00000000000A")
         let request = link.request(link.library)
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(link.key)")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
         XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData, "or the cache hides a 304")
     }
 
@@ -26,7 +26,8 @@ final class MacLinkTests: XCTestCase {
 
     func testTheInfoPlistAndTheAppAgree() throws {
         let info = try XCTUnwrap(Bundle.main.infoDictionary)
-        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central"])
+        XCTAssertEqual(info["UIBackgroundModes"] as? [String], ["audio", "bluetooth-central", "remote-notification"])
+        XCTAssertNil(CloudRights(info: info), "only a build with the rights in its signature may have these")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "Chinwaggle")
         XCTAssertNotNil(info["NSCameraUsageDescription"])
         let transport = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Any])
@@ -91,5 +92,10 @@ final class MacLinkTests: XCTestCase {
         XCTAssertTrue(ask(true, true, true, 60))
         XCTAssertFalse(ask(true, true, false, 60), "the uploads try again by themselves")
         XCTAssertFalse(ask(true, false, true, 60))
+        func inBackground(_ last: TimeInterval) -> Bool {
+            MacAskPlan.mustAsk(isReady: true, isTrouble: true, onScreen: false, iCloudCanHelp: true, last: now.addingTimeInterval(-last), at: now)
+        }
+        XCTAssertFalse(inBackground(600))
+        XCTAssertTrue(inBackground(900), "somebody must see that Tailscale is silent")
     }
 }

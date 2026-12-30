@@ -46,18 +46,29 @@ public struct ReconnectPolicy: Sendable {
     private var suspects = 0
     private var attemptHadEncryptionError = false
     private var pairingStop = false
+    private(set) var tryingOnce = false
 
     public init() {}
 
-    /// True after the user stopped, or after a pairing failure. Only `userStarted` clears it.
+    /// True after the user stopped, or after a pairing failure. A user action is required to clear it.
     public var isStopped: Bool { stopped }
 
     /// True when the policy stopped because of the pairing, so the screen can show the repair callout.
     public var stoppedBecauseOfPairing: Bool { stopped && pairingStop }
 
+    /// A manual check after a pairing stop must never start another retry loop.
+    mutating func tryOnce() -> Bool {
+        guard stoppedBecauseOfPairing else { return false }
+        tryingOnce = true
+        stopped = false
+        attemptHadEncryptionError = false
+        return true
+    }
+
     public mutating func handle(_ event: Event) -> Action {
         switch event {
         case .userStarted:
+            tryingOnce = false
             stopped = false
             pairingStop = false
             failures = 0
@@ -67,14 +78,17 @@ public struct ReconnectPolicy: Sendable {
             immediateRetryUsed = false
             return .connect(after: 0)
         case .userStopped:
+            tryingOnce = false
             stopped = true
             pairingStop = false
             return .doNothing
         case .pairingFailed:
+            tryingOnce = false
             stopped = true
             pairingStop = true
             return .doNothing
         case .ready:
+            tryingOnce = false
             // The delays are not reset here: a link that fails again just after `ready` must keep backing off.
             suspects = 0
             attemptHadEncryptionError = false
@@ -97,6 +111,7 @@ public struct ReconnectPolicy: Sendable {
     private mutating func failedAttempt(suspect: Bool) -> Action {
         attemptHadEncryptionError = false
         guard !stopped else { return .doNothing }
+        if tryingOnce { return handle(.pairingFailed) }
         if suspect {
             suspects += 1
             if suspects >= Self.suspectLimit {

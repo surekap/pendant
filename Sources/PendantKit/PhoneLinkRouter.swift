@@ -63,6 +63,22 @@ protocol HTTPRouter: Sendable {
     func problem(_ status: Int, _ text: String) -> HTTPAnswer
 }
 
+/// What the Mac app does for `/v1/recordings`: sound parts and originals of all devices.
+public struct RecordingHandlers: Sendable {
+    public var states: @Sendable () async throws -> RecordingStates
+    /// Throws `PageBundleError` for a bundle that is not whole.
+    public var store: @Sendable (Data) async throws -> PagesAnswer
+    /// A person deleted these on the iPhone. Also for recordings that never came.
+    public var delete: @Sendable ([UUID]) async throws -> Void
+    /// A person wants recordings back whose rows are gone without a deletion.
+    public var importAgain: @Sendable ([UUID]) async throws -> Void
+
+    public init(states: @escaping @Sendable () async throws -> RecordingStates, store: @escaping @Sendable (Data) async throws -> PagesAnswer,
+                delete: @escaping @Sendable ([UUID]) async throws -> Void, importAgain: @escaping @Sendable ([UUID]) async throws -> Void) {
+        (self.states, self.store, self.delete, self.importAgain) = (states, store, delete, importAgain)
+    }
+}
+
 /// What the Mac app does for each request. An error that is thrown becomes 503, "try again".
 public struct PhoneLinkHandlers: Sendable {
     public var hello: @Sendable () async throws -> HelloAnswer
@@ -78,12 +94,18 @@ public struct PhoneLinkHandlers: Sendable {
     public var contact: @Sendable () -> Void
     /// Live audio. Nil: this Mac does not take it.
     public var live: @Sendable (LiveRequest) async -> LiveAnswer?
+    /// Nil: this Mac has no inbox.
+    public var recordings: RecordingHandlers?
+    /// Tools and skills that the person ticked for the assistant. Nil: this Mac offers none.
+    public var assistant: (@Sendable () async throws -> AssistantOffer)?
 
     public init(hello: @escaping @Sendable () async throws -> HelloAnswer, pages: @escaping @Sendable (Data) async throws -> PagesAnswer,
                 library: @escaping @Sendable (String?) async throws -> LibrarySnapshot?, audio: @escaping @Sendable (UUID) async throws -> URL?,
                 changes: @escaping @Sendable ([PhoneChange]) async throws -> [ChangeAnswer], log: @escaping @Sendable (String) async throws -> Void,
-                contact: @escaping @Sendable () -> Void, live: @escaping @Sendable (LiveRequest) async -> LiveAnswer? = { _ in nil }) {
+                contact: @escaping @Sendable () -> Void, live: @escaping @Sendable (LiveRequest) async -> LiveAnswer? = { _ in nil },
+                recordings: RecordingHandlers? = nil, assistant: (@Sendable () async throws -> AssistantOffer)? = nil) {
         (self.hello, self.pages, self.library, self.audio, self.changes, self.log, self.contact, self.live) = (hello, pages, library, audio, changes, log, contact, live)
+        (self.recordings, self.assistant) = (recordings, assistant)
     }
 }
 
@@ -106,6 +128,12 @@ struct PhoneLinkRouter: HTTPRouter {
         case ("POST", "/v1/pages"), ("POST", "/v1/changes"): limit = PhoneLink.maximumBodyBytes
         case ("POST", "/v1/log"): limit = PhoneLink.maximumLogBytes
         case ("POST", "/v1/live"): limit = LiveLimits.bodyBytes
+        // Without an inbox it is 404 before the body comes.
+        case ("GET", "/v1/recordings") where handlers.recordings != nil: limit = 0
+        case ("GET", "/v1/assistant") where handlers.assistant != nil: limit = 0
+        case ("POST", "/v1/recordings"), ("POST", "/v1/recordings/delete"), ("POST", "/v1/recordings/import-again"):
+            guard handlers.recordings != nil else { return .problem(404, "There is nothing here.") }
+            limit = PhoneLink.maximumBodyBytes
         default: return .problem(404, "There is nothing here.")
         }
         guard let length = head.contentLength ?? (head.method == "GET" ? 0 : nil), length >= 0 else { return .problem(400, "Content-Length is missing or wrong.") }
@@ -120,6 +148,8 @@ struct PhoneLinkRouter: HTTPRouter {
         }
         handlers.contact()
         do {
+            if head.target.hasPrefix("/v1/recordings"), let recordings = handlers.recordings { return try await answer(head, body, recordings) }
+            if head.target == "/v1/assistant", let assistant = handlers.assistant { return .json(try await assistant()) }
             switch (head.method, head.target) {
             case ("GET", "/v1/hello"):
                 return .json(try await handlers.hello())
@@ -133,11 +163,7 @@ struct PhoneLinkRouter: HTTPRouter {
                 }
                 return HTTPAnswer(status: 200, headers: ["Content-Type": "audio/mp4"], body: .file(file))
             case ("POST", "/v1/pages"):
-                guard let hash = head.headers["x-sha256"], hash.utf8.count == 64 else { return .problem(400, "X-SHA256 is missing.") }
-                guard PendantPageLedger.sha256Hex(body) == hash.lowercased() else { return .problem(422, "The hash does not match.") }
-                do { return .json(try await handlers.pages(body)) } catch let error as PageBundleError {
-                    return error == .damaged ? .problem(422, "The bundle is damaged.") : .problem(413, "The bundle is too large.")
-                }
+                return try await store(head, body, handlers.pages)
             case ("POST", "/v1/changes"):
                 guard let changes = try? PhoneLink.decoder.decode([PhoneChange].self, from: body) else { return .problem(400, "The changes could not be read.") }
                 guard changes.count <= PhoneLink.maximumChanges else { return .problem(413, "There are too many changes.") }
@@ -149,6 +175,22 @@ struct PhoneLinkRouter: HTTPRouter {
         } catch {
             return .problem(503, "The Mac cannot do this now. Try again later.")
         }
+    }
+
+    private func store(_ head: HTTPRequestHead, _ body: Data, _ store: (Data) async throws -> PagesAnswer) async throws -> HTTPAnswer {
+        guard let hash = head.headers["x-sha256"], hash.utf8.count == 64 else { return .problem(400, "X-SHA256 is missing.") }
+        guard PendantPageLedger.sha256Hex(body) == hash.lowercased() else { return .problem(422, "The hash does not match.") }
+        do { return .json(try await store(body)) } catch let error as PageBundleError {
+            return error == .damaged ? .problem(422, "The bundle is damaged.") : .problem(413, "The bundle is too large.")
+        }
+    }
+
+    private func answer(_ head: HTTPRequestHead, _ body: Data, _ recordings: RecordingHandlers) async throws -> HTTPAnswer {
+        if head.method == "GET" { return .json(try await recordings.states()) }
+        if head.target == "/v1/recordings" { return try await store(head, body, recordings.store) }
+        guard let ids = try? PhoneLink.decoder.decode(RecordingIDs.self, from: body).ids else { return .problem(400, "The request could not be read.") }
+        if head.target == "/v1/recordings/delete" { try await recordings.delete(ids) } else { try await recordings.importAgain(ids) }
+        return .json([String: String]())
     }
 
     /// Takes the same time for each wrong key of the right length.

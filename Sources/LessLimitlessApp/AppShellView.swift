@@ -1,3 +1,4 @@
+import ChinwaggleUI
 import Domain
 import PendantKit
 import SwiftUI
@@ -24,17 +25,27 @@ struct AppShellView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     SidebarActivity()
-                    Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SidebarWag {
+                        Label(settings.privacyStatus.text, systemImage: settings.privacyStatus.symbol)
+                            .font(.caption)
+                            .foregroundStyle(Color.lookSoftInk)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.lookSidebar)
         } detail: {
             let current = selection ?? .library
-            destinationView(current)
-                .id(current)
+            // The ground of every page. A page with its own ground keeps it.
+            ZStack {
+                Color.lookGround.ignoresSafeArea()
+                destinationView(current)
+                    .id(current)
+                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .onChange(of: selection) { _, new in
             if let new, new != navigation.destination { navigation.destination = new }
@@ -43,6 +54,9 @@ struct AppShellView: View {
             if selection != new { selection = new }
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(WelcomeTour())
+        .modifier(MadeUpPicture())
+        .tint(Color.lookPrimary)
         .alert("Library", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {
             Button("OK") { library.notice = nil }
         } message: {

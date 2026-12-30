@@ -41,6 +41,12 @@ final class GlassesMicrophone: MicrophoneInput {
 
     private var ports: [AVAudioSessionPortDescription] { (session.availableInputs ?? []).filter { $0.portType == .bluetoothHFP } }
 
+    /// For a question: this headset when it is connected, or else the microphone of the iPhone. Never another headset.
+    func port(for headset: String?) -> String? {
+        try? prepare()
+        return ports.first { $0.uid == headset }?.uid ?? session.availableInputs?.first { $0.portType == .builtInMic }?.uid
+    }
+
     var input: String? { session.currentRoute.inputs.first?.uid }
 
     /// iOS lists headsets only in this category.
@@ -73,7 +79,7 @@ final class GlassesMicrophone: MicrophoneInput {
         try? session.setPrefersNoInterruptionsFromSystemAlerts(true) // a call that only rings does not stop the sound
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         try session.setActive(true)
-        let port = ports.first { $0.uid == id }
+        let port = (session.availableInputs ?? []).first { $0.uid == id }
         if id != nil, port == nil { throw Problem.notConnected }
         try session.setPreferredInput(port)
         if let id { chosen = id }

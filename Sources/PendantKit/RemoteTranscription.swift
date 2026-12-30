@@ -118,12 +118,40 @@ enum WAVSlicer {
 
 /// ElevenLabs Scribe: one request per file, words with times and, with `diarize`, a speaker for each word.
 public struct ElevenLabsTranscriber: RemoteTranscriber {
+    /// A job retains exactly the saved credential and model the owner authorized.
+    public struct Permission: Equatable, Sendable {
+        public let key: String
+        public let model: String
+
+        public init?(online: Bool, acknowledged: Bool, savedKey: String, model: String) {
+            let key = savedKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard online, acknowledged, !key.isEmpty, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            self.key = key
+            self.model = model
+        }
+
+        public func require(_ current: Permission?) throws {
+            guard self == current else { throw RecordingAccess.Denied.provider }
+        }
+    }
+
     public static let defaultEndpoint = URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!
     public static let defaultModel = "scribe_v3"
 
     private let apiKey: String
     private let model: String
     private let endpoint: URL
+    private var beforeSend: SendCheck = {}
+
+    public func checking(_ check: @escaping SendCheck) -> Self {
+        var copy = self
+        copy.beforeSend = {
+            try await beforeSend()
+            try await check()
+        }
+        return copy
+    }
+
     private let transport: any UploadTransport
     private let retryDelays: [TimeInterval]
     private let pause: @Sendable (TimeInterval) async -> Void
@@ -182,6 +210,7 @@ public struct ElevenLabsTranscriber: RemoteTranscriber {
     private func send(_ request: URLRequest, file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
         var attempt = 0
         while true {
+            try await beforeSend()
             let failure: RemoteTranscriptionError
             do {
                 // Uploading is most of the wait; keep the last bit for the service's own work.

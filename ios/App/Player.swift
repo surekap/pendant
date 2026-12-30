@@ -237,7 +237,9 @@ extension AppModel {
 
     /// First the saved file, then the Mac, whose sound fits its text exactly. If the Mac is not there: the pages on this iPhone.
     private func sound(of recording: LibraryRecording) async throws -> URL {
-        let cache = AudioCache(folder: Storage.audio)
+        let cache = AudioCache(folder: Storage.audio), own = glasses.recordings.first { $0.id == recording.id }
+        // The same parts give the same sound, so its text fits.
+        if let own, SoundLink.fits(own.audio, recording) { return try await glasses.wav(own, playing: player.file) }
         if let file = cache.saved(recording) { return file }
         var reason = "Link the Mac first."
         if let link = uploader?.link {
@@ -248,6 +250,8 @@ extension AppModel {
                 reason = error.text
             }
         }
+        // With other times, a tap on a line would play another place.
+        if let own, recording.transcriptSegments.isEmpty { return try await glasses.wav(own, playing: player.file) }
         if let ledger {
             let pages = await Task.detached(priority: .userInitiated) { OwnPages.of(recording, in: ledger) }.value
             if let pages { return try await self.export(pages, ledger) }

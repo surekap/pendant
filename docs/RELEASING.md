@@ -39,6 +39,7 @@ Ask the owner before each step that is public: the push, the tag, the release an
 2. **Tests pass.** `swift test` passes on the Mac. The iPhone app builds (`ios/build-app.sh check`). CI on GitHub is green for the commit.
 3. **Versions are set** as described above, in the same commit or just before it.
 4. **No private data.** The commit has no recordings, transcripts, keys, team IDs, personal names or private notes. The `.superpowers` folder never goes into git.
+   - Run `scripts/check-public-copy.sh <folder of the public copy>`. It must find nothing.
 5. **The README is right.** It states what works and what is not tested. The names table matches the code. The install steps work from a fresh clone of the tag.
 6. **Push** the branch `pendant`, and wait for CI.
 7. **Tag** the tested commit with an annotated tag: `git tag -a vX.Y.Z -m "Chinwaggle X.Y.Z"`, and push the tag.
@@ -49,6 +50,17 @@ Ask the owner before each step that is public: the push, the tag, the release an
    - the names that are still "Pendant".
 9. **DMG (only when Developer ID signing works):** `scripts/make-dmg.sh` makes a signed, notarized and stapled DMG. Check it with `spctl -a -vv -t open` and `xcrun stapler validate`, then attach it to the release. Never attach an unsigned or development-signed app.
 10. **Website:** the download buttons on https://chinwaggle.com point to `https://github.com/surekap/pendant/releases/latest`. Change the website only when the download method changes (for example, a DMG or a TestFlight link). The source of the site is in `website/`.
+
+## When the profile of the Mac app ends
+
+Only a Mac app with the iCloud link (`--cloud-profile`) has a profile. A development profile is valid for one year.
+
+- Apple says that an app with a Developer ID profile does not open after the last day of the profile. Expect the same for a development profile.
+- The app warns 60 days before, in the menu bar and in Settings > iPhone. `scripts/build-macos.sh` shows the last day in each build.
+- To renew: make a new profile for the same App ID, then build and install the app with it. The settings and the library stay.
+- If the app does not open any more, install a build without `--cloud-profile`. It has no last day, and it offers only Tailscale. Recordings wait on the iPhone.
+- The certificate can end some weeks before the profile. The renewal then needs a new certificate, which the owner must permit.
+- A Developer ID profile is valid for 18 years. It is the better way when Developer ID is there.
 
 ## Never
 

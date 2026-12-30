@@ -1,5 +1,21 @@
 import AppKit
+import CoreTransferable
+import Domain
+import PendantKit
 import UniformTypeIdentifiers
+
+/// ShareLink can request the payload long after the menu was opened.
+struct SharedRecording: Transferable {
+    let row: LibraryRecording
+    let access: RecordingAccess
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .utf8PlainText) { item in
+            try item.access.require([item.row])
+            return Data(item.row.markdown().utf8)
+        }
+    }
+}
 
 /// Putting text where the user can send or keep it.
 @MainActor
@@ -10,7 +26,7 @@ enum Exporting {
     }
 
     /// Asks where to save, as Markdown or plain text. `text` is given `true` for plain text.
-    static func save(name: String, text: (_ plain: Bool) -> String) {
+    static func save(name: String, text: (_ plain: Bool) throws -> String) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, .plainText]
         panel.showsContentTypes = true

@@ -8,6 +8,8 @@ set -euo pipefail
 #   build-app.sh check                                builds the Release app for an iPhone without a signature
 #
 # Another bundle ID: build-app.sh device <team ID> PENDANT_BUNDLE_ID=<ID>
+# With the iCloud link: build-app.sh device <team ID> --icloud [xcodebuild args]
+#   The App ID needs the rights for iCloud and push. Without this, the app offers only Tailscale.
 # Run scripts/build-opus-ios.sh one time first. The team ID is only an argument: do not write it into a file here.
 # The script sets PENDANT_IOS itself. Do not export it in a shell (see Package.swift).
 
@@ -18,7 +20,7 @@ DERIVED="$ROOT/.build/ios/phone"
 LOG="$ROOT/.build/ios/phone.log"
 RESOLVED=("$ROOT/Package.resolved" "$PROJECT/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
 
-usage() { sed -n '4,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 if [[ ! -f "$ROOT/.build/ios/COpus.xcframework/Info.plist" ]]; then
   echo "error: COpus.xcframework is missing. Run scripts/build-opus-ios.sh first." >&2
@@ -64,6 +66,11 @@ case "${1:-}" in
     [[ $# -ge 2 && "$2" =~ ^[A-Z0-9]{10}$ ]] || usage
     team="$2"
     shift 2
+    if [[ "${1:-}" == --icloud ]]; then
+      shift
+      source "$HERE/cloud-settings.sh"
+      set -- "${CLOUD_SETTINGS[@]}" "$@"
+    fi
     echo "Building the Release app for an iPhone"
     build Release -destination 'generic/platform=iOS' DEVELOPMENT_TEAM="$team" "$@" build
     echo "App: $DERIVED/Build/Products/Release-iphoneos/Pendant.app"

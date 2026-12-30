@@ -34,7 +34,10 @@ public struct PendantStreamSource: StreamSource {
     private var same: (age: TimeInterval, since: Date, pages: Int)?
     private var last: (identity: PendantPageIdentity, end: Date)?
 
-    public init() {}
+    /// Sound from after this time counts as live, also when it comes late: the iPhone was locked, or the connection was away.
+    private let since: Date?
+
+    public init(since: Date? = nil) { self.since = since }
 
     public mutating func take(_ page: PendantPageIngestion, now: Date) -> Result {
         guard let summary = page.summary else { return .nothing }
@@ -54,7 +57,7 @@ public struct PendantStreamSource: StreamSource {
         last = (identity, chunk.end)
         let age = now.timeIntervalSince(chunk.end)
         guard age > -Self.clockDifference, start > Self.firstTime else { return .wrongClock }
-        guard age < LiveLimits.liveAge else { return staysTheSame(age, now) ? .wrongClock : .older(seconds: Int(age)) }
+        guard age < LiveLimits.liveAge || since.map({ chunk.end > $0 }) ?? false else { return staysTheSame(age, now) ? .wrongClock : .older(seconds: Int(age)) }
         same = nil
         guard sent.insert(chunk.number).inserted else { return .nothing }
         if sent.count + silent.count > 1_000 {

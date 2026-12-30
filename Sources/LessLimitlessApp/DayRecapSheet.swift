@@ -17,7 +17,7 @@ struct DayRecapSheet: View {
 
     /// What is worth knowing before writing, or about the recap on screen.
     private var status: String {
-        if summarized == 0 { return "No conversation this day has a summary yet." }
+        if summarized == 0 { return "There are no shareable summaries for this day." }
         var parts = ["Written from the summaries of \(summarized) of \(recordings.count) conversation(s)."]
         if let recap, summarized > recap.sources.count { parts.append("There are newer summaries than this recap.") }
         let destination = settings.summaryPrivacyStatus.text
@@ -30,7 +30,7 @@ struct DayRecapSheet: View {
             Text("Recap for \(day.formatted(date: .complete, time: .omitted))").font(.headline)
             ScrollView {
                 if let recap {
-                    Text(recap.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(recap.text).frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text("No recap yet.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -40,6 +40,7 @@ struct DayRecapSheet: View {
             HStack {
                 if let recap {
                     Button("Copy") {
+                        guard library.dayRecap(for: day) == recap else { self.recap = nil; return }
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(recap.text, forType: .string)
                     }
@@ -53,7 +54,7 @@ struct DayRecapSheet: View {
         }
         .padding()
         .frame(width: 520, height: 460)
-        .task {
+        .task(id: library.recordings) {
             recordings = await library.recordings(on: day)
             recap = library.dayRecap(for: day)
         }

@@ -5,7 +5,7 @@ import UIKit
 import UserNotifications
 
 extension Storage {
-    /// The sound of the glasses. It is not in the folder of the Pendant pages, and no upload looks here.
+    /// The sound of the glasses. It is not in the folder of the Pendant pages. `SoundLink` sends copies to the inbox of the Mac.
     static let glasses = notes.appendingPathComponent("glasses", isDirectory: true)
     /// Files for the player and for sharing. They are copies.
     static let glassesFiles = FileManager.default.temporaryDirectory.appendingPathComponent("glasses-files", isDirectory: true)
@@ -22,7 +22,7 @@ enum GlassesNotice: Equatable {
     var text: String {
         switch self {
         case .none: ""
-        case .needsTheApp: "The glasses recording stopped. Open Chinwaggle to go on."
+        case .needsTheApp: "Your personal note stopped. Open Chinwaggle to go on."
         case .endsAfterPause: Self.ended(.pauseTooLong).text
         case .ended(let reason): Glasses.text(reason) ?? ""
         }
@@ -47,15 +47,17 @@ enum GlassesNotice: Equatable {
 }
 
 /// Records with the glasses, for the screen. `MicrophoneRecorder` decides; this asks the person, and shows it.
-/// The recordings are only on this iPhone.
+/// The recordings stay on this iPhone, also when the Mac has them.
 @MainActor
 final class Glasses: ObservableObject {
-    private static let headsetKey = "Glasses.headset"
+    static let headsetKey = "Glasses.headset"
 
     @Published private(set) var state = MicrophoneRecorder.State.off
     @Published private(set) var seconds: TimeInterval = 0
     @Published private(set) var level: Float = 0
     @Published private(set) var isSilent = false
+    /// The tag of its recordings.
+    static let device = "Glasses"
     var wasHeard: Bool { recorder.wasHeard }
     /// A test: iOS takes the sound as in a phone call.
     static let callModeKey = "Glasses.callMode"
@@ -63,6 +65,10 @@ final class Glasses: ObservableObject {
     /// The person must say which of them are the glasses.
     @Published var choices: [Headset]?
     @Published var problem: String?
+    /// A share or a deletion did not work. It shows on each screen, because the person can be in a search or on a page.
+    @Published var failure: String?
+    /// Recordings whose files are here, and no part of them can be read. They are not in the list.
+    @Published private(set) var unreadable = 0
     /// The share sheet is open with this file.
     @Published var shared: SharedSound?
     /// Its file for the share sheet is being made.
@@ -74,6 +80,20 @@ final class Glasses: ObservableObject {
     var looked: ([SoundRecording], SoundPartStore) -> Void = { _, _ in }
     /// It began or ended.
     var turned: () -> Void = {}
+    /// Before a recording is deleted. After an error, it is not deleted.
+    var willDelete: (UUID) throws -> Void = { _ in }
+    /// The person deleted a recording here.
+    var deleted: () -> Void = {}
+    /// The recording that has no end yet.
+    var running: UUID? { recorder.recording }
+    /// The live text began this note, so its bar and its Stop stand for both.
+    @Published private(set) var isForLive = false
+    /// The note that the last live text came from.
+    private(set) var liveNote: UUID?
+    /// A copy of the sound that the recorder took.
+    var sound: (SoundBuffer) -> Void = { _ in }
+    /// The person deleted this one, here or on the Mac.
+    var goes: (SoundRecording) -> Void = { _ in }
     /// Before the microphone goes on.
     var willStart: () -> Void = {}
 
@@ -99,6 +119,7 @@ final class Glasses: ObservableObject {
         recorder.changed = { [weak self] in self?.show() }
         recorder.closed = { [weak self] in Task { await self?.look() } }
         recorder.note = { [weak self] in self?.note($0) }
+        recorder.copy = { [weak self] sound in DispatchQueue.main.async { MainActor.assumeIsolated { self?.sound(sound) } } } // in order
         (microphone as? GlassesMicrophone)?.note = { [weak self] in self?.note($0) }
     }
 
@@ -118,14 +139,24 @@ final class Glasses: ObservableObject {
 
     private func look() async {
         let store = store
-        let found = await Task.detached(priority: .userInitiated) { store.recordings() }.value
+        let running = recorder.recording
+        let (found, unreadable) = await Task.detached(priority: .userInitiated) {
+            let found = store.recordings(), known = Set(found.map(\.id) + [running].compactMap { $0 })
+            let others = ((try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)) ?? []).compactMap(UUID.init(uuidString:)).filter { !known.contains($0) }
+            return (found, others.count { id in
+                let files = store.files(of: id)
+                return !files.isEmpty && files.allSatisfy { store.part(in: $0, of: id) == nil }
+            })
+        }.value
         recordings = found.filter { $0.id != recorder.recording }
+        self.unreadable = unreadable
         looked(recordings, store)
     }
 
     // MARK: The button
 
-    func press() async {
+    /// `asks`: the screen can ask which headset are the glasses.
+    func press(asks: Bool = true) async {
         guard isOpen, !isOn, !isAsking else { return }
         isAsking = true
         defer { isAsking = false }
@@ -138,7 +169,7 @@ final class Glasses: ObservableObject {
         let connected = (try? microphone.headsets()) ?? []
         if let headset, connected.contains(where: { $0.id == headset.id }) { return begin(headset) }
         microphone.end()
-        if connected.isEmpty { problem = "Connect your glasses in Settings > Bluetooth, and put them on." } else { choices = connected }
+        if connected.isEmpty || !asks { problem = "Connect your glasses in Settings > Bluetooth, and put them on." } else { choices = connected }
     }
 
     func choose(_ headset: Headset) {
@@ -170,6 +201,24 @@ final class Glasses: ObservableObject {
 
     func stop() async { await recorder.stop() }
 
+    /// A note that runs already is used as it is. Nil: a note runs now.
+    func beginForLive() async -> String? {
+        liveNote = nil
+        if !isOn {
+            await press(asks: false)
+            guard isOn else { return problem ?? "The glasses are not ready. Try again." }
+            isForLive = true
+        }
+        liveNote = running
+        return nil
+    }
+
+    func endForLive(byPerson: Bool) {
+        guard isForLive else { return }
+        isForLive = false
+        if byPerson { Task { await stop() } }
+    }
+
     func appOpened() { recorder.appOpened() }
 
     private func show() {
@@ -180,6 +229,7 @@ final class Glasses: ObservableObject {
         if isSilent != recorder.isSilent { isSilent = recorder.isSilent }
         if let text = recorder.lastEnd.flatMap(Self.text) { if !isOn, problem != text { problem = text } }
         guard old != state else { return }
+        if state == .off { isForLive = false }
         if old == .off || state == .off { turned() }
         if (old == .starting && state == .recording) || state == .off { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         let new: GlassesNotice? = switch state {
@@ -223,25 +273,47 @@ final class Glasses: ObservableObject {
     }
 
     /// Opens the share sheet with the sound.
-    func share(_ recording: SoundRecording, playing: URL?) async {
-        guard preparing == nil else { return }
+    func share(_ recording: SoundRecording, playing: URL?, allowed: () -> Bool) async {
+        guard allowed(), preparing == nil else { return }
         preparing = recording.id
         defer { preparing = nil }
-        do { shared = SharedSound(file: try await wav(recording, playing: playing)) } catch {
-            problem = (error as? PlayerProblem)?.text ?? "The sound of this recording cannot be shared."
+        do {
+            let file = try await wav(recording, playing: playing)
+            guard allowed() else { return }
+            shared = SharedSound(file: file)
+        } catch {
+            failure = (error as? PlayerProblem)?.text ?? "The sound of this recording cannot be shared."
         }
     }
 
-    /// The person was asked. This is the only copy.
+    /// A person deleted these on the Mac. Many of them were never here.
+    func deletedOnTheMac(_ ids: Set<UUID>) async {
+        let store = store, running = running
+        recordings.filter { ids.contains($0.id) }.forEach(goes)
+        let done = await Task.detached(priority: .userInitiated) {
+            ids.filter { $0 != running && !store.files(of: $0).isEmpty }.map { (try? store.delete($0)) != nil }
+        }.value
+        guard !done.isEmpty else { return }
+        note("glasses: recordings were deleted on the Mac=\(done.count) ok=\(!done.contains(false))")
+        await look()
+    }
+
+    /// The person was asked. This can be the only copy.
     func delete(_ recording: SoundRecording) async {
+        do { try willDelete(recording.id) } catch {
+            note("glasses: a deletion could not be noted: \(ErrorKind.name(error))")
+            failure = "The recording could not be deleted. Look at the free space, and try again."
+            return
+        }
         let store = store
         let isDone = await Task.detached(priority: .userInitiated) {
             try? FileManager.default.removeItem(at: Storage.glassesFiles.appendingPathComponent(Self.fileName(recording.start)))
             return (try? store.delete(recording.id)) != nil
         }.value
-        if !isDone { problem = "The recording could not be deleted. Try again." }
+        if isDone { goes(recording) } else { failure = "The recording could not be deleted. Try again." }
         note("glasses: a recording was deleted by the person ok=\(isDone)")
         await look()
+        deleted()
     }
 
     // MARK: Texts
@@ -250,7 +322,7 @@ final class Glasses: ObservableObject {
         switch state {
         case .off: "Off"
         case .starting: "Connecting to the glasses"
-        case .recording: !isSilent ? "Recording with the glasses" : wasHeard ? "Nothing heard for some seconds" : "No sound from the glasses"
+        case .recording: !isSilent ? "Recording a personal note" : wasHeard ? "Nothing heard for some seconds" : "No sound from the glasses"
         case .paused(.notConnected): "Paused: the glasses are not connected"
         case .paused(.interrupted): "Paused: a call or another app has the microphone"
         case .paused(.needsTheApp): "Paused: open Chinwaggle to go on"
@@ -263,7 +335,7 @@ final class Glasses: ObservableObject {
         case .noHeadset: "Connect your glasses in Settings > Bluetooth, and put them on."
         case .notTheHeadset: "The iPhone did not use the microphone of the glasses, so nothing was recorded. Try again."
         case .refused: "The iPhone did not give the microphone. Is there a call? Try again after it."
-        case .pauseTooLong: "The glasses recording ended after a pause of 10 minutes. The sound before it is saved."
+        case .pauseTooLong: "Your personal note ended after a pause of 10 minutes. The sound before it is saved."
         case .noSpace: "The iPhone has less than 1 GB of free space, so the glasses do not record. What was recorded is saved."
         case .cannotSave: "The sound of the glasses could not be saved, so the recording ended. The parts before it are saved."
         }

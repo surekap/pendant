@@ -20,7 +20,7 @@ public struct DeletedPage: Hashable, Sendable {
 /// another hash is new audio, not the deleted page.
 ///
 /// The old file is a plain list with one page key for each deleted encounter. Such a key counts as one single page.
-/// A file that cannot be read is never overwritten: it is kept under another name (`damagedFile`), and the list starts empty.
+/// Unreadable history stays in place. Imports and mutations must wait for recovery.
 public struct DeletedEncounterRegistry: Equatable, Sendable {
     private struct Stored: Codable {
         /// The pages of one burst, each as [sequence, page index, time in milliseconds or -1].
@@ -41,17 +41,19 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     /// In the library folder.
     public static let fileName = "deleted-pendant-encounters.json"
 
-    private let file: GuardedFile
+    private var file: HistoryFile
     /// Keys of the old format.
     public private(set) var oldKeys: Set<String> = []
     /// More than one for a number that was used again, and deleted again. Ordered by hash.
     private var noted: [PendantPageIdentity: [DeletedPage]] = [:]
-    public var damagedFile: URL? { file.damagedCopy }
+    public var damagedFile: URL? { file.damagedFile }
+    public var historyProblem: HistoryProblem? { file.problem }
+    public func validateHistory() throws { try file.validate() }
 
     public init(fileURL: URL) {
         var old: Set<String> = []
         var known: [PendantPageIdentity: [DeletedPage]] = [:]
-        file = GuardedFile(fileURL) { data in (old, known) = try Self.read(data) }
+        file = HistoryFile(fileURL) { data in (old, known) = try Self.read(data) }
         oldKeys = old
         noted = known
     }
@@ -62,10 +64,11 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     private static func read(_ data: Data) throws -> (oldKeys: Set<String>, pages: [PendantPageIdentity: [DeletedPage]]) {
         if let keys = try? JSONDecoder().decode([String].self, from: data) { return (Set(keys), [:]) }
         let stored = try JSONDecoder().decode(Stored.self, from: data)
+        guard stored.version == 2 else { throw HistoryProblem.unsupportedVersion }
         var pages: [PendantPageIdentity: [DeletedPage]] = [:]
         for burst in stored.bursts {
             for (index, page) in burst.pages.enumerated() {
-                guard stored.version == 2, page.count == 3, burst.hashes.map({ $0.count == burst.pages.count }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
+                guard page.count == 3, burst.hashes.map({ $0.count == burst.pages.count }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
                 let identity = PendantPageIdentity(deviceID: burst.device, sessionID: burst.session, runID: burst.run,
                                                    sequence: Int(page[0]), pageIndex: Int(page[1]))
                 let hash = burst.hashes.flatMap { $0[index].isEmpty ? nil : $0[index] }
@@ -98,6 +101,7 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
     /// be saved it throws, and nothing is added.
     @discardableResult
     public mutating func insert(_ pages: [DeletedPage]) throws -> [DeletedPage] {
+        try validateHistory()
         let added = pages.filter { page in
             !(noted[page.identity]?.contains { $0.rawPageHash == nil || page.rawPageHash == nil || $0.rawPageHash == page.rawPageHash } ?? false)
         }
@@ -135,6 +139,59 @@ public struct DeletedEncounterRegistry: Equatable, Sendable {
         }
         try file.write(JSONEncoder().encode(Stored(keys: oldKeys.sorted(), bursts: bursts)))
         noted = updated
+    }
+}
+
+public enum HistoryProblem: Error, Sendable {
+    case unreadable, corrupt, unsupportedVersion, missingPrimary, changed
+}
+
+/// Deletions and cuts cannot be reconstructed from the raw pages. Never rename an unreadable
+/// history away or treat a missing primary with a recovery copy as a fresh library.
+struct HistoryFile: Sendable {
+    let url: URL
+    private(set) var problem: HistoryProblem?
+    var damagedFile: URL? { problem == nil ? nil : url }
+    private var snapshot: Data?
+    private var backup: URL { url.appendingPathExtension("backup") }
+
+    init(_ url: URL, read: (Data) throws -> Void) {
+        self.url = url
+        do {
+            snapshot = try current()
+            if let snapshot { try read(snapshot) }
+        } catch let issue as HistoryProblem { problem = issue }
+        catch { problem = snapshot == nil ? .unreadable : .corrupt }
+    }
+
+    private func current() throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            let folder = url.deletingLastPathComponent()
+            let files: [String]
+            do { files = try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+            let prefix = url.deletingPathExtension().lastPathComponent + ".damaged-"
+            guard !files.contains(url.lastPathComponent), !files.contains(backup.lastPathComponent),
+                  !files.contains(where: { $0.hasPrefix(prefix) }) else {
+                throw HistoryProblem.missingPrimary
+            }
+            return nil
+        }
+    }
+
+    func validate() throws {
+        if let problem { throw problem }
+        guard try current() == snapshot else { throw HistoryProblem.changed }
+    }
+
+    mutating func write(_ data: Data) throws {
+        try validate()
+        // Keep the last committed version for manual recovery. Never silently roll back a deletion.
+        if let snapshot { try snapshot.write(to: backup, options: .atomic) }
+        try data.write(to: url, options: .atomic)
+        snapshot = data
+        try? data.write(to: backup, options: .atomic)
     }
 }
 

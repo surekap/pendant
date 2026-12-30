@@ -1,4 +1,5 @@
 import AppKit
+import ChinwaggleUI
 import PendantKit
 import SwiftUI
 
@@ -17,10 +18,20 @@ struct MenuBarIcon: View {
         return image
     }()
 
+    /// Wag in the colour of the menu bar, for the states in which all is well. The other states keep their system symbols.
+    private static let wag: NSImage = {
+        let renderer = ImageRenderer(content: WagGlyph().fill(.black).frame(width: 19.2, height: 16))
+        renderer.scale = 3
+        let image = renderer.nsImage ?? NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: nil) ?? NSImage()
+        image.size = NSSize(width: 19.2, height: 16)
+        image.isTemplate = true
+        return image
+    }()
+
     private var isLive: Bool { live.scribe.state == .live }
-    private var symbol: String {
+    private var symbol: String? {
         switch model.status {
-        case .connected, .phoneCollects: "waveform.circle.fill"
+        case .connected, .phoneCollects: nil
         case .syncing: "arrow.triangle.2.circlepath.circle.fill"
         case .outOfRange, .disconnected, .bluetoothNotUsed: "antenna.radiowaves.left.and.right.slash"
         case .problem: "exclamationmark.triangle.fill"
@@ -28,7 +39,7 @@ struct MenuBarIcon: View {
     }
 
     var body: some View {
-        (isLive ? Image(nsImage: Self.redDot) : Image(systemName: symbol))
+        (isLive ? Image(nsImage: Self.redDot) : symbol.map { Image(systemName: $0) } ?? Image(nsImage: Self.wag))
             .accessibilityLabel(isLive ? "Live audio arrives" : model.status.accessibilityLabel)
             // The icon exists from launch, so the Dock icon can open the window through this.
             .onAppear {
@@ -58,8 +69,8 @@ struct MenuBarView: View {
         let now = Date()
         Group {
             if live.scribe.session != nil {
-                Button("Show live text") { navigation.destination = .live; MainWindow.open(openWindow) }
-                Button("Stop live") { live.stop() }
+                Button("Show live text", systemImage: "text.bubble") { navigation.destination = .live; MainWindow.open(openWindow) }
+                Button("Stop live", systemImage: "stop.circle") { live.stop() }
                 Divider()
             }
             Text(MenuLines.pendant(status: model.status, isSetUp: client.hasRememberedPendant, batteryPercent: client.batteryPercent))
@@ -72,13 +83,13 @@ struct MenuBarView: View {
             if let request = gateway.request { Button("“\(request.name)” waits for your answer…") { gateway.review() } }
             Divider()
             if phone.collector == .mac {
-                Button("Sync now") { background.syncNow() }
+                Button("Sync now", systemImage: "arrow.triangle.2.circlepath") { background.syncNow() }
                     .disabled(!SyncNowPolicy.isEnabled(isReady: client.state == .ready, isSyncing: sync.isSyncing))
             }
-            Button("Open library") { MainWindow.open(openWindow) }
+            Button("Open library", systemImage: "books.vertical") { MainWindow.open(openWindow) }
             loginItemRow
             Divider()
-            Button("Quit") { NSApplication.shared.terminate(nil) }
+            Button("Quit", systemImage: "power") { NSApplication.shared.terminate(nil) }
         }
     }
 

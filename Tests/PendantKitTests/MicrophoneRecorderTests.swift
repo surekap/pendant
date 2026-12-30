@@ -91,6 +91,30 @@ final class MicrophoneRecorderTests: XCTestCase {
         XCTAssertTrue(try only().isClosed)
     }
 
+    private final class Copies: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [SoundBuffer] = []
+        var seconds: TimeInterval { lock.withLock { all.reduce(0) { $0 + $1.seconds } } }
+        func add(_ one: SoundBuffer) { lock.withLock { all.append(one) } }
+    }
+
+    /// The live text gets the sound of the recording and no other: not of another input, and not of a pause.
+    func testTheCopyIsTheSoundThatIsSaved() async throws {
+        let copies = Copies()
+        recorder.copy = { copies.add($0) }
+        await start()
+        microphone.play(2)
+        await look()
+        microphone.play(0.5, from: "iPhone")
+        await look()
+        XCTAssertEqual(recorder.state, .paused(.notConnected))
+        microphone.play(1)
+        await look()
+        await recorder.stop()
+        XCTAssertGreaterThan(copies.seconds, 2.5)
+        XCTAssertEqual(copies.seconds, try only().audio, accuracy: 0.001)
+    }
+
     func testNothingIsStoredBeforeTheRouteSettled() async throws {
         microphone.routesAtOnce = false
         recorder.start("glasses")

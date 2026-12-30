@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Only for builds with the iCloud link: ios/build-app.sh device <team ID> --icloud -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The same iCloud as TestFlight and the Mac app. -->
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>Production</string>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>$(PENDANT_CLOUD_CONTAINER)</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<!-- The first one is where the app keeps its own items, as before: the link code must stay readable. -->
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<string>$(PENDANT_CLOUD_KEYCHAIN_GROUP)</string>
+	</array>
+</dict>
+</plist>

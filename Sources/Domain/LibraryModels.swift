@@ -103,6 +103,9 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// When the labels of the speakers last changed their meaning: after that, "Speaker 1" can be another person. Nil: not
     /// since the first transcript, or not known in an older library.
     public var speakersChangedAt: Date?
+    /// What recorded it, for the tag: "Plaud", "Glasses". Only for the source `imported`. It is only shown, and an older app
+    /// removes it when it saves the library. Use `deviceName`.
+    public var device: String?
 
     public init(
         id: UUID = UUID(),
@@ -132,7 +135,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         language: String? = nil,
         pendantEncounterKey: String? = nil,
         audioChangedAt: Date? = nil,
-        speakersChangedAt: Date? = nil
+        speakersChangedAt: Date? = nil,
+        device: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -162,11 +166,12 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
         self.pendantEncounterKey = pendantEncounterKey
         self.audioChangedAt = audioChangedAt
         self.speakersChangedAt = speakersChangedAt
+        self.device = device
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, source, mediaRelativePath, startedAt, endedAt, createdAt, updatedAt
-        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey, audioChangedAt, speakersChangedAt
+        case processingState, notes, tags, transcriptSegments, englishSegments, generatedArtifacts, actionItems, decisions, openQuestions, speakerNames, speakerPrints, guessedSpeakerLabels, hiddenSegmentIDs, clockAnchors, transcribedThrough, skipTranscription, language, pendantEncounterKey, audioChangedAt, speakersChangedAt, device
     }
 
     /// `actionItems` postdates recordings already saved to disk, so it must be
@@ -203,7 +208,8 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
             language: try values.decodeIfPresent(String.self, forKey: .language),
             pendantEncounterKey: try values.decodeIfPresent(String.self, forKey: .pendantEncounterKey),
             audioChangedAt: try values.decodeIfPresent(Date.self, forKey: .audioChangedAt),
-            speakersChangedAt: try values.decodeIfPresent(Date.self, forKey: .speakersChangedAt)
+            speakersChangedAt: try values.decodeIfPresent(Date.self, forKey: .speakersChangedAt),
+            device: try values.decodeIfPresent(String.self, forKey: .device)
         )
     }
 
@@ -284,15 +290,17 @@ public struct LibraryRecording: Identifiable, Codable, Hashable, Sendable {
     /// replace a placeholder, never a rename.
     public var hasGeneratedTitle: Bool {
         title == "Pendant recording" || title == "Mac audio capture" || title.hasSuffix(" capture")
+            || (source == .imported && title == Self.firstTitle(device: deviceName))
     }
 
     /// `date` is the `updatedAt` of this very version. Writing a date to a file and reading it again can change its last bit.
     public func isVersion(of date: Date) -> Bool { abs(updatedAt.timeIntervalSince(date)) < 0.0001 }
 
     /// Nothing in it comes from a person: only what the import, the transcription and the automatic summary put there.
-    /// When in doubt, false. `generatedTitle` is the title that a summary gave it.
-    public func isAsImported(generatedTitle: String?) -> Bool {
-        (title == "Pendant recording" || title == generatedTitle)
+    /// When in doubt, false. `generatedTitle` is the title that a summary gave it, and
+    /// `firstTitle` the one from the import.
+    public func isAsImported(generatedTitle: String?, firstTitle: String = "Pendant recording") -> Bool {
+        (title == firstTitle || title == generatedTitle)
             && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && tags.isEmpty
             && hiddenSegmentIDs.isEmpty && englishSegments.isEmpty && !skipTranscription
             && Set(speakerNames.keys).isSubset(of: guessedSpeakerLabels)

@@ -3,8 +3,7 @@ import Foundation
 import PendantKit
 import Security
 
-/// The addresses on the Mac. The connection is plain HTTP, which is safe only because Tailscale encrypts it. So the link
-/// code accepts only a Tailscale address, the same range as in Info.plist.
+/// Logical endpoints. DirectLink verifies the peer and seals these requests before transport.
 extension PhoneLinkCode {
     private func url(_ path: String) -> URL { URL(string: "http://\(host):\(port)/v1/\(path)")! }
     var hello: URL { url("hello") }
@@ -13,12 +12,16 @@ extension PhoneLinkCode {
     var library: URL { url("library") }
     var changes: URL { url("changes") }
     var live: URL { url("live") }
+    /// The inbox for sound of all devices. An older Mac answers 404.
+    var recordings: URL { url("recordings") }
+    var deleteRecordings: URL { url("recordings/delete") }
+    var importAgain: URL { url("recordings/import-again") }
+    var assistant: URL { url("assistant") }
     func audio(_ recording: UUID) -> URL { url("audio/\(recording.uuidString)") }
 
     func request(_ url: URL, _ method: String = "GET") -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         return request
     }
 }
@@ -62,12 +65,26 @@ enum MacError: Error, Equatable {
     /// The text is for the log and has no address.
     case problem(String)
 
+    /// The Mac is there, also when the answer is an error.
+    var isAnswer: Bool {
+        switch self {
+        case .wrongKey: true
+        case .problem(let kind): ["http-", "other-version", "answer-not-readable"].contains { kind.hasPrefix($0) }
+        }
+    }
+
     /// For the screen.
     var text: String {
         switch self {
         case .wrongKey: "The Mac does not accept the key."
+        case .problem("unverified-mac"): "Could not verify the Mac. Check Tailscale, update both apps and scan the Mac’s code again if needed."
         case .problem("http-503"): "The Mac cannot read its library now."
         case .problem(let kind) where kind.hasPrefix("other-version"): "The Pendant app on the Mac has another version than this app."
+        case .problem("icloud-waits"): "The Mac did not answer through iCloud yet. This can take a while. Nothing is lost."
+        case .problem("icloud-no-key"): "This iPhone did not find your Mac in iCloud yet. The State screen says what is missing."
+        case .problem("icloud-limit"): "Much audio waits in iCloud for the Mac. The rest stays on this iPhone until the Mac takes it."
+        case .problem("icloud-storage-full"): "Your iCloud storage is full. The audio stays on this iPhone."
+        case .problem(let kind) where kind.hasPrefix("icloud-"): "The iCloud link does not work now. It tries again by itself. Nothing is lost."
         case .problem: "The Mac does not answer. Is Tailscale on, and is the Mac awake?"
         }
     }
@@ -84,12 +101,18 @@ struct MacClient: Sendable {
         return URLSession(configuration: settings)
     }()
 
-    init(_ link: PhoneLinkCode, session: URLSession? = nil) { (self.link, self.session) = (link, session ?? Self.shared) }
+    init(_ link: PhoneLinkCode, session: URLSession? = nil) { (self.link, self.session) = (link, session ?? (link.isICloud ? CloudRequests.session : Self.shared)) }
 
     private func ask(_ request: URLRequest, body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
         let data: Data, response: URLResponse
         do {
-            (data, response) = if let body { try await session.upload(for: request, from: body) } else { try await session.data(for: request) }
+            if link.isICloud {
+                (data, response) = if let body { try await session.upload(for: request, from: body) } else { try await session.data(for: request) }
+            } else {
+                (data, response) = try await DirectLink(link).exchange(request, body: body ?? Data(), session: session)
+            }
+        } catch URLError.serverCertificateUntrusted {
+            throw MacError.problem("unverified-mac")
         } catch {
             throw MacError.problem(ErrorKind.name(error))
         }
@@ -152,10 +175,49 @@ struct MacClient: Sendable {
         return try Self.decode([ChangeAnswer].self, data)
     }
 
+    /// What the inbox of the Mac has. Nil when this Mac has no inbox.
+    func recordingStates() async throws -> [RecordingState]? {
+        do {
+            return try Self.decode(RecordingStates.self, await ask(link.request(link.recordings)).0).recordings
+        } catch MacError.problem("http-404") { return nil }
+    }
+
+    /// What the person ticked on the Mac for the assistant. Nil when that Mac app is older.
+    func assistantOffer() async throws -> AssistantOffer? {
+        do { return try Self.decode(AssistantOffer.self, await ask(link.request(link.assistant)).0) } catch MacError.problem("http-404") { return nil }
+    }
+
+    /// False when this Mac has no inbox.
+    func deleteRecordings(_ ids: Set<UUID>) async throws -> Bool { try await post(ids, to: link.deleteRecordings) }
+    /// For recordings whose rows are gone without a deletion.
+    func importAgain(_ ids: Set<UUID>) async throws -> Bool { try await post(ids, to: link.importAgain) }
+
+    private func post(_ ids: Set<UUID>, to url: URL) async throws -> Bool {
+        var request = link.request(url, "POST")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            // Only 200 says that the Mac has it on the disk.
+            let status = try await ask(request, body: try PhoneLink.encoder.encode(RecordingIDs(ids: ids.sorted { $0.uuidString < $1.uuidString }))).1.statusCode
+            guard status == 200 else { throw MacError.problem("http-\(status)") }
+            return true
+        } catch MacError.problem("http-404") { return false }
+    }
+
     /// A temporary file. Nil when the Mac has no audio for this recording. The Mac can need minutes to prepare a long one.
     func audio(_ recording: UUID) async throws -> URL? {
         var request = link.request(link.audio(recording))
         request.timeoutInterval = 600
+        if !link.isICloud {
+            do {
+                let (data, response) = try await ask(request)
+                guard response.expectedContentLength < 0 || Int64(data.count) == response.expectedContentLength else {
+                    throw MacError.problem("audio-cut-off")
+                }
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try data.write(to: file, options: .atomic)
+                return file
+            } catch MacError.problem("http-404") { return nil }
+        }
         let file: URL, response: URLResponse
         do {
             (file, response) = try await session.download(for: request)

@@ -83,10 +83,12 @@ public struct LiveTextStore: Sendable {
     }
 
     private static func end(_ recording: LibraryRecording) -> Date { recording.startedAt.addingTimeInterval(recording.duration ?? 0) }
+    /// Glasses and files can have the same time as the Pendant, but not its sound.
+    private static func isOtherDevice(_ recording: LibraryRecording) -> Bool { if case .imported = recording.source { true } else { false } }
     private static func covers(_ recording: LibraryRecording, _ line: LiveLine) -> Bool {
-        line.start >= recording.startedAt.addingTimeInterval(-slack) && line.end <= end(recording).addingTimeInterval(slack)
+        !isOtherDevice(recording) && line.start >= recording.startedAt.addingTimeInterval(-slack) && line.end <= end(recording).addingTimeInterval(slack)
     }
     static func touches(_ recording: LibraryRecording, _ line: LiveLine) -> Bool {
-        line.start < end(recording).addingTimeInterval(slack) && line.end > recording.startedAt.addingTimeInterval(-slack)
+        !isOtherDevice(recording) && line.start < end(recording).addingTimeInterval(slack) && line.end > recording.startedAt.addingTimeInterval(-slack)
     }
 }

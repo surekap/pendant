@@ -37,11 +37,24 @@ public enum TranscriptionPolicy {
         }
     }
 
-    /// The next recording to transcribe in one run of the queue, skipping what this run already tried.
+    /// Shared by the automatic queue and the manual bulk action.
+    public static func eligible(_ row: LibraryRecording, allowingPrivate: Bool, hiddenIDs: Set<UUID> = []) -> Bool {
+        row.mediaRelativePath != nil && !row.skipTranscription
+            && (allowingPrivate || (!row.isPrivate && !hiddenIDs.contains(row.id)))
+    }
+
+    /// The next recording to transcribe in one run of the queue: the one that started last, so that a new recording does
+    /// not wait for an old backlog. With equal times, the first in the list. It skips what this run already tried.
     /// Without that, a recording that cannot be saved would be picked again for ever.
-    public static func next(in recordings: [LibraryRecording], tried: Set<Attempt>) -> LibraryRecording? {
-        recordings.first {
-            $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription && !tried.contains(Attempt($0))
+    public static func next(
+        in recordings: [LibraryRecording], tried: Set<Attempt>, allowingPrivate: Bool = true, hiddenIDs: Set<UUID> = []
+    ) -> LibraryRecording? {
+        var newest: LibraryRecording?
+        for recording in recordings where recording.processingState == .captured && !tried.contains(Attempt(recording)) {
+            guard eligible(recording, allowingPrivate: allowingPrivate, hiddenIDs: hiddenIDs) else { continue }
+            if let found = newest, recording.startedAt <= found.startedAt { continue }
+            newest = recording
         }
+        return newest
     }
 }

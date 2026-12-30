@@ -60,7 +60,7 @@ enum TimedNotice: String, CaseIterable {
         switch self {
         case .noCopy: "Nothing came from the Pendant for 24 hours. Is it charged, and near the iPhone? Open the app to see its state."
         case .macAway: "Audio waits for the Mac for 24 hours. Is Tailscale on, is the Mac awake, and has it free space? The audio is safe on this iPhone."
-        case .bluetoothOff: "Bluetooth is off for an hour, so nothing is collected from the Pendant. Turn it on."
+        case .bluetoothOff: "The app sees no Bluetooth for an hour, so nothing is collected from the Pendant. If Bluetooth is on, close Chinwaggle in the app switcher and open it again. If it is off, turn it on."
         case .signature: "This app works only until \(signature?.end.formatted(.dateTime.day().month(.wide)) ?? "soon"). Install it again from the Mac before that."
         }
     }

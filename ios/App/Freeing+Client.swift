@@ -23,7 +23,9 @@ extension AppModel {
     var showsCheckpoints: Bool { CheckpointRule.isOn(freeing: wantsFreeing, testPassed: checkpointTestPassed, isStopped: isShownAsStopped) }
 
     /// This read asks for the result of a command that was cut off. If the note is still there after it, that is a problem.
-    func readBegins() { checkpointWasCut = false }
+    func readBegins() {
+        checkpointWasCut = false
+    }
 
     /// `outcome` is the one of `PendantCheckpoint`.
     func checkpointEnded(_ outcome: String) {
@@ -110,6 +112,12 @@ extension AppModel {
 
     // MARK: The test
 
+    /// Asked again just before the command, so a test that already runs stops too.
+    /// Only the hash of the Mac counts here, never the rule for a long trip.
+    func gateOfTests(_ confirmed: @escaping @MainActor (PendantPageIdentity) -> String?) -> @MainActor (PendantPageIdentity, String) -> Bool {
+        { [weak self] page, hash in self != nil && confirmed(page) == hash }
+    }
+
     /// One use of the launch argument, or one press of the button, gives one test.
     func askForFreeTest(_ pages: Int, byPerson: Bool) {
         let request = FreeingTestRequest(pages: pages, asked: .now, isByPerson: byPerson)
@@ -154,8 +162,8 @@ extension AppModel {
             freeTest = nil
             freeTestWaits = nil
             journal.note("free test start pages-asked=\(request.pages) oldest=\(oldest) through=\(last) on-pendant=\(used)")
-            // Only the hash of the Mac counts here, never the rule for a long trip.
-            let result = await collector.testFreeing(through: last) { [weak self] page, hash in self?.freeing.isOn == false && uploader.confirmedHash(page) == hash }
+            let gate = gateOfTests(uploader.confirmedHash)
+            let result = await collector.testFreeing(through: last) { [weak self] page, hash in self?.freeing.isOn == false && gate(page, hash) }
             guard let result else { return journal.note("free test did not run: the Pendant was being read") }
             if result.sent { freeingTestPassed = result.wentAsAsked }
             func text(_ value: Int?) -> String { value.map(String.init) ?? "unknown" }
@@ -211,8 +219,7 @@ extension AppModel {
 
     private func runCopyTest(_ collector: Collector, _ uploader: Uploader, onPendant used: Int) async {
         journal.note("copy test start pages-asked=\(FreeingTestPlan.usual) on-pendant=\(used)")
-        // Only the hash of the Mac counts here, never the rule for a long trip.
-        let result = await collector.testDuringCopy(pages: FreeingTestPlan.usual) { page, hash in uploader.confirmedHash(page) == hash }
+        let result = await collector.testDuringCopy(pages: FreeingTestPlan.usual, mayFree: gateOfTests(uploader.confirmedHash))
         guard let result else { return } // another read was faster, and the test waits for its end
         setCopyTest(nil)
         if result.sent { checkpointTestPassed = result.wentAsAsked }

@@ -69,11 +69,17 @@ final class LibraryController: ObservableObject {
     private let rootURL: URL
     private let store: LocalLibraryStore?
     private var deletedEncounters: DeletedEncounterRegistry
+    /// Sound of all other devices. The Pendant has its page vault.
+    let inbox: RecordingInbox
+    private lazy var inboxImport: InboxImport? = store.flatMap { store in phoneChanges.map { InboxImport(inbox: inbox, store: store, log: $0) } }
+    /// Recordings that got more sound after a person changed them.
+    @Published private(set) var moreSound: Set<UUID> = []
 
     init() {
         // LESSLIMITLESS_LIBRARY: use another folder, for screenshots and tests, so the real library is never touched.
         let root = AppIdentity.libraryRoot()
         rootURL = root
+        inbox = RecordingInbox(libraryFolder: root)
         ownerProfile = OwnerProfile.load(root: root)
         deletedEncounters = DeletedEncounterRegistry(fileURL: root.appendingPathComponent(DeletedEncounterRegistry.fileName))
         do { store = try LocalLibraryStore(rootURL: root) }
@@ -82,16 +88,19 @@ final class LibraryController: ObservableObject {
         if store != nil { watchLibraryDirectory() }
         Task.detached(priority: .utility) { LocalTranscriptionEngine.removeAbandonedFolders() }
         startup = Task {
+            if await store?.cleanupPending == true {
+                notice = "Audio cleanup is pending. Check disk permissions and reopen Chinwaggle to retry."
+            }
             await reload()
             await recoverInterruptedWork()
         }
     }
 
-    /// Says once that a file was damaged. The file is kept under another name, so the next load finds nothing wrong.
+    /// Keep the warning across launches until the original history has been restored.
     private func noteDamagedFiles(_ files: [URL?]) {
         let names = files.compactMap { $0?.lastPathComponent }
         guard !names.isEmpty else { return }
-        notice = "A file of the library could not be read. It was kept as \(names.joined(separator: " and ")), and Pendant goes on with an empty list. Deleted recordings that are still on the Pendant can come back, and cuts and merges can be undone by the next sync."
+        notice = "A file of the library could not be read. Pendant import and cleanup are paused. Restore \(names.joined(separator: " and ")) from a trusted backup and reopen Chinwaggle."
     }
 
     /// Returns when no import, delete, cut or merge is running.
@@ -102,7 +111,8 @@ final class LibraryController: ObservableObject {
     /// What decides which pages belong to which recording, as it is now.
     private func libraryPages(encounterGapMilliseconds: UInt64) async -> PendantLibraryPages {
         let boundaries = ConversationBoundaries(fileURL: boundariesURL)
-        noteDamagedFiles([boundaries.damagedFile])
+        let historyOK = (try? deletedEncounters.validateHistory()) != nil
+        noteDamagedFiles([historyOK ? nil : rootURL.appendingPathComponent(DeletedEncounterRegistry.fileName), boundaries.damagedFile])
         return PendantLibraryPages(vaultRootURL: vaultRootURL, encounterGapMilliseconds: encounterGapMilliseconds, boundaries: boundaries,
                                    deleted: deletedEncounters, library: await store?.recordings() ?? [])
     }
@@ -219,9 +229,9 @@ final class LibraryController: ObservableObject {
     /// nothing is running, so put those back in the queue.
     private func recoverInterruptedWork() async {
         guard let store else { return }
-        for recording in recordings where recording.processingState == .processing {
-            _ = try? await store.update(id: recording.id) { $0.processingState = .captured }
-        }
+        let ids = recordings.filter { $0.processingState == .processing }.map(\.id)
+        do { try await store.requeue(.interrupted, candidates: ids) }
+        catch { errorMessage = "Could not restore interrupted transcriptions." }
         await reload()
     }
 
@@ -232,15 +242,43 @@ final class LibraryController: ObservableObject {
     var isOpen: Bool { store != nil }
     func allRecordings() async -> [LibraryRecording] { await store?.recordings() ?? [] }
 
-    /// Every conversation that started on `day`.
-    func recordings(on day: Date) async -> [LibraryRecording] {
-        await allRecordings().filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) }
+    var access: RecordingAccess { RecordingAccess(root: rootURL) }
+    private var hiddenIDs: Set<UUID> = []
+    func shareVisible(_ row: LibraryRecording) -> Bool { !row.isPrivate && !hiddenIDs.contains(row.id) }
+
+    func canShare(_ rows: [LibraryRecording]) -> Bool {
+        do {
+            try access.require(rows)
+            return true
+        } catch {
+            notice = error.localizedDescription
+            return false
+        }
     }
 
-    func dayRecap(for day: Date) -> DayRecap? { DayRecap.load(for: day, in: recapDirectory) }
+    func protectedBackend(_ backend: any SummaryBackend, for rows: [LibraryRecording]) -> any SummaryBackend {
+        if backend is AppleIntelligenceBackend { return backend }
+        return backend.checking { [access] in try access.require(rows) }
+    }
+
+    /// Recaps are shareable, even when generated locally.
+    func recordings(on day: Date) async -> [LibraryRecording] {
+        ((try? access.shareable()) ?? []).filter { Calendar.current.isDate($0.startedAt, inSameDayAs: day) }
+    }
+
+    func dayRecap(for day: Date) -> DayRecap? {
+        guard let recap = DayRecap.load(for: day, in: recapDirectory), let rows = try? access.shareable(),
+              recap.isCurrent(in: rows) else { return nil }
+        return recap
+    }
 
     func writeDayRecap(for day: Date, backend: any SummaryBackend) async throws -> DayRecap? {
-        let recap = try await DayRecap.write(await recordings(on: day), backend: backend)
+        let rows = await recordings(on: day).filter { $0.latestSummary != nil }
+        let recap = try await DayRecap.write(rows, backend: protectedBackend(backend, for: rows))
+        if let recap {
+            try access.require(rows)
+            guard recap.isCurrent(in: try access.shareable()) else { throw LocalLibraryStore.StaleResult() }
+        }
         try recap?.save(for: day, in: recapDirectory)
         // Drops it again if one of its conversations was deleted while it was being written.
         await reload()
@@ -250,7 +288,8 @@ final class LibraryController: ObservableObject {
     func reload() async {
         guard let store else { hasLoaded = true; return }
         recordings = await store.recordings()
-        DayRecap.prune(in: recapDirectory, keeping: recordings)
+        hiddenIDs = (try? access.hiddenIDs(in: recordings)) ?? Set(recordings.map(\.id))
+        DayRecap.prune(in: recapDirectory, keeping: recordings.filter(shareVisible))
         hasLoaded = true
     }
 
@@ -355,12 +394,20 @@ final class LibraryController: ObservableObject {
         let activity = begin(.deleting, recording: part == .audioOnly ? ids.first : nil)
         var pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let before = pages
-        let result = await Task.detached(priority: .userInitiated) {
-            await RecordingDeletion(store: store).delete(ids, part: part, expecting: expecting, shown: shown, deleted: before.deleted, pipeline: try? before.pipeline())
+        // A recording from the inbox gets its mark first, so that parts that come later cannot bring it back.
+        let imported = Set(before.library.filter { if case .imported = $0.source { true } else { false } }.map(\.id))
+        let marks = await inboxImport?.beginDeletion(ids.filter(imported.contains), as: part == .recording ? .deleted : .textOnly)
+        let failed = marks?.failed ?? [], allowed = ids.filter { !failed.contains($0) }
+        var result = await Task.detached(priority: .userInitiated) {
+            await RecordingDeletion(store: store).delete(allowed, part: part, expecting: expecting, shown: shown, deleted: before.deleted, pipeline: try? before.pipeline())
         }.value
+        var left: Set<UUID> = []
+        if let marks { left = await inboxImport?.endDeletion(marks, done: result.report.done) ?? [] }
+        result.report.failed += ids.filter(failed.contains)
         deletedEncounters = result.deleted
         isChangingPages = false
         if let message = result.report.message(for: part) { errorMessage = message; notice = message }
+        if !left.isEmpty { errorMessage = "The disk did not take the change, so Chinwaggle will complete this deletion later" }
         if part == .recording { onDeleted?(before.library.filter { result.report.done.contains($0.id) }) }
         await reload()
         // The rows are gone now. Removing the pages from the raw vault takes seconds, so it goes on behind them, shown
@@ -387,6 +434,7 @@ final class LibraryController: ObservableObject {
     func mediaURL(for recording: LibraryRecording) async -> URL? {
         guard let store, let url = try? await store.mediaURL(for: recording) else { return nil }
         if !FileManager.default.fileExists(atPath: url.path) {
+            if let path = recording.mediaRelativePath, Self.isInboxAudio(path) { return await rebuildInboxAudio(path, for: recording.id) ? url : nil }
             guard case .pendant = recording.source, await rebuildPendantAudio(at: url, for: recording.id, encounterKey: recording.pendantEncounterKey) else { return nil }
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
@@ -414,9 +462,108 @@ final class LibraryController: ObservableObject {
         return done
     }
 
+    private static func isInboxAudio(_ path: String) -> Bool { path.hasPrefix(RecordingInbox.audioFolderName + "/") }
+
+    private func rebuildInboxAudio(_ path: String, for id: UUID) async -> Bool {
+        if let running = audioBuilds[path] { return await running.value }
+        let build = Task { @MainActor () -> Bool in
+            let activity = begin(.preparingAudio, recording: id)
+            defer { end(activity); audioBuilds[path] = nil }
+            return (try? await inbox.makeAudioAgain(of: id, path: path)) != nil
+        }
+        audioBuilds[path] = build
+        let done = await build.value
+        if !done { errorMessage = "Could not make this recording's audio from its stored parts" }
+        return done
+    }
+
+    /// The same for the sound of the inbox, with a limit of its own.
+    private func pruneInboxAudio() async {
+        guard let removable = try? await inbox.removableAudio() else { return }
+        let inUse = Set(pathsInTranscription.keys), limit = Self.pendantAudioCacheBytes, root = rootURL
+        await Task.detached(priority: .utility) {
+            let fm = FileManager.default, recent = Date().addingTimeInterval(-600)
+            var entries: [(path: String, bytes: Int64, used: Date)] = removable.compactMap { path in
+                guard let values = try? fm.attributesOfItem(atPath: root.appendingPathComponent(path).path) else { return nil }
+                return (path, (values[.size] as? NSNumber)?.int64Value ?? 0, values[.modificationDate] as? Date ?? .distantPast)
+            }
+            var total = entries.reduce(Int64(0)) { $0 + $1.bytes }
+            entries.sort { $0.used < $1.used }
+            for entry in entries where total > limit && entry.used < recent && !inUse.contains(entry.path) {
+                if (try? fm.removeItem(at: root.appendingPathComponent(entry.path))) != nil { total -= entry.bytes }
+            }
+        }.value
+    }
+
+    /// Puts what came into the inbox into the library. Nil when the library is not open. Never at the same time as a deletion.
+    func importInbox() async -> InboxImport.Result? {
+        await waitForStartup()
+        guard let store, let inboxImport else { return nil }
+        await waitForPageWork(alsoCutting: true)
+        isChangingPages = true
+        let result = await inboxImport.run()
+        isChangingPages = false
+        await inboxChanged(result.oldAudio, in: store)
+        return result
+    }
+
+    /// The sound that came after a person changed the recording. The text is made again; what the person wrote stays.
+    func addMoreSound(to id: UUID, job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
+        guard let store, let inboxImport else { return }
+        await waitForPageWork(alsoCutting: true)
+        isChangingPages = true
+        var old: String?
+        do { old = try await inboxImport.addMoreSound(to: id) } catch { errorMessage = "Could not add the new sound to this recording" }
+        isChangingPages = false
+        await inboxChanged([old].compactMap { $0 }, in: store)
+        restartQueue(job: job, summaryBackend: summaryBackend)
+    }
+
+    private func inboxChanged(_ oldAudio: [String], in store: LocalLibraryStore) async {
+        await reload()
+        let current = await store.recordings()
+        for path in oldAudio { removeSupersededExport(path, keeping: current) }
+        moreSound = Set(((try? await inbox.states(rows: Set(current.map(\.id)))) ?? []).filter(\.hasMoreSound).map(\.id))
+    }
+
+    /// What the inbox knows about a file that a person wants to import. Throws when nobody can say it now.
+    func before(_ file: SoundFile) async throws -> ImportDraft.Before {
+        await waitForStartup()
+        guard let store else { throw LocalLibraryStoreError.corruptStore }
+        return ImportDraft.before(try await inbox.state(of: ImportPlan.id(of: file.sha256), rows: Set(store.recordings().map(\.id))), of: file.sha256)
+    }
+
+    /// Into the inbox. `InboxController` brings it into the library.
+    func takeFile(_ url: URL, plan: ImportPlan, again: Bool) async throws {
+        await waitForStartup()
+        guard let store, let inboxImport else { throw LocalLibraryStoreError.corruptStore }
+        try await inbox.take(url, plan: plan, again: again, rows: Set(store.recordings().map(\.id)), importAgain: inboxImport.importAgain)
+    }
+
+    /// Files whose import a stop of the app cut off.
+    func finishFiles() async {
+        await waitForStartup()
+        if store != nil { await inbox.finishFiles() }
+    }
+
+    /// For rows that an older app deleted.
+    func importAgain(_ id: UUID) async throws {
+        await waitForStartup()
+        guard let inboxImport else { throw CocoaError(.fileReadUnknown) }
+        try await inboxImport.importAgain(id)
+    }
+
+    /// For the iPhone. Throws while the library is not open: then nobody can say what is in it.
+    func inboxStates() async throws -> RecordingStates {
+        await waitForStartup()
+        guard let store else { throw LocalLibraryStoreError.corruptStore }
+        return RecordingStates(recordings: try await inbox.states(rows: Set(store.recordings().map(\.id))))
+    }
+
     /// Deletes the decoded audio that was used longest ago until the folder is under the limit. Only audio that can be
     /// made again from the vault is deleted, and nothing used in the last ten minutes.
     func prunePendantAudio() async {
+        await pruneInboxAudio()
         let wavRootURL = rootURL.appendingPathComponent("PendantAudio", isDirectory: true)
         let pages = await libraryPages(encounterGapMilliseconds: encounterGapMilliseconds)
         let limit = Self.pendantAudioCacheBytes
@@ -468,7 +615,10 @@ final class LibraryController: ObservableObject {
         let vaultChanges: Int
         do {
             let current = pages
-            vaultChanges = try await Task.detached(priority: .utility) { try current.vaultChangeCount() }.value
+            vaultChanges = try await Task.detached(priority: .utility) {
+                try current.validateHistory()
+                return try current.vaultChangeCount()
+            }.value
         } catch {
             fail("The stored Pendant pages could not be opened, so nothing was imported. The next sync tries again.")
             return PendantImportResult(count: 0, error: importError)
@@ -636,6 +786,10 @@ final class LibraryController: ObservableObject {
             supersededWhileInUse.insert(relativePath)
             return
         }
+        if Self.isInboxAudio(relativePath) {
+            try? FileManager.default.removeItem(at: rootURL.appendingPathComponent(relativePath))
+            return
+        }
         let directory = rootURL.appendingPathComponent(relativePath).deletingLastPathComponent()
         guard directory.lastPathComponent.hasSuffix(".wav.export"), directory.deletingLastPathComponent().lastPathComponent == "PendantAudio" else { return }
         try? FileManager.default.removeItem(at: directory)
@@ -684,6 +838,7 @@ final class LibraryController: ObservableObject {
     /// `incremental`: when the audio only grew at its end since the transcript was made, transcribe just the new
     /// part and keep the lines before it (with the user's edits and speaker names). "Transcribe Again" is not incremental.
     func transcribe(_ recording: LibraryRecording, job choice: TranscriptionChoice, incremental: Bool = false) async {
+        if !choice.allowsPrivate, !canShare([recording]) { return }
         // From here until it ends, nothing may delete the audio this transcription reads.
         let startedPath = recording.mediaRelativePath
         if let startedPath { pathsInTranscription[startedPath, default: 0] += 1 }
@@ -746,7 +901,8 @@ final class LibraryController: ObservableObject {
             case .local(let job):
                 transcribed = try await transcribeLocally(job: job, recordingID: recording.id, mediaURL: mediaURL, tailStart: tailStart, audioSeconds: audioSeconds, activity: activity)
             case .online(let backend, let spokenLanguages):
-                transcribed = try await transcribeOnline(backend, spokenLanguages: spokenLanguages, mediaURL: mediaURL, tailStart: tailStart, activity: activity)
+                let checked = backend.checking { [access] in try access.require([recording]) }
+                transcribed = try await transcribeOnline(checked, spokenLanguages: spokenLanguages, mediaURL: mediaURL, tailStart: tailStart, activity: activity)
             }
             // Telling voices apart is a bonus: when it fails (no network for the first model download, an odd file),
             // the transcript is kept without speakers rather than failing the recording.
@@ -805,6 +961,14 @@ final class LibraryController: ObservableObject {
                 // Only the part that was transcribed is done; the grown recording goes through the queue again.
                 latest.processingState = decision == .save ? .ready : .captured
             }
+            await reload()
+        } catch let error as RecordingAccess.Denied {
+            _ = try? await store.update(id: recording.id) {
+                guard $0.processingState == .processing else { return }
+                $0.processingState = $0.mediaRelativePath == recording.mediaRelativePath ? recording.processingState : .captured
+                $0.skipTranscription = recording.skipTranscription
+            }
+            errorMessage = error.localizedDescription
             await reload()
         } catch {
             if (error as? LocalLibraryStoreError) != .recordingNotFound(recording.id) {
@@ -879,7 +1043,7 @@ final class LibraryController: ObservableObject {
         errorMessage = nil
         let activity = begin(.translating, recording: recording.id)
         defer { end(activity) }
-        let translator = TranscriptTranslator(backend: backend)
+        let translator = TranscriptTranslator(backend: protectedBackend(backend, for: [recording]))
         let source = recording.transcriptSegments
         let ranges = TranscriptTranslator.chunks(of: source, maximumCharacters: min(6_000, backend.maximumInputCharacters / 2))
         var translations: [Int: String] = [:]
@@ -889,10 +1053,13 @@ final class LibraryController: ObservableObject {
                 setProgress(Double(index + 1) / Double(ranges.count), for: activity)
             }
             let result = TranscriptTranslator.assemble(original: source, translations: translations)
-            try await store.update(id: recording.id) { $0.englishSegments = result.segments }
+            try await store.applyGenerated(.translation, basedOn: recording) { $0.englishSegments = result.segments }
             if result.missing > 0 { errorMessage = "\(result.missing) line(s) came back untranslated and show in the original language" }
             await reload()
         } catch LocalLibraryStoreError.recordingNotFound {
+            await reload()
+        } catch is LocalLibraryStore.StaleResult {
+            errorMessage = "This recording changed. Your edits were kept. Run the operation again for the latest version."
             await reload()
         } catch {
             errorMessage = "Translation failed"
@@ -908,17 +1075,20 @@ final class LibraryController: ObservableObject {
         defer { end(activity) }
         let transcript = MeetingSummarizer.transcriptText(recording.visibleSegments, names: recording.speakerNames) { recording.clockText(atOffset: $0, seconds: false) }
         do {
-            let result = try await TranscriptCleaner(backend: backend).clean(
+            let result = try await TranscriptCleaner(backend: protectedBackend(backend, for: [recording])).clean(
                 transcript: transcript, languages: recording.languages, notes: recording.notes
             ) { done, total in self.setProgress(Double(done) / Double(total), for: activity) }
             guard !result.text.isEmpty else { errorMessage = "Writing cleanly returned nothing"; return }
             let artifact = LibraryGeneratedArtifact(kind: "clean text · \(result.disposition)", text: result.text)
-            try await store.update(id: recording.id) { latest in
+            try await store.applyGenerated(.cleanText, basedOn: recording) { latest in
                 latest.generatedArtifacts.removeAll { $0.kind.hasPrefix("clean text") }
                 latest.generatedArtifacts.append(artifact)
             }
             await reload()
         } catch LocalLibraryStoreError.recordingNotFound {
+            await reload()
+        } catch is LocalLibraryStore.StaleResult {
+            errorMessage = "This recording changed. Your edits were kept. Run the operation again for the latest version."
             await reload()
         } catch {
             errorMessage = "Writing cleanly failed"
@@ -1129,6 +1299,7 @@ final class LibraryController: ObservableObject {
     /// The summary that follows transcription. It waits while any speaker is still "Speaker N", because the
     /// summary uses their names for owners and decisions.
     private func summarizeAutomatically(_ recording: LibraryRecording, backend: any SummaryBackend) async {
+        guard backend is AppleIntelligenceBackend || shareVisible(recording) else { return }
         if holdSummariesForSpeakerNames, recording.hasUnnamedSpeakers { return }
         // A clip of a few words has nothing to summarize: the model would invent a title and tasks. The Summarize
         // button still works for it.
@@ -1158,10 +1329,10 @@ final class LibraryController: ObservableObject {
         let activity = begin(.summarizing, recording: recording.id)
         defer { end(activity) }
         do {
-            let (parsed, disposition) = try await MeetingSummarizer(backend: backend).summarize(transcript: transcript, languages: recording.languages, notes: recording.notes, recordedOn: recording.startedAt)
+            let (parsed, disposition) = try await MeetingSummarizer(backend: protectedBackend(backend, for: [recording])).summarize(transcript: transcript, languages: recording.languages, notes: recording.notes, recordedOn: recording.startedAt)
             let artifact = LibraryGeneratedArtifact(kind: "summary · \(disposition)", text: parsed.summary)
             var given: String?
-            let saved = try await store.update(id: recording.id) { latest in
+            let saved = try await store.applyGenerated(.summary, basedOn: recording) { latest in
                 latest.generatedArtifacts.append(artifact)
                 latest.decisions = parsed.decisions
                 latest.openQuestions = parsed.openQuestions
@@ -1175,6 +1346,9 @@ final class LibraryController: ObservableObject {
                 }
             }
             if let given { await phoneChanges?.noteGeneratedTitle(given, of: saved.id) }
+            await reload()
+        } catch is LocalLibraryStore.StaleResult {
+            errorMessage = "This recording changed. Your edits were kept. Run the operation again for the latest version."
             await reload()
         } catch {
             // A recording deleted while the summary was running needs no error.
@@ -1194,16 +1368,18 @@ final class LibraryController: ObservableObject {
     /// model was missing) and has been fixed. Recordings that fail again are marked failed again, once per call.
     func retryFailedTranscriptions() async {
         guard let store else { return }
-        for recording in recordings where recording.processingState == .failed && recording.mediaRelativePath != nil {
-            _ = try? await store.update(id: recording.id) { $0.processingState = .captured }
-        }
+        let ids = recordings.filter { $0.processingState == .failed && $0.mediaRelativePath != nil }.map(\.id)
+        do { try await store.requeue(.failed, candidates: ids) }
+        catch { errorMessage = "Could not queue failed transcriptions." }
         await reload()
     }
 
     func processPendingTranscriptions(job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue, !isCuttingConversations else { return }
         isProcessingQueue = true
-        transcriptionQueueTotal = recordings.count { $0.processingState == .captured && $0.mediaRelativePath != nil && !$0.skipTranscription }
+        transcriptionQueueTotal = recordings.count {
+            $0.processingState == .captured && TranscriptionPolicy.eligible($0, allowingPrivate: job.allowsPrivate, hiddenIDs: hiddenIDs)
+        }
         transcriptionQueueCompleted = 0
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
 
@@ -1214,7 +1390,7 @@ final class LibraryController: ObservableObject {
         // the queue pick it again for ever. What is still waiting then is taken by the next run.
         var tried: Set<TranscriptionPolicy.Attempt> = []
         repeat {
-            while !isCuttingConversations, let next = TranscriptionPolicy.next(in: recordings, tried: tried) {
+            while !isCuttingConversations, let next = TranscriptionPolicy.next(in: recordings, tried: tried, allowingPrivate: job.allowsPrivate, hiddenIDs: hiddenIDs) {
                 tried.insert(.init(next))
                 await transcribe(next, job: job, incremental: true)
                 if let summaryBackend, let updated = recordings.first(where: { $0.id == next.id }), updated.processingState == .ready {
@@ -1224,7 +1400,7 @@ final class LibraryController: ObservableObject {
             }
             await learnVoices()
             await prunePendantAudio()
-        } while !isCuttingConversations && TranscriptionPolicy.next(in: recordings, tried: tried) != nil
+        } while !isCuttingConversations && TranscriptionPolicy.next(in: recordings, tried: tried, allowingPrivate: job.allowsPrivate, hiddenIDs: hiddenIDs) != nil
     }
 
     /// Re-transcribes every recording with local media, regardless of its
@@ -1237,7 +1413,7 @@ final class LibraryController: ObservableObject {
     func retranscribeAll(job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) async {
         guard let job, !isProcessingQueue else { return }
         isProcessingQueue = true
-        let targets = recordings.filter { $0.mediaRelativePath != nil && !$0.skipTranscription }
+        let targets = recordings.filter { TranscriptionPolicy.eligible($0, allowingPrivate: job.allowsPrivate, hiddenIDs: hiddenIDs) }
         transcriptionQueueTotal = targets.count
         transcriptionQueueCompleted = 0
         defer { isProcessingQueue = false; transcriptionQueueTotal = nil }
@@ -1272,7 +1448,9 @@ final class LibraryController: ObservableObject {
     }
 
     func addToReminders(_ item: ActionItem) async throws {
-        try await Reminders.add(item, from: recordings.first { $0.id == item.recordingID })
+        guard let row = recordings.first(where: { $0.id == item.recordingID }) else { throw RecordingAccess.Denied.recording }
+        try access.require([row])
+        try await Reminders.add(item, from: row) { try access.require([row]) }
         await updateActionItems(owning: item) { items in
             guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
             items[index].markSentToReminders()
@@ -1448,7 +1626,7 @@ extension LibraryController {
     /// The queue does not start while a cut or a merge runs. After a refusal, start what waited. This does not wait for
     /// it, so the reason of the refusal is shown at once.
     private func restartQueue(job: TranscriptionChoice?, summaryBackend: (any SummaryBackend)?) {
-        guard job != nil, TranscriptionPolicy.next(in: recordings, tried: []) != nil else { return }
+        guard let job, TranscriptionPolicy.next(in: recordings, tried: [], allowingPrivate: job.allowsPrivate, hiddenIDs: hiddenIDs) != nil else { return }
         Task { await processPendingTranscriptions(job: job, summaryBackend: summaryBackend) }
     }
 

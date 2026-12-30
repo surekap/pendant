@@ -1,3 +1,4 @@
+import Domain
 import XCTest
 @testable import PendantKit
 
@@ -148,6 +149,73 @@ final class LanguagePlanTests: XCTestCase {
         data.append(contentsOf: [0xE0, 0xB0])
         data.append(Data(#"","p":0.5}]}]}"#.utf8))
         XCTAssertEqual(try XCTUnwrap(LanguagePlan.score(ofFullJSON: data)), 0.5, accuracy: 0.0001)
+    }
+
+    // MARK: a few seconds in a language the user does not speak
+
+    private func strays(_ languages: [String?], _ times: [(TimeInterval, TimeInterval)], spoken: [String] = ["en", "hi"]) -> [String?] {
+        LanguagePlan.withoutStrays(languages, pieces: pieces(times), spoken: spoken)
+    }
+
+    /// Reproduced: "Where did you order it from?" was heard as Icelandic (0.99) and written in Icelandic.
+    func testAShortStrangerGetsTheLanguageAroundIt() {
+        XCTAssertEqual(strays(["en", "is", "en"], [(0, 20), (20, 23.3), (23.3, 40)]), ["en", "en", "en"])
+        XCTAssertEqual(strays(["en", "is", "pt", "hi"], [(0, 20), (20, 23), (25, 27), (27, 40)]), ["en", "en", "hi", "hi"], "the nearer one")
+        XCTAssertEqual(strays(["is", nil, "hi"], [(0, 3), (3, 4), (4, 40)]), ["hi", nil, "hi"], "at the start")
+        XCTAssertEqual(strays(["en", "mr", "en"], [(0, 20), (20, 23), (23, 40)]), ["en", "hi", "en"], "a close relative of a chosen language")
+    }
+
+    func testALanguageThatIsReallySpokenStays() {
+        XCTAssertEqual(strays(["en", "sv", "en"], [(0, 20), (20, 30), (30, 40)]), ["en", "sv", "en"], "ten seconds")
+        XCTAssertEqual(strays(["en", "sv", "en", "sv"], [(0, 5), (5, 11), (11, 15), (15, 21)]), ["en", "sv", "en", "sv"], "ten seconds in all")
+        XCTAssertEqual(strays(["is", nil], [(0, 3), (3, 6)]), ["is", nil], "no neighbour in a chosen language")
+        XCTAssertEqual(strays(["en", "is", "en"], [(0, 20), (20, 23), (23, 40)], spoken: []), ["en", "is", "en"], "no chosen languages")
+        XCTAssertEqual(strays(["en", "hi", "en"], [(0, 20), (20, 23), (23, 40)]), ["en", "hi", "en"], "a chosen language")
+    }
+
+    func testALoopIsRecognised() {
+        func loop(_ text: String, _ seconds: TimeInterval = 5) -> Bool { LanguagePlan.isLoop(.init(startTime: 0, endTime: seconds, text: text)) }
+        XCTAssertTrue(loop(String(repeating: "और फिर ", count: 12)))
+        XCTAssertTrue(loop("So " + String(repeating: "I don't know, ", count: 6)))
+        XCTAssertTrue(loop("చి" + String(repeating: "ందా", count: 40)))
+        XCTAssertTrue(loop("ठीक है", 20), "what is left of a loop over many lines")
+        XCTAssertFalse(loop("हाँ हाँ हाँ हाँ"))
+        XCTAssertFalse(loop("No, no, no, no, no, that is not what I said."))
+        XCTAssertFalse(loop("Where did you order it from?"))
+        XCTAssertFalse(loop("OK", 3))
+    }
+
+    func testOnlyAStrayPieceWithALoopOrWithoutTextIsWrittenAgain() {
+        let times = pieces([(0, 12), (12, 15), (15, 20), (20, 32)])
+        func again(_ lines: [(TimeInterval, TimeInterval, String)]) -> (pieces: [Int], lines: Set<Int>) {
+            LanguagePlan.toRewrite(changed: [1], pieces: times, lines: lines.map { .init(startTime: $0.0, endTime: $0.1, text: $0.2) })
+        }
+        let loop = String(repeating: "and then ", count: 20), other = (20.0, 32.0, "Something else here")
+        XCTAssertEqual(again([(0, 12, "Hello there"), (12, 15, "Where is it?"), (15, 20, "Here"), other]).pieces, [])
+        XCTAssertEqual(again([(0, 15, "Hello there, where is it?"), (15, 20, "Here"), other]).pieces, [], "one line over two pieces")
+        XCTAssertEqual(again([(0, 12, loop), (12, 15, "Where is it?"), (15, 20, "Here"), other]).pieces, [], "a loop somewhere else is not our business")
+        XCTAssertEqual(again([(0, 12.3, "Hello there"), (15, 20, "Here"), other]).pieces, [1], "a line that ends a little late is not its text")
+        let spilled = again([(0, 12, "Hello there"), (12, 18, loop), (18, 20, "Here"), other])
+        XCTAssertEqual(spilled.pieces, [1, 2], "the sound under the loop too")
+        XCTAssertEqual(spilled.lines, [1, 2], "and the other line there, or its text would be there twice")
+    }
+
+    /// Whisper invents text for a cough or a chair in every language, so no text is right there. A loop always has to go.
+    func testAStrayPieceWithHardlyAnySpeechMayStayEmpty() {
+        func again(_ speech: TimeInterval, _ text: String?) -> [Int] {
+            let times = [SpeechPiece(start: 0, end: 12, speech: 10), SpeechPiece(start: 12, end: 15, speech: speech)]
+            let lines = [(0.0, 12.0, "Hello there, how are you?")] + (text.map { [(12.0, 15.0, $0)] } ?? [])
+            return LanguagePlan.toRewrite(changed: [1], pieces: times, lines: lines.map { .init(startTime: $0.0, endTime: $0.1, text: $0.2) }).pieces
+        }
+        XCTAssertEqual(again(0.4, nil), [])
+        XCTAssertEqual(again(0.5, nil), [1])
+        XCTAssertEqual(again(0.4, String(repeating: "and then ", count: 20)), [1])
+    }
+
+    func testTheRunsForSomePiecesKeepTheLanguageAroundThem() {
+        let times = pieces([(0, 12), (12, 15), (15, 20), (30, 42), (42, 45)])
+        let runs = LanguagePlan.runs(for: [1, 2, 4], pieces: times, languages: ["en", "is", nil, "hi", "pt"], from: 0, to: 60)
+        XCTAssertEqual(runs, [LanguageRun(start: 12, end: 20.5, language: "is"), LanguageRun(start: 42, end: 45.5, language: "pt")])
     }
 
     // MARK: runs

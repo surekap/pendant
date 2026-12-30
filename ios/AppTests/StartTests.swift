@@ -25,7 +25,7 @@ final class StartTests: XCTestCase {
         })
         model.launched(forBluetooth: true)
         model.systemHasUploadEvents { told += 1 }
-        _ = LibraryView(model: model, library: model.library, quick: model.quick).body
+        _ = LibraryView(model: model, library: model.library, quick: model.quick, clips: model.clips, soundLink: model.sounds, files: model.files).body
         _ = model.allProblems
         model.refresh()
         model.writeNotes()
@@ -101,11 +101,11 @@ final class StartTests: XCTestCase {
     }
 
     /// The session of an uploader that has one running upload of the run before.
-    private func session(_ uploader: Uploader, _ old: inout URLSessionTask?, name: String = UUID().uuidString) -> URLSession {
+    private func session(_ uploader: Uploader, _ old: inout URLSessionTask?, name: String = UUID().uuidString, path: String = "old") -> URLSession {
         let settings = URLSessionConfiguration.ephemeral
         settings.protocolClasses = [Silent.self]
         let session = URLSession(configuration: settings, delegate: uploader, delegateQueue: .main)
-        old = session.dataTask(with: URL(string: "http://127.0.0.1:9/old")!)
+        old = session.dataTask(with: URL(string: "http://127.0.0.1:9/\(path)")!)
         old?.taskDescription = UploadName(key: name, group: nil).text
         old?.resume()
         return session
@@ -123,15 +123,31 @@ final class StartTests: XCTestCase {
         XCTAssertEqual((old?.error as? URLError)?.code, .cancelled)
     }
 
-    func testOldUploadsGoOnWhenNobodyAskedToCancel() async throws {
+    func testSealedUploadsGoOnWhenNobodyAskedToCancel() async throws {
         let made = try MadeUpPages()
         var old: URLSessionTask?
-        let uploader = Uploader(journal: Journal(), bundles: made.file("bundles"), makeSession: { self.session($0, &old) })
+        let uploader = Uploader(journal: Journal(), bundles: made.file("bundles"), makeSession: { self.session($0, &old, path: "v2/send/\(UUID())") })
         uploader.isAllowed = true
         uploader.start(ledger: made.ledger, queue: try UploadQueue(file: made.file("confirmed")), newestPage: nil)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(old?.state.rawValue, URLSessionTask.State.running.rawValue)
         old?.cancel()
+    }
+
+    /// An app from before the sealed link made it. Its pages stay in the queue and go again.
+    func testUnsealedUploadsOfAnOlderAppAreCancelled() async throws {
+        let made = try MadeUpPages()
+        let page = try made.page(1)
+        var old: URLSessionTask?
+        let uploader = Uploader(journal: Journal(), bundles: made.file("bundles"), makeSession: { self.session($0, &old, path: "v1/pages") })
+        uploader.isAllowed = true
+        var queue = try UploadQueue(file: made.file("confirmed"))
+        queue.add([page])
+        uploader.start(ledger: made.ledger, queue: queue, newestPage: nil)
+        await until { old?.state == .completed }
+        XCTAssertEqual((old?.error as? URLError)?.code, .cancelled)
+        XCTAssertEqual(uploader.waiting, 1)
+        XCTAssertNil(uploader.confirmedHash(page.identity))
     }
 
     /// They went to another receiver, so they are cancelled, and their answers confirm nothing.

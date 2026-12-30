@@ -13,6 +13,9 @@ struct QuickText: Codable, Equatable, Identifiable, Sendable {
         var page: Date? = nil
     }
 
+    /// Before the name of the page in the ID of a live text.
+    static let liveMark = "live "
+
     /// The name of its first page.
     let id: String
     /// The pages that are done, in order.
@@ -26,24 +29,25 @@ struct QuickText: Codable, Equatable, Identifiable, Sendable {
     /// The latest clock of the pages that are done. A clock that was set back makes it later than `through`.
     var latest: Date? = nil
 
+    /// The live text of the person. A draft of the recording takes its place, because live text can have holes.
+    var isLive: Bool { id.hasPrefix(Self.liveMark) }
+
     /// Also right when the clock of the Pendant was set back.
     var span: DateInterval { DateInterval(start: min(start, through), end: max(start, through, latest ?? through)) }
 }
 
 /// The only way for draft text out of the app.
 enum QuickShare {
-    enum Source { case pendant, glasses }
-    /// The recordings of the glasses do not go to the Mac.
-    static func mark(_ source: Source) -> String { "DRAFT: made on iPhone, not checked." + (source == .pendant ? " The final text comes from the Mac." : "") }
+    static let mark = "DRAFT: made on iPhone, not checked. The final text comes from the Mac."
 
     /// Nil when there is no text.
-    static func text(_ lines: [QuickText.Line], from source: Source = .pendant, calendar: Calendar = .current) -> String? {
+    static func text(_ lines: [QuickText.Line], calendar: Calendar = .current) -> String? {
         guard let first = lines.first else { return nil }
         let day = DateFormatter()
         day.locale = Locale(identifier: "en_GB")
         day.timeZone = calendar.timeZone
         day.dateFormat = "EEEE d MMMM yyyy"
-        return ([mark(source), day.string(from: first.start), ""] + lines.map { "\(ClockTime.clock($0.start, calendar: calendar)) \($0.text)" }).joined(separator: "\n")
+        return ([mark, day.string(from: first.start), ""] + lines.map { "\(ClockTime.clock($0.start, calendar: calendar)) \($0.text)" }).joined(separator: "\n")
     }
 }
 

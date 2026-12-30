@@ -3,6 +3,23 @@ import XCTest
 @testable import PendantKit
 
 final class ReconnectPolicyTests: XCTestCase {
+    func testManualPairingRetryStopsAfterOneFailureAndCannotOverrideUserStop() {
+        var policy = ReconnectPolicy()
+        _ = policy.handle(.userStopped)
+        XCTAssertFalse(policy.tryOnce())
+        _ = policy.handle(.userStarted)
+        _ = policy.handle(.pairingFailed)
+        XCTAssertTrue(policy.tryOnce())
+        XCTAssertFalse(policy.tryOnce())
+        XCTAssertEqual(policy.handle(.connectFailed), .doNothing)
+        XCTAssertTrue(policy.stoppedBecauseOfPairing)
+        XCTAssertEqual(policy.handle(.linkLost), .doNothing)
+        XCTAssertTrue(policy.tryOnce())
+        _ = policy.handle(.ready)
+        XCTAssertFalse(policy.tryingOnce)
+        XCTAssertEqual(policy.handle(.linkLost), .connect(after: 0))
+    }
+
     private typealias Action = ReconnectPolicy.Action
 
     func testALinkThatFailsRightAfterReadyAgainAndAgainBacksOff() {

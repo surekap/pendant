@@ -8,7 +8,7 @@ enum Reminders {
         let errorDescription: String?
     }
 
-    static func add(_ item: ActionItem, from recording: LibraryRecording?) async throws {
+    static func add(_ item: ActionItem, from recording: LibraryRecording?, authorize: () throws -> Void) async throws {
         let store = EKEventStore()
         guard try await store.requestFullAccessToReminders() else {
             throw Failure(errorDescription: "Allow Pendant under System Settings, Privacy & Security, Reminders.")
@@ -20,6 +20,7 @@ enum Reminders {
         reminder.calendar = list
         reminder.title = item.text
         reminder.notes = recording.map { "From “\($0.title)”, \($0.startedAt.formatted(date: .abbreviated, time: .shortened))" }
+        try authorize()
         try store.save(reminder, commit: true)
     }
 }

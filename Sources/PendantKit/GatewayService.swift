@@ -64,9 +64,11 @@ public actor GatewayService {
             guard let recordings = try LocalLibraryStore.readOnlyLibrary(in: root)?.recordings else { throw GatewayProblem.unavailable }
             let ends = LibraryExport.mergeEnds(recordings: recordings, merged: try MergedRecordings(root: root).entries)
             let owner = OwnerProfile.load(root: root), pendant = pendantDeviceID, library = Set(recordings.map(\.id))
+            guard RecordingAccess(root: root).pendantHistoryAvailable else { throw GatewayProblem.unavailable }
+            let hidden = MergedRecordings.privateIDs(marked: Set(recordings.filter(\.isPrivate).map(\.id)), ends: ends)
             let mergedFrom = Dictionary(grouping: ends.keys, by: { ends[$0]! })
             var new: [UUID: (source: Source, item: GatewayItem)] = [:], next = Date.distantFuture
-            for recording in recordings where !recording.isPrivate && !(ends[recording.id].map(library.contains) ?? false) {
+            for recording in recordings where !hidden.contains(recording.id) && !(ends[recording.id].map(library.contains) ?? false) {
                 let settles = GatewayItem.settles(recording)
                 if settles > now { next = min(next, settles) }
                 let source = Source(recording: recording, rests: settles <= now, mergedFrom: (mergedFrom[recording.id] ?? []).sorted { $0.uuidString < $1.uuidString }, owner: owner, pendant: pendant)
@@ -87,7 +89,8 @@ public actor GatewayService {
     }
 
     private func stamps() -> [Stamp] {
-        ["library.json", MergedRecordings.fileName, OwnerProfile.fileName, PendantIDStore.fileName].map { name in
+        ["library.json", MergedRecordings.fileName, OwnerProfile.fileName, PendantIDStore.fileName,
+         DeletedEncounterRegistry.fileName, "conversation-boundaries.json"].map { name in
             let facts = try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(name).path)
             return Stamp(inode: facts?[.systemFileNumber] as? Int, size: facts?[.size] as? Int, date: facts?[.modificationDate] as? Date)
         }

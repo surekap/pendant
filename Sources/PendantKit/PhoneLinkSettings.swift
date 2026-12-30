@@ -1,6 +1,25 @@
 import Domain
 import Foundation
 
+/// Configured transfer routes are independent of the providers that process a recording.
+public struct PhoneRoutes: Equatable, Sendable {
+    public var tailscale: Bool
+    public var iCloud: Bool
+
+    public init(tailscale: Bool, iCloud: Bool) { (self.tailscale, self.iCloud) = (tailscale, iCloud) }
+
+    public var label: String {
+        switch (tailscale, iCloud) {
+        case (true, true): "Tailscale and iCloud"
+        case (true, false): "Tailscale"
+        case (false, true): "iCloud"
+        case (false, false): "Off"
+        }
+    }
+
+    public func removingCode(stopBoth: Bool) -> Self { Self(tailscale: false, iCloud: iCloud && !stopBoth) }
+}
+
 /// Who reads the recordings from the Pendant. In the settings of the app, so that it can be set before the first start:
 /// `defaults write capital.sureka.pendant Pendant.collector iPhone` (or `mac`), and
 /// `defaults write capital.sureka.pendant Pendant.phoneLinkPort -int 8765`.

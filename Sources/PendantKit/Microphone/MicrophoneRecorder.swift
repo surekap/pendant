@@ -63,6 +63,9 @@ public final class MicrophoneRecorder {
     public var closed: () -> Void = {}
     /// For the log. Never with the name of a headset.
     public var note: (String) -> Void = { _ in }
+    /// Each piece of sound after the writer took it, for the live text. It comes on the queue of the disk work, so it must be
+    /// quick. It counts from the next start.
+    public var copy: (@Sendable (SoundBuffer) -> Void)?
 
     private let input: MicrophoneInput
     private let store: SoundPartStore
@@ -98,7 +101,7 @@ public final class MicrophoneRecorder {
         guard isConnected else { return fail(.noHeadset) }
         let id = UUID(), store = store
         guard let writer = try? SoundPartWriter(recording: id, save: { try store.save($0) }) else { return fail(.cannotSave) }
-        let gate = SoundGate(writer: writer, headset: headset)
+        let gate = SoundGate(writer: writer, headset: headset, copy: copy)
         input.onSound = { [weak gate] in gate?.take($0, from: $1) }
         do { try input.begin(headset) } catch { return fail(.refused) }
         (self.gate, recording, since, waitsForSound, idles, state) = (gate, id, clock(), false, false, .starting)
@@ -281,6 +284,7 @@ final class SoundGate: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "Microphone.parts", qos: .userInitiated)
     private let headset: String
+    private let copy: (@Sendable (SoundBuffer) -> Void)?
     // Only on the queue.
     private let writer: SoundPartWriter
     private var isOpen = false
@@ -291,7 +295,7 @@ final class SoundGate: @unchecked Sendable {
     private var current = Facts()
     var facts: Facts { lock.withLock { current } }
 
-    init(writer: SoundPartWriter, headset: String) { (self.writer, self.headset) = (writer, headset) }
+    init(writer: SoundPartWriter, headset: String, copy: (@Sendable (SoundBuffer) -> Void)? = nil) { (self.writer, self.headset, self.copy) = (writer, headset, copy) }
 
     func open(at time: SoundTime) {
         lock.withLock { (current.last, current.wasWrongInput, current.silent, current.hasSound, current.wasHeard) = (time, false, 0, false, false) }
@@ -343,6 +347,7 @@ final class SoundGate: @unchecked Sendable {
     private func save(_ buffer: SoundBuffer) {
         meter.add(buffer.samples)
         write { try writer.add(buffer) }
+        copy?(buffer)
     }
 
     private func write(_ work: () throws -> Void) {

@@ -66,15 +66,15 @@ final class DeletedEncounterRegistryTests: XCTestCase {
         XCTAssertEqual(DeletedEncounterRegistry(fileURL: file).keys, [page(0).identity.stableKey, page(7).identity.stableKey])
     }
 
-    func testADamagedFileIsKeptUnderAnotherNameAndReportedOnce() throws {
+    func testADamagedFileBlocksWritesAcrossLaunches() throws {
         try Data("not json".utf8).write(to: file)
         var registry = DeletedEncounterRegistry(fileURL: file)
         XCTAssertTrue(registry.isEmpty)
         let copy = try XCTUnwrap(registry.damagedFile)
-        XCTAssertNotEqual(copy, file)
-        try registry.insert([page(0)])
+        XCTAssertEqual(copy, file)
+        XCTAssertThrowsError(try registry.insert([page(0)]))
         XCTAssertEqual(try Data(contentsOf: copy), Data("not json".utf8))
-        XCTAssertNil(DeletedEncounterRegistry(fileURL: file).damagedFile)
+        XCTAssertEqual(DeletedEncounterRegistry(fileURL: file).damagedFile, file)
     }
 
     func testADamagedFileThatCannotBeMovedIsNeverOverwritten() throws {
@@ -89,13 +89,40 @@ final class DeletedEncounterRegistryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("not json".utf8))
     }
 
+    func testReadPermissionFailureNeverOverwritesOrMovesHistory() throws {
+        var registry = DeletedEncounterRegistry(fileURL: file)
+        try registry.insert([page(0)])
+        let expected = try Data(contentsOf: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        var denied = DeletedEncounterRegistry(fileURL: file)
+        XCTAssertEqual(denied.historyProblem, .unreadable)
+        XCTAssertThrowsError(try denied.insert([page(1)]))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        XCTAssertEqual(try Data(contentsOf: file), expected)
+        XCTAssertNil(DeletedEncounterRegistry(fileURL: file).historyProblem)
+    }
+
+    func testUnknownVersionAndMissingPrimaryCannotResetHistory() throws {
+        try Data(#"{"version":3,"keys":[],"bursts":[]}"#.utf8).write(to: file)
+        XCTAssertEqual(DeletedEncounterRegistry(fileURL: file).historyProblem, .unsupportedVersion)
+        try FileManager.default.removeItem(at: file)
+        var registry = DeletedEncounterRegistry(fileURL: file)
+        try registry.insert([page(1)])
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNotNil(DeletedEncounterRegistry(fileURL: file).damagedFile)
+        XCTAssertThrowsError(try registry.insert([page(2)]))
+        try FileManager.default.copyItem(at: file.appendingPathExtension("backup"), to: file)
+        XCTAssertTrue(DeletedEncounterRegistry(fileURL: file).contains(page(1).identity, rawPageHash: "h"))
+    }
+
     func testDamagedBoundariesAreKeptToo() throws {
         let file = folder.appendingPathComponent("conversation-boundaries.json")
         try Data("{".utf8).write(to: file)
         var boundaries = ConversationBoundaries(fileURL: file)
         let copy = try XCTUnwrap(boundaries.damagedFile)
-        try boundaries.split(at: ["a"])
+        XCTAssertThrowsError(try boundaries.split(at: ["a"]))
         XCTAssertEqual(try Data(contentsOf: copy), Data("{".utf8))
-        XCTAssertEqual(ConversationBoundaries(fileURL: file).splitBefore, ["a"])
+        XCTAssertEqual(ConversationBoundaries(fileURL: file).damagedFile, file)
     }
 }

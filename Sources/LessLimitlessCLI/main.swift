@@ -116,7 +116,7 @@ struct Summary: Encodable {
         title = recording.title
         startedAt = recording.startedAt
         durationSeconds = recording.duration.map { Int($0) }
-        source = recording.source.displayName
+        source = recording.deviceName
         state = recording.processingState.rawValue
         tags = recording.tags
         preview = previewLimit > 0 ? recording.semanticPreview.map { String($0.prefix(previewLimit)) } : nil
@@ -279,7 +279,8 @@ func run(_ raw: [String]) async throws {
 
     let store = try LocalLibraryStore(rootURL: root)
     let library = await store.recordings()
-    let hidden = includesPrivate ? [] : try MergedRecordings(root: root).privateIDs(of: library)
+    let access = RecordingAccess(root: root)
+    let hidden = includesPrivate ? [] : try access.hiddenIDs(in: library)
     let mayUse: @Sendable (LibraryRecording) -> Bool = { includesPrivate || !$0.isPrivate && !hidden.contains($0.id) }
     let recordings = library.filter(mayUse)
 
@@ -347,7 +348,12 @@ func run(_ raw: [String]) async throws {
             }
             for tag in args.values("remove-tag") { recording.tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame } }
         }
-        try emit(Detail(updated))
+        if !includesPrivate && updated.isPrivate {
+            try emit(["id": updated.id.uuidString, "status": "private"])
+        } else {
+            if !includesPrivate { try access.require([updated]) }
+            try emit(Detail(updated))
+        }
 
     case "transcribe":
         guard !args.positional.isEmpty else { throw CLIError(message: "transcribe needs at least one <id>") }

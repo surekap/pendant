@@ -14,10 +14,15 @@ enum Storage {
     static let notes = library.deletingLastPathComponent().appendingPathComponent("PendantPhone", isDirectory: true)
     static let unlockMark = notes.appendingPathComponent("unlocked")
     static let confirmedPages = notes.appendingPathComponent("confirmed-pages")
+    /// Calls to the Mac that are on their way through iCloud.
+    static let cloud = notes.appendingPathComponent("cloud", isDirectory: true)
     static let bundles = notes.appendingPathComponent("bundles", isDirectory: true)
     /// Sound from the Mac, and sound made from own pages. Both are copies and can be made again.
     static let audio = notes.appendingPathComponent("audio", isDirectory: true)
     static let ownAudio = FileManager.default.temporaryDirectory.appendingPathComponent("own-audio", isDirectory: true)
+
+    /// Sound files from other apps, until the Mac has them.
+    static let imports = notes.appendingPathComponent("imports", isDirectory: true)
 
     /// Draft texts, and the sound for the speech engine while one is made.
     static let quickTexts = notes.appendingPathComponent("quick-texts", isDirectory: true)

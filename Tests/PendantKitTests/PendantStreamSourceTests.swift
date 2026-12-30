@@ -37,6 +37,15 @@ final class PendantStreamSourceTests: XCTestCase {
         XCTAssertEqual(source.take(try page(3, at: start), now: end.addingTimeInterval(720)), .older(seconds: 720))
     }
 
+    /// The iPhone was locked, or the connection was away: what people said since "Go live" still gets its text.
+    func testSoundFromAfterTheStartIsNeverTooOld() throws {
+        var source = PendantStreamSource(since: start)
+        XCTAssertEqual(source.take(try page(1, at: start.addingTimeInterval(-10)), now: start.addingTimeInterval(300)), .older(seconds: 309))
+        guard case .chunk(let chunk) = source.take(try page(2, at: start), now: start.addingTimeInterval(300)) else { return XCTFail() }
+        XCTAssertEqual(chunk.number, 2)
+        XCTAssertEqual(source.take(try page(2, at: start), now: start.addingTimeInterval(301)), .nothing)
+    }
+
     func testTheSamePageAgainGivesNothing() throws {
         var source = PendantStreamSource()
         guard case .chunk = source.take(try page(7, at: start), now: start) else { return XCTFail() }

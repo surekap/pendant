@@ -76,7 +76,13 @@ public struct MergedRecordings: Sendable {
     public func privateIDs(of recordings: [LibraryRecording]) throws -> Set<UUID> {
         let marked = Set(recordings.filter(\.isPrivate).map(\.id))
         guard !marked.isEmpty else { return [] }
-        return marked.union(LibraryExport.mergeEnds(recordings: recordings, merged: try entries).filter { marked.contains($0.value) }.keys)
+        return Self.privateIDs(marked: marked, ends: LibraryExport.mergeEnds(recordings: recordings, merged: try entries))
+    }
+
+    /// A merge can be interrupted between marking a source and marking its holder.
+    static func privateIDs(marked: Set<UUID>, ends: [UUID: UUID]) -> Set<UUID> {
+        let holders = marked.union(marked.compactMap { ends[$0] })
+        return holders.union(ends.filter { holders.contains($0.value) }.keys)
     }
 
     /// True while an entry says that `recording` is merged away.

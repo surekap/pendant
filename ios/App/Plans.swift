@@ -31,9 +31,10 @@ enum PendantIdentity {
 enum MacAskPlan {
     static let pause: TimeInterval = 55
 
-    static func mustAsk(isReady: Bool, isTrouble: Bool, onScreen: Bool, last: Date?, at now: Date) -> Bool {
-        guard !isReady || (isTrouble && onScreen) else { return false }
-        return last.map { abs(now.timeIntervalSince($0)) >= pause } ?? true
+    /// `iCloudCanHelp`: also in the background somebody must see that Tailscale is silent.
+    static func mustAsk(isReady: Bool, isTrouble: Bool, onScreen: Bool, iCloudCanHelp: Bool = false, last: Date?, at now: Date) -> Bool {
+        guard !isReady || (isTrouble && (onScreen || iCloudCanHelp)) else { return false }
+        return last.map { abs(now.timeIntervalSince($0)) >= (isReady && !onScreen ? Ways.backgroundPause : pause) } ?? true
     }
 }
 
@@ -142,11 +143,13 @@ struct NetworkFacts: Equatable {
 /// Without a pause, the log itself would keep the app awake the whole day and spoil the test.
 enum LogPace {
     static let pause: TimeInterval = 900
+    /// On the screen, through iCloud: each log needs two messages there, and its answer writes the next line.
+    static let iCloudPause: TimeInterval = 300
 
-    static func maySend(onScreen: Bool, last: Date?, at now: Date) -> Bool {
-        guard !onScreen, let last else { return true }
+    static func maySend(onScreen: Bool, isICloud: Bool = false, last: Date?, at now: Date) -> Bool {
+        guard !onScreen || isICloud, let last else { return true }
         let gap = now.timeIntervalSince(last)
-        return gap >= pause || gap < 0
+        return gap >= (onScreen ? iCloudPause : pause) || gap < 0
     }
 }
 

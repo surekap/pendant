@@ -100,7 +100,7 @@ final class BackgroundSync: ObservableObject {
             await library.backfillClockAnchors(encounterGapMilliseconds: settings.encounterGapMilliseconds)
             await library.processPendingTranscriptions(
                 job: settings.transcriptionChoice,
-                summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                summaryBackend: settings.automaticSummaryBackend
             )
         }
     }

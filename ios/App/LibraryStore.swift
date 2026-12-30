@@ -24,6 +24,10 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var isRefreshing = false
     /// False until a library of the Mac was here one time.
     var hasLibrary: Bool { snapshot != nil }
+    /// Also of a recording that the person just deleted here, until the Mac's next library.
+    var idsOfTheMac: Set<UUID> { Set((snapshot?.recordings ?? []).map(\.id)) }
+    /// Without the edits of the iPhone. Nil when no library is here.
+    var ofTheMac: [LibraryRecording]? { snapshot?.recordings }
     var importedPages: [String: Int] { snapshot?.importedPages ?? [:] }
 
     var link: PhoneLinkCode?
@@ -32,6 +36,10 @@ final class LibraryStore: ObservableObject {
     var deleted: (LibraryRecording) -> Void = { _ in }
     /// The library or the local recordings were looked at again.
     var looked: () -> Void = {}
+    /// The rows changed: a new library, or an edit.
+    var showed: () -> Void = {}
+    /// Comes before each new library, so that both fit together. It must handle its own errors.
+    var beforeLibrary: (MacClient) async -> Void = { _ in }
     /// The tests give another one.
     var makeClient: (PhoneLinkCode) -> MacClient = { MacClient($0) }
 
@@ -72,6 +80,7 @@ final class LibraryStore: ObservableObject {
 
     private func show() {
         recordings = (snapshot?.recordings ?? []).compactMap { changes?.shown($0) ?? (changes == nil ? $0 : nil) }.sorted { $0.startedAt > $1.startedAt }
+        showed()
     }
 
     func recording(_ id: UUID) -> LibraryRecording? { recordings.first { $0.id == id } }
@@ -111,12 +120,19 @@ final class LibraryStore: ObservableObject {
             repeat {
                 // An edit that the Mac does not take must never keep the library away.
                 if canSend { canSend = await sendEdits(client, &tried) }
+                await beforeLibrary(client)
                 let done = changes?.doneIDs ?? []
-                if let (new, data) = try await client.library(revision: snapshot?.revision) {
-                    // It counts as received only when it is on the disk.
-                    let file = folder.appendingPathComponent(Self.libraryFile)
-                    try await Task.detached { try data.write(to: file, options: .atomic) }.value
-                    snapshot = new
+                let known = snapshot?.revision, answer = try await client.library(revision: known)
+                if snapshot?.revision != known {
+                    // A library came by itself meanwhile (`libraryCame`), and this answer can be older.
+                    // It counts for nothing, not even for the edits that it has.
+                    mustRefreshAgain = true
+                    return show()
+                }
+                if let (new, data) = answer {
+                    // It counts as received only when it is on the disk. No wait here: another library could come in it.
+                    try data.write(to: folder.appendingPathComponent(Self.libraryFile), options: .atomic)
+                    (snapshot, date) = (new, .now)
                     note("library came recordings=\(new.recordings.count)")
                 }
                 try changes?.libraryCame(after: done)
@@ -135,6 +151,31 @@ final class LibraryStore: ObservableObject {
             fileProblem = "The library could not be saved on this iPhone. Look at the free space."
             show()
         }
+    }
+
+    /// The Mac sent it by itself, through iCloud. With edits on their way, the usual exchange is needed: it alone knows
+    /// if a library has them. A question that waits for its answer is no reason: iCloud does not have this library any more
+    /// when this returns, and the answer can be missing for a long time.
+    func libraryCame(_ data: Data, madeAt: Date) async {
+        guard let folder else { return }
+        guard changes?.items.isEmpty == true else { return refresh() }
+        let new: LibrarySnapshot
+        do { new = try await Task.detached { try PhoneLink.decoder.decode(LibrarySnapshot.self, from: data) }.value } catch {
+            note("a library that came by itself could not be read: \(ErrorKind.name(error))")
+            return refresh()
+        }
+        // From here on without a wait: an edit or an answer can come in each one.
+        guard changes?.items.isEmpty == true else { return refresh() }
+        guard date.map({ madeAt > $0 }) ?? true, new.revision != snapshot?.revision else { return }
+        do { try data.write(to: folder.appendingPathComponent(Self.libraryFile), options: .atomic) } catch {
+            note("the library could not be saved: \(ErrorKind.name(error))")
+            return refresh()
+        }
+        (snapshot, date, problem) = (new, madeAt, nil)
+        UserDefaults.standard.set(date, forKey: Self.dateKey)
+        note("library came by itself recordings=\(new.recordings.count)")
+        show()
+        find()
     }
 
     /// How many edits go alone in one round, after an error for all of them.
@@ -297,6 +338,16 @@ final class LibraryStore: ObservableObject {
     var needThePerson: [ChangeQueue.Item] { changes?.items.filter(\.needsThePerson) ?? [] }
     var waitingChanges: Int { changes?.items.filter { $0.state == .waiting }.count ?? 0 }
     func isWaiting(_ id: UUID) -> Bool { changes?.items.contains { $0.state == .waiting && $0.change.recordingID == id } ?? false }
+    /// An unsynced mark in either direction must never open a sharing window.
+    func mayShare(_ id: UUID) -> Bool {
+        guard let changes, fileProblem == nil else { return false }
+        guard let saved = snapshot?.recordings.first(where: { $0.id == id }) else {
+            // A glasses clip can be local-only. Keep pending marks in force even if the Mac dropped its row.
+            return !isPrivateMarkWaiting(id)
+        }
+        return recording(id) != nil && !AssistantSources.isPrivate(saved, changes.items)
+    }
+
     /// Until the Mac has it, other apps can still get the recording.
     func isPrivateMarkWaiting(_ id: UUID) -> Bool {
         changes?.items.contains { item in

@@ -190,7 +190,7 @@ struct SharingCard: View {
             Text("Sharing").font(.headline)
             Toggle("Private", isOn: Binding(get: { recording.isPrivate }, set: { on in Task { await library.setPrivate(on, of: recording.id) } }))
                 .toggleStyle(.switch)
-            Text("Other apps cannot get this recording from Chinwaggle. An app that already has a copy is asked to remove it.")
+            Text("Private recordings stay available on your devices. They are excluded from online transcription, external providers, sharing, exports and day recaps. Previously shared copies may remain.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(Array(readers.enumerated()), id: \.offset) { _, reader in
                 Text(line(reader)).font(.caption).foregroundStyle(.secondary)

@@ -1,3 +1,6 @@
+import ChinwaggleUI
+import Combine
+import Domain
 import Foundation
 import PendantKit
 import UIKit
@@ -13,7 +16,23 @@ final class AppModel: ObservableObject {
     let player = Player()
     private(set) lazy var live = makeLive()
     private(set) lazy var glasses = makeGlasses()
+    /// The recordings of the glasses, and the inbox of the Mac.
+    private(set) lazy var sounds = makeSounds()
+    /// Questions to ChatGPT or Claude.
+    lazy var assistant = makeAssistant()
+    private(set) lazy var chatGPT = makeChatGPT()
+    private(set) lazy var assistantTools = AssistantTools(wire: assistantWire)
+    let seen = SeenRecordings()
+    let assistantWire: any AssistantWire = AssistantNetwork()
+    /// One for all: each refresh ends the token before it.
+    private(set) lazy var chatGPTTokens = ChatGPTConnection.tokens(.keychain, assistantWire)
+    var assistantPlayer: AnyCancellable?
+    /// The speech engine of all drafts.
+    let engine: TurnEngine
     let quick: QuickTextMaker
+    var languageCame: AnyCancellable?
+    var liveWatching: Set<AnyCancellable> = []
+    let files = FileImports()
     /// The checks and the drafts of the glasses recordings.
     let clips: ClipTexts
     /// Which pages the newest recording of the Mac needs, because the answer takes time.
@@ -25,6 +44,15 @@ final class AppModel: ObservableObject {
     var request: LaunchRequest?
     /// Nil before the first unlock: it reads the saved settings when it is made, and they look empty then.
     @Published private(set) var uploader: Uploader?
+    /// While iCloud is the way to the Mac, or may become it.
+    @Published var cloud: CloudPhone?
+    @Published var ways = Ways() { didSet { if ways != oldValue { ways.save() } } }
+    var lastAskedTailscale: Date?
+    /// The tests give other ones.
+    var makeClient: (PhoneLinkCode) -> MacClient = { MacClient($0) }
+    var makeCloud: (_ only: String?, _ mark: String?, _ after: Task<Void, Never>?) -> CloudPhone? = { CloudPhone.real(folder: Storage.cloud, only: $0, mark: $1, after: $2) }
+    /// One start or end at a time: two sync engines for one database break each other.
+    var turningCloud: Task<Void, Never>?
     private let isUnlocked: () -> Bool
     private let makeUploader: (Journal) -> Uploader
     lazy var picker = AccessoryPicker(journal: journal)
@@ -103,14 +131,26 @@ final class AppModel: ObservableObject {
     init(isUnlocked: @escaping () -> Bool = { FirstUnlock.isOver(mark: Storage.unlockMark) }, request: LaunchRequest = LaunchRequest(ProcessInfo.processInfo.arguments),
          makeUploader: @escaping (Journal) -> Uploader = { Uploader(journal: $0) }) {
         (self.isUnlocked, self.makeUploader) = (isUnlocked, makeUploader)
-        let engine = Self.makeQuickEngine()
+        engine = Self.makeQuickEngine()
         quick = QuickTextMaker(engine: engine)
         clips = ClipTexts(quick: quick, engine: engine)
         self.request = request.isEmpty ? nil : request
+        files.note = { [journal] in journal.note($0) }
+        files.link = { [weak self] in self?.uploader?.link }
+        files.shown = { [library] in library.idsOfTheMac }
         library.note = { [journal] in journal.note($0) }
         quick.note = { [journal] in journal.note($0) }
         clips.note = { [journal] in journal.note($0) }
-        library.deleted = { [quick] in if let span = QuickRules.span($0) { quick.remove(span) } }
+        library.deleted = { [weak self] in
+            guard let self, let span = QuickRules.span($0) else { return }
+            live.remove(span, of: LiveDevice.pendantID) // first: it gives its text to the drafts
+            quick.remove(span)
+        }
+        seen.note = { [journal] in journal.note($0) }
+        library.showed = { [weak self] in
+            guard let self else { return }
+            seen.look(at: recordingsForTheAssistant)
+        }
         library.looked = { [weak self] in
             self?.followThePlayer()
             self?.lookForDraft()
@@ -162,25 +202,36 @@ final class AppModel: ObservableObject {
         if uploader?.link == nil { loadLink() }
         collector?.wake()
         glasses.appOpened()
+        files.appOpened()
         noteDevice()
         if uploader?.link != nil { Task { await askTheMac() } }
+        live.activeChanged(true)
         quick.activeChanged(true)
         clips.activeChanged(true)
+        assistant.activeChanged(true)
         looksForLocal() // in the background, nobody looked
         updateTimedNotices()
+        askForNotifications()
+        refresh()
+    }
+
+    /// Asks one time if the app may send notifications. Not while the welcome tour is open: the tour calls this when it closes.
+    func askForNotifications() {
+        guard !TourStore.holdsQuestions() else { return }
         notifier.askPermission { [weak self] isAllowed in
             self?.journal.note("notifications allowed=\(isAllowed)")
             self?.refresh()
             self?.updateTimedNotices()
         }
-        refresh()
     }
 
     func wentToBackground() {
         guard wasOpened else { return } // a start in the background
         wentAway = .now
+        live.activeChanged(false)
         quick.activeChanged(false)
         clips.activeChanged(false)
+        assistant.activeChanged(false)
         writeNotes()
         journal.note("in the background")
         refresh()
@@ -190,7 +241,7 @@ final class AppModel: ObservableObject {
 
     /// First what is quick: the saved ID and the Bluetooth client, because iOS gives a start in the background only a few
     /// seconds. Then the stored pages, which can be many. Called at each wake, and does only what is not done yet.
-    private func start() {
+    func start() {
         if !isStarted {
             guard isUnlocked() else { return waitForUnlock() }
             do {
@@ -210,16 +261,20 @@ final class AppModel: ObservableObject {
             uploader.somethingCame = { [weak self] in self?.stayAwake() }
             uploader.eventsHandled = { [weak self] in self?.tellTheSystem() }
             self.uploader = uploader
+            files.open(folder: Storage.imports)
+            connect(uploader)
             uploader.isAllowed = !UserDefaults.standard.bool(forKey: Self.differsKey)
             collect()
             loadLink()
             loadFreeing()
             freeSpace = FreeDisk.bytes(at: Storage.library)
+            seen.open(file: Storage.notes.appendingPathComponent("seen-recordings.json"))
             library.open(folder: Storage.notes)
             quick.open(folder: Storage.quickTexts)
             Task.detached(priority: .background) { AudioCache(folder: Storage.audio).clean() }
             LocalRecordings.clean(Storage.ownAudio)
             Task { await glasses.open() }
+            assistant.start()
             takeRequest()
             noteDevice()
             refresh()
@@ -298,15 +353,6 @@ final class AppModel: ObservableObject {
         picker.removed = { [weak self] in self?.refresh() }
     }
 
-    private func makeLive() -> Live {
-        let live = Live { [weak self] request in
-            guard let link = await self?.uploader?.link else { return .failed }
-            return await MacClient(link).live(request)
-        }
-        live.note = { [journal] in journal.note($0) }
-        return live
-    }
-
     private func adopt(_ id: UUID) {
         guard step == .addPendant || step == .collect else { return }
         journal.note("the Pendant was added")
@@ -367,6 +413,8 @@ final class AppModel: ObservableObject {
             uploader?.noteWhatIsDue()
             if uploader?.link == nil { loadLink() }
             askTheMacIfDue()
+            keepTheWay()
+            cloud?.lookIfDue(onScreen: UIApplication.shared.applicationState == .active)
             uploader?.send()
             uploader?.sendLog()
             uploader?.noteSilence()

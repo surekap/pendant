@@ -42,6 +42,7 @@ enum ErrorKind {
     static func name(_ error: any Error) -> String {
         guard let error = error as? URLError else {
             let other = error as NSError
+            if other.domain == CloudRequests.domain, CloudRequests.kinds.indices.contains(other.code) { return "icloud-\(CloudRequests.kinds[other.code])" }
             return "\(other.domain)-\(other.code)"
         }
         return switch error.code {

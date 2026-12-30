@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-/// `PENDANT_IOS=1` gives the package for iOS: the two libraries, without the Mac app, the command-line tool and the
+/// `PENDANT_IOS=1` gives the package for iOS: the libraries, without the Mac app, the command-line tool and the
 /// tests. Without the variable this is the Mac package. scripts/build-ios.sh sets the variable for its own build. Do not
 /// export it in a shell: the Mac build and `swift test` there would get the iOS package.
 /// xcodebuild needs `-onlyUsePackageVersionsFromResolvedFile`, as in that script. Otherwise it takes FluidAudio, which
@@ -10,7 +10,7 @@ import PackageDescription
 let forIOS = Context.environment["PENDANT_IOS"] == "1"
 
 #if os(Linux)
-var pendantKitExcludes = ["PendantClient.swift", "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneAudioCache.swift", "GatewayServer.swift"]
+var pendantKitExcludes = ["PendantClient.swift", "Mac"]
 #else
 var pendantKitExcludes: [String] = []
 #endif
@@ -27,11 +27,13 @@ if forIOS {
         "ConversationSplitter.swift", "TranscriptCleaner.swift", "TranscriptTranslator.swift", "MeetingSummarizer.swift",
         "DayRecap.swift", "OptionalLLMProvider.swift", "EndpointPolicy.swift",
         // The Mac's side of the link with the iPhone app.
-        "PhoneLinkServer.swift", "PhoneSocket.swift", "PhoneLinkRouter.swift", "PhoneLinkSettings.swift", "PhonePageStore.swift", "PhoneChangeLog.swift",
-        "LateLeftovers.swift", "PhoneAudioCache.swift",
+        "Mac", "PhoneLinkRouter.swift", "PhoneLinkSettings.swift", "PhonePageStore.swift", "PhoneChangeLog.swift",
+        "LateLeftovers.swift", "Cloud/CloudMacDesk.swift", "Inbox/RecordingInbox.swift", "Inbox/InboxImport.swift", "Import/RecordingInbox+File.swift",
         // Other apps on the Mac.
         "MCPServer.swift", "TranscriptTools.swift", "GatewayItem.swift", "GatewayLedger.swift",
-        "GatewayClients.swift", "GatewayReads.swift", "GatewayService.swift", "GatewayRouter.swift", "GatewayServer.swift"
+        "GatewayClients.swift", "GatewayReads.swift", "GatewayService.swift", "GatewayRouter.swift",
+        // This reads the settings of Claude Code on the Mac.
+        "Assistant/AssistantOfferSource.swift"
     ]
 }
 
@@ -56,6 +58,12 @@ var targets: [Target] = [
     )
 ]
 
+// The look of both apps: colours, type, motion, Wag. SwiftUI, so not on Linux.
+#if !os(Linux)
+products.append(.library(name: "ChinwaggleUI", targets: ["ChinwaggleUI"]))
+targets.append(.target(name: "ChinwaggleUI", path: "Sources/ChinwaggleUI"))
+#endif
+
 if !forIOS {
     products.append(.executable(name: "lesslimitless", targets: ["lesslimitless"]))
     products.append(.executable(name: "chinwaggle-mcp", targets: ["chinwaggle-mcp"]))
@@ -68,9 +76,10 @@ if !forIOS {
     #if !os(Linux)
     products.append(.executable(name: "LessLimitlessApp", targets: ["LessLimitlessApp"]))
     packageDependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.5"))
+    targets.append(.testTarget(name: "ChinwaggleUITests", dependencies: ["ChinwaggleUI"], path: "Tests/ChinwaggleUITests"))
     targets.append(.executableTarget(
         name: "LessLimitlessApp",
-        dependencies: ["Domain", "PendantKit", .product(name: "FluidAudio", package: "FluidAudio")],
+        dependencies: ["Domain", "PendantKit", "ChinwaggleUI", .product(name: "FluidAudio", package: "FluidAudio")],
         path: "Sources/LessLimitlessApp"
     ))
     #endif

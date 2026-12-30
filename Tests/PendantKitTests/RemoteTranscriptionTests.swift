@@ -41,6 +41,50 @@ final class RemoteTranscriptionTests: XCTestCase {
         ElevenLabsTranscriber(apiKey: key, endpoint: endpoint, transport: mock, retryDelays: [0, 0], pause: { _ in })
     }
 
+    func testSwitchToLocalOrRevokedConsentStopsQueuedAudio() async throws {
+        typealias Permission = ElevenLabsTranscriber.Permission
+        let queued = try XCTUnwrap(Permission(online: true, acknowledged: true, savedKey: "test", model: "m"))
+        let wav = try makeWAV(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: wav) }
+        let mock = MockUpload([(200, reply)])
+        for current in [
+            Permission(online: false, acknowledged: true, savedKey: "test", model: "m"),
+            Permission(online: true, acknowledged: false, savedKey: "test", model: "m"),
+            Permission(online: true, acknowledged: true, savedKey: "other", model: "m"),
+            Permission(online: true, acknowledged: true, savedKey: "test", model: "other")
+        ] {
+            let service = transcriber(mock).checking { try queued.require(current) }
+            do {
+                _ = try await service.transcribe(wav: wav, from: 0, language: nil, progress: { _ in })
+                XCTFail("Stale provider job")
+            } catch RecordingAccess.Denied.provider {}
+        }
+        let sent = await mock.seen.count
+        XCTAssertEqual(sent, 0)
+    }
+
+    func testPrivateBeforeDispatchAndBeforeRetryStopsUploads() async throws {
+        let wav = try makeWAV(seconds: 1)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: wav); try? FileManager.default.removeItem(at: root) }
+        let store = try LocalLibraryStore(rootURL: root), access = RecordingAccess(root: root)
+        let row = LibraryRecording(title: "Queued", source: .imported, mediaRelativePath: "audio.wav")
+        try await store.create(row)
+        let mock = MockUpload([(503, ""), (200, reply)])
+        let service = ElevenLabsTranscriber(apiKey: "test", transport: mock, retryDelays: [0], pause: { _ in
+            _ = try? await store.update(id: row.id) { $0.setPrivate(true) }
+        }).checking { try access.require([row]) }
+        for isPrivate in [true, false] {
+            try await store.update(id: row.id) { $0.setPrivate(isPrivate) }
+            do {
+                _ = try await service.transcribe(wav: wav, from: 0, language: nil, progress: { _ in })
+                XCTFail("Recording became private")
+            } catch RecordingAccess.Denied.recording {}
+            let sent = await mock.seen.count
+            XCTAssertEqual(sent, isPrivate ? 0 : 1)
+        }
+    }
+
     func testRequestCarriesKeyFieldsAndAudioButNotTheKeyInTheBody() async throws {
         let wav = try makeWAV(seconds: 2); defer { try? FileManager.default.removeItem(at: wav) }
         let mock = MockUpload([(200, reply)])

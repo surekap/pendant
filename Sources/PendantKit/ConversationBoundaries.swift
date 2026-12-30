@@ -5,13 +5,16 @@ import Foundation
 /// and applied every time pages are assembled into encounters.
 public struct ConversationBoundaries: Sendable, Equatable {
     private struct Stored: Codable {
+        var version: Int? = nil
         var splitBefore: [String]
         var joinBefore: [String]
     }
 
-    private let file: GuardedFile
-    /// Where a file that could not be read was put. It is never overwritten; the lists start empty then.
-    public var damagedFile: URL? { file.damagedCopy }
+    private var file: HistoryFile
+    /// An unreadable history stays in place and blocks imports until restored.
+    public var damagedFile: URL? { file.damagedFile }
+    public var historyProblem: HistoryProblem? { file.problem }
+    public func validateHistory() throws { try file.validate() }
     /// Pages where a new conversation always starts.
     public private(set) var splitBefore: Set<String>
     /// Pages where the silence-gap rule must not start a new conversation.
@@ -19,7 +22,11 @@ public struct ConversationBoundaries: Sendable, Equatable {
 
     public init(fileURL: URL) {
         var stored: Stored?
-        file = GuardedFile(fileURL) { stored = try JSONDecoder().decode(Stored.self, from: $0) }
+        file = HistoryFile(fileURL) { data in
+            let value = try JSONDecoder().decode(Stored.self, from: data)
+            guard value.version == nil || value.version == 1 else { throw HistoryProblem.unsupportedVersion }
+            stored = value
+        }
         splitBefore = Set(stored?.splitBefore ?? [])
         joinBefore = Set(stored?.joinBefore ?? [])
     }

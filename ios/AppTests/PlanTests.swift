@@ -216,6 +216,8 @@ final class PlanTests: XCTestCase {
         XCTAssertTrue(LogPace.maySend(onScreen: false, last: now, at: now.addingTimeInterval(900)))
         XCTAssertTrue(LogPace.maySend(onScreen: true, last: now, at: now.addingTimeInterval(1)))
         XCTAssertTrue(LogPace.maySend(onScreen: false, last: now, at: now.addingTimeInterval(-60)), "the clock was set back")
+        XCTAssertFalse(LogPace.maySend(onScreen: true, isICloud: true, last: now, at: now.addingTimeInterval(299)), "each log is a message of its own")
+        XCTAssertTrue(LogPace.maySend(onScreen: true, isICloud: true, last: now, at: now.addingTimeInterval(300)))
     }
 
     // MARK: Before iOS suspends the app

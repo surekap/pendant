@@ -1,3 +1,4 @@
+import ChinwaggleUI
 import AppKit
 import Domain
 import SwiftUI
@@ -141,6 +142,7 @@ struct LibraryDetailView: View {
                 }
                 .padding()
             }
+            .background(Color.lookGround)
             .task(id: jumpTarget) { await jump(with: proxy) }
         }
         .onDeleteCommand { if !selectedLines.isEmpty { pendingDelete = selectedLines } }
@@ -156,16 +158,18 @@ struct LibraryDetailView: View {
             ToolbarItemGroup {
                 // Transcription and summaries run by themselves after a sync; these only
                 // appear when one is missing (it failed, or there was no model or provider yet).
-                if needsTranscript {
+                if needsTranscript && !canTranscribeHere {
+                    Text("Waiting for local transcription").font(.caption)
+                } else if needsTranscript {
                     Button("Transcribe") { transcribe() }
-                        .disabled(settings.transcriptionChoice == nil || isWorking)
+                        .disabled(!canTranscribeHere || settings.transcriptionChoice == nil || isWorking)
                 }
                 if needsSummary {
                     Button("Summarize") { summarize() }
-                        .disabled(settings.summaryBackend == nil || isWorking)
+                        .disabled(!canSummarizeHere || settings.summaryBackend == nil || isWorking)
                 }
                 Menu {
-                    ShareLink(item: draft.markdown(), subject: Text(draft.title)) {
+                    ShareLink(item: SharedRecording(row: draft, access: library.access), preview: SharePreview("Recording")) {
                         Label("Share…", systemImage: "square.and.arrow.up")
                     }
                     Button("Copy as Markdown") { copyMarkdown() }
@@ -173,14 +177,15 @@ struct LibraryDetailView: View {
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
-                .help("Share, copy or save this recording as text")
+                .disabled(!shareVisible)
+                .help(shareVisible ? "Share, copy or save this recording as text" : "Private recordings cannot be shared")
                 Menu {
                     Section("Conversations") {
                         Button("Split Recording at Current Position") { splitAtPlayhead() }
                             .disabled(cutBlocker != nil || !playerReady || isWorking)
                             .help("Cuts this recording in two where the audio player is now. Play to the spot first.")
                         Button("Find Conversations…") { showingSuggestions = true }
-                            .disabled(cutBlocker != nil || draft.transcriptSegments.isEmpty || settings.summaryBackend == nil || isWorking)
+                            .disabled(cutBlocker != nil || draft.transcriptSegments.isEmpty || !canSummarizeHere || settings.summaryBackend == nil || isWorking)
                         Button("Merge with Previous Conversation") { merge(with: neighbors.previous, isNext: false) }
                             .disabled(mergeBlocker != nil || neighbors.previous == nil || isWorking)
                         Button("Merge with Next Conversation") { merge(with: neighbors.next, isNext: true) }
@@ -188,14 +193,14 @@ struct LibraryDetailView: View {
                     }
                     Section("Text") {
                         Button("Write Cleanly…") { confirmingClean = true }
-                            .disabled(draft.visibleSegments.isEmpty || settings.rewriteBackend == nil || isWorking)
+                            .disabled(draft.visibleSegments.isEmpty || !canRewriteHere || settings.rewriteBackend == nil || isWorking)
                         Button("Translate to English…") { confirmingTranslate = true }
                             .disabled(!draft.hasLinesToTranslate || !draft.englishSegments.isEmpty
-                                      || settings.rewriteBackend == nil || isWorking)
+                                      || !canRewriteHere || settings.rewriteBackend == nil || isWorking)
                         Button("Transcribe Again") { transcribe() }
-                            .disabled(settings.transcriptionChoice == nil || draft.mediaRelativePath == nil || isWorking)
+                            .disabled(!canTranscribeHere || settings.transcriptionChoice == nil || draft.mediaRelativePath == nil || isWorking)
                         Button("Summarize Again") { summarize() }
-                            .disabled(settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
+                            .disabled(!canSummarizeHere || settings.summaryBackend == nil || draft.transcriptSegments.isEmpty || isWorking)
                     }
                     Section("Audio") {
                         Button("Show Audio in Finder") { showInFinder() }
@@ -253,7 +258,7 @@ struct LibraryDetailView: View {
         view
         .sheet(isPresented: $showingSuggestions) {
             if let backend = settings.summaryBackend {
-                ConversationSuggestionsSheet(recording: draft, backend: backend) { runCuts($0) }
+                ConversationSuggestionsSheet(recording: draft, backend: library.protectedBackend(backend, for: [draft])) { runCuts($0) }
             }
         }
         .confirmationDialog(
@@ -279,7 +284,7 @@ struct LibraryDetailView: View {
                 Task {
                     await library.deleteAudio(
                         shown, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                        job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                        job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
                     )
                 }
             }
@@ -295,7 +300,7 @@ struct LibraryDetailView: View {
                 Task {
                     await library.deleteRecordings(
                         [shown], encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                        job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                        job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
                     )
                     dismiss()
                 }
@@ -344,7 +349,8 @@ struct LibraryDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("Title", text: $draft.title)
-                .font(.largeTitle.bold())
+                .font(.system(.largeTitle, design: .serif).bold())
+                .foregroundStyle(Color.lookInk)
                 .textFieldStyle(.plain)
                 .focused($titleFocused)
                 // The window gives its first text field focus when it opens, which selects the whole title. Give it
@@ -352,6 +358,14 @@ struct LibraryDetailView: View {
                 .onAppear { DispatchQueue.main.async { titleFocused = false; NSApp.keyWindow?.makeFirstResponder(nil) } }
             Text(metaLine).font(.subheadline).foregroundStyle(.secondary)
             if let cutNotice { Text(cutNotice).font(.caption).foregroundStyle(.secondary) }
+            if library.moreSound.contains(draft.id) {
+                HStack {
+                    Text("More sound arrived after you changed this recording.").font(.caption).foregroundStyle(.secondary)
+                    Button("Make the text again") {
+                        Task { await library.addMoreSound(to: draft.id, job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend) }
+                    }.controlSize(.small)
+                }
+            }
             if let blocker = cutBlocker, case .pendant = draft.source {
                 Text(blocker).font(.caption).foregroundStyle(.secondary)
             }
@@ -359,7 +373,7 @@ struct LibraryDetailView: View {
     }
 
     private var metaLine: String {
-        var parts = [draft.source.displayName]
+        var parts = [draft.deviceName]
         if let duration = draft.duration { parts.append(duration.formattedDuration) }
         parts.append(draft.startedAt.formatted(date: .abbreviated, time: .shortened))
         if !draft.languages.isEmpty { parts.append(SpokenLanguages.list(draft.languages)) }
@@ -378,7 +392,7 @@ struct LibraryDetailView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.lookHighlight, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private static func tags(in text: String) -> [String] {
@@ -397,7 +411,7 @@ struct LibraryDetailView: View {
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Notes").font(.headline)
+                Text("Notes").lookCardTitle()
                 Spacer()
                 if draft.has(.notes) { copyButton(.notes) }
             }
@@ -419,17 +433,17 @@ struct LibraryDetailView: View {
                 .font(.body)
                 .frame(minHeight: 70)
                 .scrollContentBackground(.hidden)
-                .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .background(Color.lookRaised, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
         }
         .padding()
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     private func summaryCard(_ summary: LibraryGeneratedArtifact) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Summary").font(.headline)
+                Text("Summary").lookCardTitle()
                 Spacer()
                 if !editingSummary {
                     copyButton(.summary)
@@ -447,7 +461,7 @@ struct LibraryDetailView: View {
                     .font(.body)
                     .frame(minHeight: 120)
                     .scrollContentBackground(.hidden)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .background(Color.lookRaised, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
                 HStack {
                     Button("Save") {
@@ -461,7 +475,7 @@ struct LibraryDetailView: View {
                     Text("Summarize Again uses your Notes below, so add corrections there too.").font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                Text(summary.text).textSelection(.enabled)
+                readable(summary.text)
                 Text(summary.isEditedByUser
                      ? "Edited by you"
                      : "Generated \(summary.createdAt.formatted(date: .abbreviated, time: .shortened))")
@@ -469,7 +483,7 @@ struct LibraryDetailView: View {
             }
         }
         .padding()
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     /// The diarized labels in the transcript, in order of first appearance.
@@ -502,7 +516,7 @@ struct LibraryDetailView: View {
 
     private var speakersCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Speakers").font(.headline)
+            Text("Speakers").lookCardTitle()
             ForEach(speakerLabels, id: \.self) { label in
                 let lines = draft.transcriptSegments.filter { $0.speaker == label }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -528,19 +542,20 @@ struct LibraryDetailView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     private func cleanTextCard(_ clean: LibraryGeneratedArtifact) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Clean text").font(.headline)
+                Text("Clean text").lookCardTitle()
                 Spacer()
                 if !editingCleanText {
                     Button("Copy", systemImage: "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(clean.text, forType: .string)
+                        guard library.canShare([draft]) else { return }
+                        Exporting.copy(clean.text)
                     }
+                    .disabled(!shareVisible)
                     .buttonStyle(.borderless)
                     .labelStyle(.titleAndIcon)
                     Button("Edit", systemImage: "pencil") {
@@ -557,7 +572,7 @@ struct LibraryDetailView: View {
                     .font(.body)
                     .frame(minHeight: 240)
                     .scrollContentBackground(.hidden)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    .background(Color.lookRaised, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
                 HStack {
                     Button("Save") {
@@ -569,36 +584,36 @@ struct LibraryDetailView: View {
                     Button("Cancel", role: .cancel) { editingCleanText = false }
                 }
             } else {
-                Text(clean.text).textSelection(.enabled)
+                readable(clean.text)
             }
             Text("Written \(clean.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(clean.kind.replacingOccurrences(of: "clean text · ", with: ""))")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     private func listCard(_ part: LibraryExportPart, _ items: [String]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(part.title).font(.headline)
+                Text(part.title).lookCardTitle()
                 Spacer()
                 copyButton(part)
             }
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                Label { Text(item).textSelection(.enabled) } icon: { Image(systemName: "circle.fill").font(.system(size: 5)) }
+                Label { readable(item) } icon: { Image(systemName: "circle.fill").font(.system(size: 5)) }
             }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     private var actionItemsCard: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Action items").font(.headline)
+                Text("Action items").lookCardTitle()
                 Spacer()
                 copyButton(.actionItems)
             }
@@ -608,13 +623,13 @@ struct LibraryDetailView: View {
             }
         }
         .padding()
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
+        .lookCard()
     }
 
     @ViewBuilder
     private var transcriptBody: some View {
         HStack {
-            Text("Transcript").font(.headline)
+            Text("Transcript").lookCardTitle()
             if !draft.englishSegments.isEmpty {
                 Picker("Language", selection: $showEnglish) {
                     Text(originalLanguageName).tag(false)
@@ -714,12 +729,12 @@ struct LibraryDetailView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 64, alignment: .trailing)
                 .help("\(segment.startTime.formattedDuration) into the audio")
-            Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold())\(segment.text)")
+            Text("\(Text(segment.speaker.map { draft.speakerName($0) + ": " } ?? "").bold().foregroundStyle(segment.speaker.map { Color.lookSpeaker(SpeakerPlace.of(label: $0)) } ?? Color.lookInk))\(segment.text)")
             Spacer(minLength: 0)
         }
         .opacity(hidden ? 0.45 : 1)
         .padding(6)
-        .background(selected ? Color.accentColor.opacity(0.3) : (isActive ? Color.accentColor.opacity(0.15) : .clear), in: RoundedRectangle(cornerRadius: 6))
+        .background(selected ? Color.lookPrimary.opacity(0.28) : (isActive ? Color.lookHighlight : .clear), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .onTapGesture { click(segment) }
         .contextMenu {
@@ -729,7 +744,7 @@ struct LibraryDetailView: View {
             Button(hidden && target.count == 1 ? "Show Line" : "Hide \(count)") {
                 if hidden && target.count == 1 { Task { await library.setHidden([segment.id], false, in: draft.id) } } else { hideLines(target) }
             }
-            Button("Copy \(count)") { copyLines(target) }
+            Button("Copy \(count)") { copyLines(target) }.disabled(!shareVisible)
             Button("Delete \(count)…", role: .destructive) { pendingDelete = target }
             Button("Delete All Lines Above…", role: .destructive) { pendingDelete = lines(.before, segment) }
                 .disabled(lines(.before, segment).isEmpty)
@@ -748,15 +763,25 @@ struct LibraryDetailView: View {
         Task { await library.setHidden(ids, true, in: draft.id) }
     }
 
+    private var shareVisible: Bool { library.shareVisible(draft) }
+    private var canTranscribeHere: Bool { shareVisible || settings.transcriptionMode == .local }
+    private var canSummarizeHere: Bool { shareVisible || settings.summaryProviderKind == .appleIntelligence }
+    private var canRewriteHere: Bool { shareVisible || (settings.rewriteProviderKind ?? settings.summaryProviderKind) == .appleIntelligence }
+
+    @ViewBuilder private func readable(_ text: String) -> some View {
+        if shareVisible { Text(text).textSelection(.enabled) } else { Text(text) }
+    }
+
     private func copyLines(_ ids: Set<UUID>) {
+        guard library.canShare([draft]) else { return }
         let text = displayedSegments.filter { ids.contains($0.id) }.map(\.text).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     private var menuActions: RecordingActions {
-        let canTranscribe = settings.transcriptionChoice != nil && draft.mediaRelativePath != nil && !isWorking
-        let canSummarize = settings.summaryBackend != nil && !draft.transcriptSegments.isEmpty && !isWorking
+        let canTranscribe = canTranscribeHere && settings.transcriptionChoice != nil && draft.mediaRelativePath != nil && !isWorking
+        let canSummarize = canSummarizeHere && settings.summaryBackend != nil && !draft.transcriptSegments.isEmpty && !isWorking
         return RecordingActions(
             transcribe: canTranscribe ? { transcribe() } : nil,
             summarize: canSummarize ? { summarize() } : nil,
@@ -765,7 +790,7 @@ struct LibraryDetailView: View {
             skipForward: playerReady ? { playback.skip(by: 15) } : nil,
             splitAtPlayhead: cutBlocker == nil && playerReady && !isWorking ? { splitAtPlayhead() } : nil,
             mergeWithNext: mergeBlocker == nil && neighbors.next != nil && !isWorking ? { merge(with: neighbors.next, isNext: true) } : nil,
-            copyMarkdown: { copyMarkdown() },
+            copyMarkdown: shareVisible ? { copyMarkdown() } : nil,
             showInFinder: draft.mediaRelativePath != nil ? { showInFinder() } : nil,
             delete: { shownInDialog = draft; confirmingDelete = true }
         )
@@ -780,7 +805,7 @@ struct LibraryDetailView: View {
         Task {
             let done = await library.splitPendantRecording(
                 draft, at: requests, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
             )
             cutNotice = done ? "Cut into separate conversations. The new ones are in the Library, in time order." : (library.errorMessage ?? "Could not cut this recording.")
         }
@@ -792,7 +817,7 @@ struct LibraryDetailView: View {
         Task {
             let done = await library.mergePendantRecordings(
                 ids: [draft.id, other.id], encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
             )
             guard done else { cutNotice = library.errorMessage ?? "Could not merge these recordings."; return }
             if isNext { cutNotice = "Merged with the next conversation." } else { dismiss() }
@@ -800,22 +825,27 @@ struct LibraryDetailView: View {
     }
 
     private func copyMarkdown() {
+        guard library.canShare([draft]) else { return }
         Exporting.copy(draft.markdown())
     }
 
     /// One part as plain text, so it reads well pasted into a message.
     private func copy(_ part: LibraryExportPart) {
+        guard library.canShare([draft]) else { return }
         Exporting.copy(draft.export(part, plain: true, english: showEnglish))
     }
 
     private func save(_ part: LibraryExportPart?) {
+        guard library.canShare([draft]) else { return }
         Exporting.save(name: part.map { "\(draft.title) - \($0.title)" } ?? draft.title) { plain in
-            draft.export(part, plain: plain, english: showEnglish)
+            try library.access.require([draft])
+            return draft.export(part, plain: plain, english: showEnglish)
         }
     }
 
     private func copyButton(_ part: LibraryExportPart) -> some View {
         Button("Copy", systemImage: "doc.on.doc") { copy(part) }
+            .disabled(!shareVisible)
             .buttonStyle(.borderless)
             .labelStyle(.titleAndIcon)
             .help("Copy \(part.title.lowercased()) as text")
@@ -916,7 +946,8 @@ private struct PlayerBar: View {
             Spacer()
         }
         .padding()
-        .background(.bar)
+        .background(Color.lookSurface)
+        .overlay(alignment: .top) { Color.lookLine.frame(height: 1) }
     }
 }
 

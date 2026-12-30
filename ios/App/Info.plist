@@ -6,6 +6,21 @@
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>Chinwaggle</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Sound recording</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -22,6 +37,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAccessorySetupBluetoothCompanyIdentifiers</key>
@@ -35,6 +52,7 @@
 	<key>NSAccessorySetupBluetoothServices</key>
 	<array>
 		<string>632DE001-604C-446B-A80F-7963E950F3FB</string>
+
 	</array>
 	<key>NSAccessorySetupKitSupports</key>
 	<array>
@@ -52,13 +70,15 @@
 		</dict>
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>The app collects the recordings from your Pendant, also while it is in the background.</string>
+	<string>Chinwaggle collects recordings from your Pendant in the background.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera reads the link code that your Mac shows.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>The app records with your glasses when you press Record with glasses.</string>
+	<string>The app records with your glasses when you press Record a personal note. It hears your question when you press Ask and then the microphone.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>The app saves the picture of a diagram when you share it and choose Save Image.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>The app makes a draft text of your recordings on this iPhone while you wait for the Mac.</string>
+	<string>The app makes draft text on this iPhone: while people speak, of your questions to the assistant, and of your recordings while you wait for the Mac.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -68,7 +88,12 @@
 	<array>
 		<string>audio</string>
 		<string>bluetooth-central</string>
+		<string>remote-notification</string>
 	</array>
+	<key>PendantCloudContainer</key>
+	<string>$(PENDANT_CLOUD_CONTAINER)</string>
+	<key>PendantCloudKeychainGroup</key>
+	<string>$(PENDANT_CLOUD_KEYCHAIN_GROUP)</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

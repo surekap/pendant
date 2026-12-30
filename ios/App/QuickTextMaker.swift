@@ -69,6 +69,8 @@ final class QuickTextMaker: ObservableObject {
     /// Nil: the person was not asked yet.
     @Published private(set) var isOn: Bool?
     var note: (String) -> Void = { _ in }
+    /// The live text uses the engine.
+    var isHeld: () -> Bool = { false }
 
     private let engine: any QuickEngine
     private let settings: UserDefaults
@@ -111,6 +113,9 @@ final class QuickTextMaker: ObservableObject {
         Task { await checkLanguage() }
     }
 
+    /// `isHeld` changed. A draft that was stopped goes on later: its finished parts are saved.
+    func holdChanged() { if isHeld() { task?.cancel() } else { startNext() } }
+
     private func checkLanguage() async {
         language = await engine.language()
         startNext()
@@ -127,7 +132,13 @@ final class QuickTextMaker: ObservableObject {
 
     func turnOn() async {
         set(isOn: true)
-        guard case .needsDownload(let name) = language, !isDownloading else { return startNext() }
+        guard language?.mustDownload == true, !isDownloading else { return startNext() }
+        await download()
+    }
+
+    /// Only the language file: the live text needs it too, also when the person wants no drafts.
+    func download() async {
+        guard case .needsDownload(let name) = language, !isDownloading else { return }
         (isDownloading, downloadProblem) = (true, nil)
         do {
             try await engine.download(name)
@@ -180,7 +191,7 @@ final class QuickTextMaker: ObservableObject {
     }
 
     private func startNext() {
-        guard isActive, task == nil, let ledger, case .ready(let language) = language, isOn == true else { return }
+        guard isActive, !isHeld(), task == nil, let ledger, case .ready(let language) = language, isOn == true else { return }
         guard let job = asked.first ?? automatic, QuickPart.next(texts.first { $0.id == job.id }, all: job.pages, times: [:]) != nil else {
             if !asked.isEmpty { asked.removeFirst(); startNext() }
             return
@@ -268,6 +279,9 @@ final class QuickTextMaker: ObservableObject {
         if let current, texts.first(where: { $0.id == current.id }).map({ $0.span.intersects(span) }) ?? false { forget(current.id) }
         keep(QuickRules.removing(span, from: texts))
     }
+
+    /// The live text until now, and at its end. It shows in the row of its recording like a draft.
+    func keep(live: QuickText) { keep(live.lines.isEmpty ? texts.filter { $0.id != live.id } : QuickRules.adding(live, to: texts)) }
 
     /// After a new library of the Mac.
     func clean(recordings: [LibraryRecording], imported: [String: Int]) { keep(QuickRules.cleaned(texts, recordings: recordings, imported: imported)) }

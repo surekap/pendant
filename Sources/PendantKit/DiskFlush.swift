@@ -3,13 +3,13 @@ import Foundation
 /// Puts files on the disk itself, so that a power cut cannot take them. `fsync` only hands the data to the drive,
 /// which may still hold it in its own memory. `F_FULLFSYNC` also makes the drive write out everything it was handed
 /// before. So many files need one `fsync` each, and then one `F_FULLFSYNC`.
-struct DiskFlush: Sendable {
+package struct DiskFlush: Sendable {
     /// Hands a file or a folder to the drive.
-    var handOver: @Sendable (URL) throws -> Void
+    package var handOver: @Sendable (URL) throws -> Void
     /// Hands a file over and makes the drive write everything it holds.
-    var writeOut: @Sendable (URL) throws -> Void
+    package var writeOut: @Sendable (URL) throws -> Void
 
-    static let disk = DiskFlush(
+    package static let disk = DiskFlush(
         handOver: { url in try open(url) { fsync($0) } },
         writeOut: { url in
             #if canImport(Darwin)
@@ -19,6 +19,10 @@ struct DiskFlush: Sendable {
             #endif
         }
     )
+
+    package init(handOver: @escaping @Sendable (URL) throws -> Void, writeOut: @escaping @Sendable (URL) throws -> Void) {
+        (self.handOver, self.writeOut) = (handOver, writeOut)
+    }
 
     private static func open(_ url: URL, _ work: (Int32) -> Int32) throws {
         let file = url.path.withCString { openForReading($0) }

@@ -25,19 +25,42 @@ public extension LocalTranscriptionEngine {
         if model.hasSuffix(".en.bin") { return try whole("en") }
         try validate(job)
 
-        let runs = try languageRuns(of: job, model: model, from: start, answers: answers, onProgress: { onProgress?(.detecting($0)) }, isCancelled: isCancelled)
-        guard runs.count > 1 else { return try whole(runs.first?.language) }
-        return try transcribe(job, runs: runs, onProgress: { onProgress?(.transcribing($0)) }, isCancelled: isCancelled)
+        let (runs, strays) = try languageRuns(of: job, model: model, from: start, answers: answers, onProgress: { onProgress?(.detecting($0)) }, isCancelled: isCancelled)
+        let result = runs.count > 1
+            ? try transcribe(job, runs: runs, onProgress: { onProgress?(.transcribing($0)) }, isCancelled: isCancelled)
+            : try whole(runs.first?.language)
+        return try rewritingStrays(strays, in: result, of: job, from: start, isCancelled: isCancelled)
+    }
+
+    /// The pieces whose language `LanguagePlan.withoutStrays` changed, and the language of every piece as whisper heard it there.
+    private struct Strays {
+        var pieces: [SpeechPiece] = []
+        var changed: [Int] = []
+        var languages: [String?] = []
+    }
+
+    /// A stray piece that got a loop or no text in the language around it is written again on its own, in the language whisper
+    /// heard, and takes the place of the lines there. When that gives no text at all, the lines stay.
+    private func rewritingStrays(
+        _ strays: Strays, in result: LocalTranscriptionResult, of job: LocalTranscriptionJob, from start: TimeInterval, isCancelled: @escaping () -> Bool
+    ) throws -> LocalTranscriptionResult {
+        let (again, gone) = LanguagePlan.toRewrite(changed: strays.changed, pieces: strays.pieces, lines: result.segments)
+        guard !again.isEmpty else { return result }
+        let runs = LanguagePlan.runs(for: again, pieces: strays.pieces, languages: strays.languages, from: start, to: WAVInfo.seconds(of: job.audioURL) ?? start)
+        let redone = try transcribe(job, runs: runs, onProgress: { _ in }, isCancelled: isCancelled)
+        guard !redone.segments.isEmpty else { return result }
+        let kept = result.segments.indices.filter { !gone.contains($0) }.map { result.segments[$0] }
+        return .init(lines: kept + redone.segments, provenance: result.provenance)
     }
 
     /// Finds which language is spoken where.
     private func languageRuns(
         of job: LocalTranscriptionJob, model: String, from start: TimeInterval, answers: LanguageAnswers,
         onProgress: @escaping @Sendable (Double) -> Void, isCancelled: @escaping () -> Bool
-    ) throws -> [LanguageRun] {
+    ) throws -> (runs: [LanguageRun], strays: Strays) {
         let end = WAVInfo.seconds(of: job.audioURL) ?? start, spoken = job.spokenLanguages
         let pieces = try SpeechPieces.pieces(of: job.audioURL, from: start)
-        guard !pieces.isEmpty else { return [] }
+        guard !pieces.isEmpty else { return ([], Strays()) }
         // In the worst case every piece is unsure and is written once per language, which takes longer than the audio. The
         // limit is there for a process that hangs: a recording with noise or many languages must not fail every time.
         let session = session(for: job, limit: job.timeout + Double(pieces.count * (2 + 4 * spoken.count)), isCancelled: isCancelled)
@@ -103,14 +126,18 @@ public extension LocalTranscriptionEngine {
 
         let languages = heard.enumerated().map { index, answer -> String? in
             // An unsure answer for a sound with hardly any speech has no say, also when no comparison is needed.
-            guard let answer, answer.probability >= LanguagePlan.sure || pieces[index].speech >= 0.5 else { return nil }
+            guard let answer, answer.probability >= LanguagePlan.sure || pieces[index].speech >= LanguagePlan.enoughSpeech else { return nil }
             return LanguagePlan.choose(heard: answer, spoken: spoken, scores: scores[index])
         }
-        let runs = LanguagePlan.runs(pieces: pieces, languages: LanguagePlan.withoutNoise(languages, pieces: pieces), from: start, to: end)
+        let believed = LanguagePlan.withoutNoise(languages, pieces: pieces)
+        let written = LanguagePlan.withoutStrays(believed, pieces: pieces, spoken: spoken)
+        let changed = pieces.indices.filter { believed[$0] != written[$0] }
+        let strays = Strays(pieces: pieces, changed: changed, languages: pieces.indices.map { changed.contains($0) ? believed[$0] : written[$0] })
+        let runs = LanguagePlan.runs(pieces: pieces, languages: written, from: start, to: end)
         // No piece could say anything: the only language the user speaks, or else the best guess if there is a fair one.
-        guard runs.count == 1, runs[0].language == nil else { return runs }
-        if Set(spoken).count == 1 { return [LanguageRun(start: start, end: end, language: spoken[0])] }
-        return [LanguageRun(start: start, end: end, language: WhisperLanguageDetector.choose(from: heard.compactMap { $0 }.max { $0.probability < $1.probability }))]
+        guard runs.count == 1, runs[0].language == nil else { return (runs, strays) }
+        let guess = Set(spoken).count == 1 ? spoken[0] : WhisperLanguageDetector.choose(from: heard.compactMap { $0 }.max { $0.probability < $1.probability })
+        return ([LanguageRun(start: start, end: end, language: guess)], strays)
     }
 
     private func transcribe(
@@ -140,9 +167,7 @@ public extension LocalTranscriptionEngine {
                 }
             }
         }
-        lines.sort { $0.startTime < $1.startTime }
-        return LocalTranscriptionResult(text: lines.map(\.text).joined(separator: " "), segments: lines, language: lines.languages(fallback: nil).first,
-                                        provenance: job.provenance(last!))
+        return .init(lines: lines, provenance: job.provenance(last!))
     }
 
     internal func session(for job: LocalTranscriptionJob, limit: TimeInterval, isCancelled: @escaping () -> Bool) -> Session {
@@ -161,6 +186,14 @@ public extension LocalTranscriptionEngine {
             guard try WAVSlicer.write(audio, from: range.0, to: range.1, into: file) else { throw LocalTranscriptionError.invalidAudio(audio) }
             return file
         }
+    }
+}
+
+private extension LocalTranscriptionResult {
+    /// The result for lines from several runs, in any order.
+    init(lines: [TranscriptSegment], provenance: LocalTranscriptionProvenance) {
+        let lines = lines.sorted { $0.startTime < $1.startTime }
+        self.init(text: lines.map(\.text).joined(separator: " "), segments: lines, language: lines.languages(fallback: nil).first, provenance: provenance)
     }
 }
 

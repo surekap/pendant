@@ -37,6 +37,17 @@ public struct URLSessionOptionalLLMTransport: OptionalLLMTransport {
 /// never configures a Limitless host, and permits HTTP only on loopback hosts.
 public struct OptionalLLMProvider: Sendable {
     public static let maximumTranscriptBytes = 2 * 1_024 * 1_024
+    private var beforeSend: SendCheck = {}
+
+    public func checking(_ check: @escaping SendCheck) -> Self {
+        var copy = self
+        copy.beforeSend = {
+            try await beforeSend()
+            try await check()
+        }
+        return copy
+    }
+
     private let transport: any OptionalLLMTransport
 
     public init(transport: any OptionalLLMTransport = URLSessionOptionalLLMTransport()) {
@@ -88,6 +99,7 @@ public struct OptionalLLMProvider: Sendable {
         urlRequest.httpBody = try JSONEncoder().encode(body)
 
         let (data, response): (Data, HTTPURLResponse)
+        try await beforeSend()
         do { (data, response) = try await transport.send(urlRequest) }
         catch { throw OptionalLLMProviderError.transportFailed }
         guard (200..<300).contains(response.statusCode) else {

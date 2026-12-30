@@ -124,4 +124,14 @@ final class LiveTextStoreTests: XCTestCase {
         XCTAssertFalse(records.flatMap(\.transcriptSegments).contains { $0.text.contains("secret-live-words") })
         XCTAssertEqual(records.count, 1)
     }
+
+    /// Glasses and files are other devices. Their recordings can have the same time as the Pendant.
+    func testARecordingOfAnotherDeviceChangesNothing() throws {
+        let session = try save(line(10, 20)), own = recording(8, 30)
+        let other = LibraryRecording(title: "Talk", source: .imported, startedAt: own.startedAt, endedAt: own.endedAt, processingState: .ready, transcriptSegments: own.transcriptSegments)
+        XCTAssertEqual(try store.clean(recordings: [other], now: at(1_100)), [:])
+        try store.deleteLines(of: [other])
+        XCTAssertEqual(store.sessions(), [session])
+        XCTAssertEqual(try store.clean(recordings: [other, own], now: at(1_100)), [session.id: [own.id]])
+    }
 }

@@ -218,4 +218,79 @@ final class QuickTextMakerTests: XCTestCase {
         XCTAssertNil(maker.working)
         XCTAssertEqual(QuickTextFiles(folder: made.file("quick-texts")).load(), [])
     }
+
+    // MARK: The live text
+
+    private func live(_ from: Double, _ to: Double, first: Int = 0, last: Int = 10) -> QuickText {
+        let pages = [first, last].map { PendantPageIdentity(deviceID: "test-pendant-id", sessionID: "1", runID: "2", sequence: $0, pageIndex: $0) }
+        return QuickText(id: QuickText.liveMark + "a", pages: pages, start: start.addingTimeInterval(from), through: start.addingTimeInterval(to), language: "live", madeAt: start,
+                         lines: [.init(id: UUID(), start: start.addingTimeInterval(from), end: start.addingTimeInterval(to), text: "heard live")])
+    }
+
+    func testADraftStopsForTheLiveTextAndGoesOnAfterIt() async {
+        let maker = await maker()
+        var isLive = false
+        maker.isHeld = { isLive }
+        await engine.set(slow: true)
+        maker.make(job(0..<40))
+        await until { await engine.isWorking }
+        isLive = true
+        maker.holdChanged()
+        await until { maker.working == nil }
+        XCTAssertNil(maker.working)
+        await engine.set(slow: false)
+        maker.look(newest: job(40..<80), isCopying: false, now: later)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(maker.working, "nothing starts during the live text")
+        XCTAssertEqual(maker.texts, [])
+        isLive = false
+        maker.holdChanged()
+        await until { maker.isDone(job(0..<40)) }
+        XCTAssertTrue(maker.isDone(job(0..<40)))
+    }
+
+    func testTheLiveTextStaysUntilTheDraftOfTheRecording() async {
+        let maker = await maker()
+        let text = live(3, 15)
+        maker.keep(live: text)
+        let span = DateInterval(start: start, end: start.addingTimeInterval(60))
+        XCTAssertEqual(QuickRules.lines(in: span, of: maker.texts).map(\.text), ["heard live"])
+        XCTAssertFalse(QuickRules.isCovered(text.span, by: maker.texts), "a live text can have holes, so the draft is still made")
+        XCTAssertEqual(QuickTextFiles(folder: made.file("quick-texts")).load(), [text], "also after a new start of the app")
+        maker.make(job(0..<40))
+        await until { maker.isDone(job(0..<40)) }
+        XCTAssertFalse(maker.texts.contains(where: \.isLive))
+        XCTAssertFalse(QuickRules.lines(in: span, of: maker.texts).contains { $0.text == "heard live" })
+    }
+
+    func testTheLiveTextNeedsNoDrafts() async {
+        let maker = await maker(isOn: false)
+        maker.keep(live: live(3, 15))
+        XCTAssertEqual(maker.texts.count, 1)
+        maker.keep(live: { var one = live(3, 15); one.lines = []; return one }())
+        XCTAssertEqual(maker.texts, [], "the person deleted the recording")
+    }
+
+    func testTheLanguageFileAloneTurnsNoDraftsOn() async {
+        await engine.set(.needsDownload("mul-IN"))
+        let maker = await maker(isOn: nil)
+        await maker.download()
+        let downloads = await engine.downloads
+        XCTAssertEqual(downloads, ["mul-IN"])
+        XCTAssertEqual(maker.language, .ready("mul-IN"))
+        XCTAssertNil(maker.isOn)
+    }
+
+    func testTheLiveTextWaitsUntilTheEngineIsFree() async throws {
+        let turns = TurnEngine(engine)
+        await engine.set(slow: true)
+        let sound = made.file("sound.wav")
+        try AVAudioFile(forWriting: sound, settings: AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!.settings).write(from: { let one = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!, frameCapacity: 24_000)!; one.frameLength = 24_000; return one }())
+        let draft = Task { try await turns.pieces(in: sound, language: "mul-IN") }
+        await until { await engine.isWorking }
+        draft.cancel()
+        await turns.idle()
+        let isWorking = await engine.isWorking
+        XCTAssertFalse(isWorking)
+    }
 }

@@ -229,6 +229,7 @@ final class RecordingDeletionTests: XCTestCase {
         for n in 0..<6 { try send(n, at: Double(n)) } // everything again
         // Even when the user's cuts are gone, and with any gap.
         try FileManager.default.removeItem(at: boundariesURL)
+        try FileManager.default.removeItem(at: boundariesURL.appendingPathExtension("backup"))
         for minutes in [1, 60, 1] {
             gap = UInt64(minutes) * 60_000
             let after = try await sync()
@@ -316,6 +317,47 @@ final class RecordingDeletionTests: XCTestCase {
     }
 
     // MARK: - Failures and stops between two steps
+
+    func testInvalidBoundariesBlockReplayAndSharingUntilRestored() async throws {
+        try send(0, at: 0)
+        let rows = try await sync()
+        let access = RecordingAccess(root: root)
+        try access.require(rows)
+        let prior = await context()
+        try Data(#"{"version":99,"splitBefore":[],"joinBefore":[]}"#.utf8).write(to: boundariesURL)
+        XCTAssertThrowsError(try prior.validateHistory())
+        for _ in 0..<2 {
+            let fresh = await context()
+            XCTAssertEqual(fresh.boundaries.historyProblem, .unsupportedVersion)
+            XCTAssertThrowsError(try fresh.pipeline())
+            XCTAssertThrowsError(try access.require(rows))
+            XCTAssertEqual(stored, [0])
+        }
+        try Data(#"{"splitBefore":[],"joinBefore":[]}"#.utf8).write(to: boundariesURL)
+        try access.require(rows)
+    }
+
+    func testCorruptHistoryStopsReplayAndPurgeUntilRestored() async throws {
+        try send(0, at: 0)
+        let rows = try await sync()
+        try await delete(rows, purge: false)
+        let prior = await context()
+        let pipeline = try prior.pipeline()
+        let good = try Data(contentsOf: registryURL)
+        try Data("{".utf8).write(to: registryURL)
+        XCTAssertThrowsError(try prior.pipeline())
+        XCTAssertThrowsError(try pipeline.removeDeletedPages())
+        for _ in 0..<2 {
+            let fresh = await context()
+            XCTAssertThrowsError(try fresh.pipeline())
+            XCTAssertEqual(stored, [0])
+            XCTAssertTrue(fresh.library.isEmpty)
+        }
+        try good.write(to: registryURL)
+        let after = try await sync()
+        XCTAssertTrue(after.isEmpty)
+        XCTAssertTrue(stored.isEmpty)
+    }
 
     func testWhenTheListCannotBeSavedNothingIsDeleted() async throws {
         try send(0, at: 0)
@@ -531,6 +573,7 @@ final class RecordingDeletionTests: XCTestCase {
         try usePagesOfEqualLength()
         for (late, time) in [(20, 0.5), (21, 3.5)] {
             try? FileManager.default.removeItem(at: boundariesURL)
+            try? FileManager.default.removeItem(at: boundariesURL.appendingPathExtension("backup"))
             for n in 0..<6 { try send(n, at: 1 + Double(n)) }
             let shown = try await sync()[0]
             try send(late, at: time)
@@ -831,6 +874,7 @@ final class RecordingDeletionTests: XCTestCase {
             try boundaries.split(at: cuts.map(\.pageKey))
             let pieces = try await context().pipeline().shownAudio(of: try await sync())
             try FileManager.default.removeItem(at: boundariesURL)
+            try FileManager.default.removeItem(at: boundariesURL.appendingPathExtension("backup"))
             return audio.transcripts(after: cuts, through: through, pieces: pieces)
         }
         func check(_ found: [ShownAudio.PieceTranscript], _ wanted: [(Bool, Double?)], line: UInt = #line) {

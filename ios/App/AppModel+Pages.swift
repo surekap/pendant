@@ -36,6 +36,7 @@ extension AppModel {
         ledgerChange = pages.change
         quick.use(pages.ledger)
         uploader.start(ledger: pages.ledger, queue: pages.queue, newestPage: pages.newest?.receivedAt)
+        startCloud()
         journal.note("pages ready after-ms=\(DeviceFacts.millisecondsSinceAppStarted) stored=\(pages.ledger.recordCount) waiting=\(uploader.waiting)"
             + (pages.newest.map { " newest=\($0.identity.pageIndex) stored-seconds-ago=\(Int(-$0.receivedAt.timeIntervalSinceNow))" } ?? ""))
         note(pages.sinceStart, pages.audio)
@@ -107,9 +108,11 @@ extension AppModel {
                 try? await Task.sleep(for: .seconds(1))
                 if BeforeSleep.isOver(lastEvent: lastEvent, isBusy: willLook || isLooking || askingTheMac, remaining: app.backgroundTimeRemaining, at: .now) {
                     uploader?.send(isLeaving: true)
+                    await uploader?.settled()
                     updateTimedNotices()
                     if BeforeSleep.mayWrite(last: lastWrite, at: .now) { writeNotes() }
                     uploader?.sendLog()
+                    await uploader?.settled()
                     break
                 }
             }

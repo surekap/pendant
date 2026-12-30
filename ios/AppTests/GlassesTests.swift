@@ -56,7 +56,7 @@ final class GlassesTests: XCTestCase {
 
     func testTheTextOfEachState() {
         XCTAssertEqual(Glasses.text(.starting, isSilent: false), "Connecting to the glasses")
-        XCTAssertEqual(Glasses.text(.recording, isSilent: false), "Recording with the glasses")
+        XCTAssertEqual(Glasses.text(.recording, isSilent: false), "Recording a personal note")
         XCTAssertEqual(Glasses.text(.recording, isSilent: true), "No sound from the glasses")
         XCTAssertEqual(Glasses.text(.recording, isSilent: true, wasHeard: true), "Nothing heard for some seconds")
         XCTAssertEqual(Glasses.text(.paused(.notConnected), isSilent: false), "Paused: the glasses are not connected")
@@ -138,6 +138,74 @@ final class GlassesTests: XCTestCase {
         XCTAssertEqual(SoundPartStore(folder: folder).recordings(), [])
     }
 
+    /// The person can be in a search or on the page of a recording, where the text beside the button does not show.
+    func testAFailedDeletionOrShareTellsThePersonOnEachScreen() async throws {
+        let glasses = await make()
+        await record(glasses, seconds: 6)
+        let one = try XCTUnwrap(glasses.recordings.first)
+        space.bytes = 150_000_000
+        await glasses.share(one, playing: nil) { false }
+        XCTAssertNil(glasses.shared)
+        XCTAssertNil(glasses.failure)
+        await glasses.share(one, playing: nil) { true }
+        XCTAssertEqual(glasses.failure, "The iPhone has not enough free space to play this now.")
+        XCTAssertNil(glasses.shared)
+        XCTAssertNil(glasses.preparing)
+        glasses.failure = nil
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        await glasses.delete(one)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        XCTAssertEqual(glasses.failure, "The recording could not be deleted. Try again.")
+        XCTAssertNil(glasses.problem)
+        XCTAssertEqual(glasses.recordings, [one])
+    }
+
+    /// The Mac would bring it back.
+    func testWithoutTheMarkOfADeletionTheSoundStays() async throws {
+        let glasses = await make()
+        await record(glasses, seconds: 1)
+        let one = try XCTUnwrap(glasses.recordings.first)
+        glasses.willDelete = { _ in throw CocoaError(.fileWriteOutOfSpace) }
+        await glasses.delete(one)
+        XCTAssertEqual(glasses.recordings.map(\.id), [one.id])
+        XCTAssertNotNil(glasses.failure)
+        glasses.willDelete = { [store = glasses.store] in XCTAssertFalse(store.files(of: $0).isEmpty, "the mark comes first") }
+        await glasses.delete(one)
+        XCTAssertEqual(glasses.recordings, [])
+    }
+
+    func testADeletionOnTheMacNeverTakesTheRecordingThatRuns() async throws {
+        let glasses = await make()
+        await record(glasses, seconds: 1)
+        let old = try XCTUnwrap(glasses.recordings.first)
+        await glasses.press()
+        await until { glasses.state == .recording }
+        microphone.play(6)
+        await until { glasses.running.map { !glasses.store.files(of: $0).isEmpty } ?? false }
+        let running = try XCTUnwrap(glasses.running)
+        await glasses.deletedOnTheMac([old.id, running, UUID()])
+        XCTAssertEqual(glasses.recordings, [])
+        XCTAssertFalse(glasses.store.files(of: running).isEmpty)
+        await glasses.stop()
+        await until { !glasses.recordings.isEmpty }
+        XCTAssertEqual(glasses.recordings.map(\.id), [running])
+    }
+
+    func testARecordingThatCannotBeReadIsNotSilentlyMissing() async throws {
+        let glasses = await make()
+        await record(glasses, seconds: 6)
+        XCTAssertEqual(glasses.unreadable, 0)
+        let bad = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: bad, withIntermediateDirectories: true)
+        let empty = await make()
+        XCTAssertEqual(empty.unreadable, 0, "a folder without a part is no recording")
+        try Data("damaged".utf8).write(to: bad.appendingPathComponent("00000000.part"))
+        let later = await make()
+        XCTAssertEqual(later.unreadable, 1)
+        XCTAssertEqual(later.recordings.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bad.appendingPathComponent("00000000.part").path))
+    }
+
     /// The app was killed. The store has parts and no end.
     func testAnOpenRecordingIsClosedAtTheStart() async throws {
         let id = UUID(), writer = try SoundPartWriter(recording: id) { [folder] in try SoundPartStore(folder: folder).save($0) }
@@ -150,13 +218,13 @@ final class GlassesTests: XCTestCase {
 
     func testThePlayerDoesNotPlayDuringARecording() async throws {
         let player = Player()
-        player.block = { "Stop the glasses recording first." }
+        player.block = { "Stop the personal note first." }
         var asked = 0
         player.play("x", title: "x") { asked += 1; throw PlayerProblem(text: "no") }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(asked, 0)
         XCTAssertNil(player.id)
-        XCTAssertEqual(player.problem, "Stop the glasses recording first.")
+        XCTAssertEqual(player.problem, "Stop the personal note first.")
     }
 
     func testTheNotifications() async {
@@ -188,6 +256,8 @@ final class GlassesTests: XCTestCase {
         for _ in 0..<400 where glasses.isOn { try? await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(notices.last, .ended(.noSpace))
         XCTAssertEqual(GlassesNotice.ended(.noSpace).text, Glasses.text(.noSpace))
+        XCTAssertEqual(GlassesNotice.needsTheApp.text, "Your personal note stopped. Open Chinwaggle to go on.")
+        XCTAssertEqual(GlassesNotice.endsAfterPause.text, "Your personal note ended after a pause of 10 minutes. The sound before it is saved.")
     }
 
     /// The recording ends below 1 GB. What it saved must still play.

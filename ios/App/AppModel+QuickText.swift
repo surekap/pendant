@@ -1,16 +1,49 @@
 import Domain
 import PendantKit
+import UIKit
 
 /// If this iPhone has the pages for a draft.
 enum QuickPages: Equatable { case looking, missing, there(QuickJob) }
 
 extension AppModel {
     /// One for all drafts.
-    static func makeQuickEngine() -> any QuickEngine {
+    static func makeQuickEngine() -> TurnEngine {
         #if targetEnvironment(simulator)
         if let engine = MadeUpQuickEngine() { return TurnEngine(engine) }
         #endif
         return TurnEngine(AppleQuickEngine())
+    }
+
+    func makeLive() -> Live {
+        let live = Live(transcriber: Self.makeLiveEngine()) { [engine, weak self] in
+            await self?.assistant.quiet()
+            await engine.idle()
+            guard case .ready(let name) = await engine.language() else { return [] }
+            return [LiveRecognizer(locale: name, languages: ["en"])]
+        }
+        live.note = { [journal] in journal.note($0) }
+        live.devices = liveDevices()
+        watchLiveDevices(live)
+        live.keepScreenOn = { if UIApplication.shared.isIdleTimerDisabled != $0 { UIApplication.shared.isIdleTimerDisabled = $0 } }
+        live.turned = { [weak self, weak live, quick, clips] in
+            if live?.isBusy == true { self?.assistant.makeWay() }
+            quick.holdChanged()
+            clips.lookAgain()
+        }
+        quick.isHeld = { [weak self, weak live] in live?.isBusy == true || self?.assistant.isHearing == true }
+        languageCame = quick.$language.removeDuplicates().sink { [weak live] in if case .ready = $0 { live?.newEngine() } }
+        #if targetEnvironment(simulator)
+        MadeUpLiveStart.run(live)
+        #endif
+        return live
+    }
+
+    private static func makeLiveEngine() -> any LiveTranscriber {
+        #if targetEnvironment(simulator)
+        MadeUpLiveEngine()
+        #else
+        AppleLiveTranscriber(endLimit: .seconds(25)) // iOS gives about 30 seconds after the app left the screen
+        #endif
     }
 
     func turnOnDrafts() {
@@ -41,7 +74,7 @@ extension AppModel {
         guard quick.isOn == true else { return }
         let isCopying = collector?.progress != nil
         switch QuickRules.newest(library.recordings, library.local) {
-        case nil: quick.look(newest: nil, isCopying: isCopying)
+        case nil, .sound, .file: quick.look(newest: nil, isCopying: isCopying)
         case .local(let one): quick.look(newest: QuickJob(one), isCopying: isCopying)
         case .recording(let one):
             guard let ledger, let span = QuickRules.waits(one), !QuickRules.isCovered(span, by: quick.texts) else { return quick.look(newest: nil, isCopying: isCopying) }

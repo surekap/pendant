@@ -6,14 +6,26 @@ public enum RecordingSource: Codable, Hashable, Sendable {
     case systemAudio
     case imported
 
-    public var displayName: String {
+    /// What recorded it, for the tag in the lists.
+    public var device: String {
         switch self {
-        case .pendant(let deviceName): deviceName.isEmpty || deviceName == "Pendant" ? "Pendant" : "Pendant · \(deviceName)"
-        case .macApplication(let name): "Mac · \(name)"
-        case .systemAudio: "Mac · System Audio"
+        case .pendant: "Pendant"
+        case .macApplication, .systemAudio: "Mac"
         case .imported: "Imported"
         }
     }
+
+    /// More about it, when there is more to say.
+    public var detail: String? {
+        switch self {
+        case .pendant(let deviceName): deviceName.isEmpty || deviceName == "Pendant" ? nil : deviceName
+        case .macApplication(let name): name
+        case .systemAudio: "System Audio"
+        case .imported: nil
+        }
+    }
+
+    public var displayName: String { [device, detail].compactMap { $0 }.joined(separator: " · ") }
 }
 
 public enum RecordingStatus: String, Codable, CaseIterable, Sendable {

@@ -19,6 +19,8 @@ final class AppModel {
     let background: BackgroundSync
     let status: AppStatusModel
     let gateway: GatewayController
+    let inbox: InboxController
+    let files: FileImportController
     /// Opens the one window. Set by the menu bar icon, which exists from launch, so the Dock icon can use it.
     var openMainWindow: (() -> Void)?
     /// Set at the same place.
@@ -28,6 +30,9 @@ final class AppModel {
         phone = PhoneLinkController(client: client, library: library, settings: settings, sync: sync)
         live = LiveController(client: client, library: library, settings: settings)
         phone.onLive = { [live] in await live.receive($0) }
+        inbox = InboxController(library: library, settings: settings)
+        files = FileImportController(library: library, inbox: inbox)
+        phone.onInbox = { [inbox] in inbox.request() }
         background = BackgroundSync(client: client, library: library, settings: settings, coordinator: sync, phone: phone)
         status = AppStatusModel(client: client, sync: sync, background: background, library: library, phone: phone)
         gateway = GatewayController(library: library, client: client, background: background, phone: phone)
@@ -36,6 +41,11 @@ final class AppModel {
 
 /// Clicking the Dock icon while no window is open opens the window, as "Open library" does.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// iCloud tells the Mac about a new message with a silent push. `CKSyncEngine` listens by itself after this.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if CloudRights.ofThisApp != nil { NSApplication.shared.registerForRemoteNotifications() }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag else { return true }
         return MainActor.assumeIsolated {
@@ -100,6 +110,7 @@ struct LessLimitlessApp: App {
         model.background.start()
         model.live.start()
         model.phone.start()
+        model.inbox.start()
         model.gateway.start()
         model.status.start()
     }
@@ -116,6 +127,7 @@ struct LessLimitlessApp: App {
                 .environmentObject(phone)
                 .environmentObject(gateway)
                 .environmentObject(live)
+                .modifier(FileImportScreen(files: AppModel.shared.files))
                 .frame(minWidth: 900, minHeight: 620)
         }
         .windowStyle(.automatic)
@@ -125,6 +137,7 @@ struct LessLimitlessApp: App {
         .restorationBehavior(.disabled)
         .commands {
             AppCommands(navigation: navigation, client: pendantClient, sync: sync, background: background, library: library, settings: settings, phone: phone)
+            WelcomeCommands()
         }
         MenuBarExtra {
             MenuBarView(model: status, client: pendantClient, background: background, sync: sync, loginItem: status.loginItem, phone: phone, live: live, navigation: navigation, gateway: gateway)

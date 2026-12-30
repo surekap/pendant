@@ -32,10 +32,18 @@ enum QuickRules {
     /// The Mac will not make a text by itself.
     static func isFinal(_ recording: LibraryRecording) -> Bool { recording.processingState == .failed || recording.skipTranscription }
 
+    /// The Mac has the sound of this iPhone, and no text yet.
+    static func showsOwnDraft(_ recording: LibraryRecording) -> Bool { recording.processingState != .ready && recording.transcriptSegments.isEmpty }
+
     /// The lines that a row of the list shows and the search finds.
-    static func lines(of row: LibraryDays.Row, in texts: [QuickText]) -> [QuickText.Line] {
+    /// `own`: the draft of the sound that this iPhone has for this row, by its ID.
+    static func lines(of row: LibraryDays.Row, in texts: [QuickText], own: [QuickText.Line] = []) -> [QuickText.Line] {
+        // Its own lines: another recording can have the same time.
+        if case .sound(let one) = row { return one.lines }
+        if case .recording(let one) = row, !own.isEmpty { return showsOwnDraft(one) ? own : [] }
         guard !texts.isEmpty else { return [] }
         switch row {
+        case .sound, .file: return []
         case .local(let one): return lines(in: one.span, of: texts)
         case .recording(let one):
             switch shown(one, in: texts) {
@@ -81,8 +89,9 @@ enum QuickRules {
         texts.flatMap(\.lines).filter { $0.start >= span.start && $0.start < span.end }.sorted { $0.start < $1.start }
     }
 
+    /// A live text does not count: it can have holes.
     static func isCovered(_ span: DateInterval, by texts: [QuickText]) -> Bool {
-        texts.contains { $0.span.start <= span.start.addingTimeInterval(slack) && $0.span.end >= span.end.addingTimeInterval(-slack) }
+        texts.contains { !$0.isLive && $0.span.start <= span.start.addingTimeInterval(slack) && $0.span.end >= span.end.addingTimeInterval(-slack) }
     }
 
     /// Without the drafts that nothing needs any more. Only with a library of the Mac.

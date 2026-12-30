@@ -202,6 +202,56 @@ final class MixedLanguageTranscriptionTests: XCTestCase {
         XCTAssertLessThanOrEqual(lines[3].endTime, 19.8 + 0.001)
     }
 
+    // MARK: a few seconds in a language the user does not speak
+
+    private func writeStray(_ seconds: Double = 3) throws {
+        try write([.tone(12, FakeWhisper.en), .silence(0.6), .tone(seconds, FakeWhisper.icelandic), .silence(0.6), .tone(12, FakeWhisper.en)])
+    }
+
+    func testAStrayPieceIsWrittenTogetherWithTheSoundAroundIt() throws {
+        try writeStray()
+        let runner = FakeWhisper()
+        runner.strayText = "Where is it?" // three lines with the same text would become one
+        let result = try engine(runner).transcribeByLanguage(job(spoken: ["en", "hi"]))
+        XCTAssertEqual(runner.calls.filter { !$0.contains("-dl") }, [["-m", "/m/model.bin", "-f", audio.path, "-oj", "-l", "en", "-pp"]], "one run, no second pass")
+        XCTAssertEqual(result.segments.map(\.language), ["en", "en", "en"])
+    }
+
+    func testAStrayPieceStaysAsHeardWithoutChosenLanguagesOrWhenItIsLong() throws {
+        try writeStray()
+        XCTAssertEqual(try engine(FakeWhisper()).transcribeByLanguage(job(spoken: [])).segments.map(\.language), ["en", "is", "en"])
+        try writeStray(11)
+        XCTAssertEqual(try engine(FakeWhisper()).transcribeByLanguage(job(spoken: ["en", "hi"])).segments.map(\.language), ["en", "is", "en"])
+    }
+
+    /// A loop, or no text at all, is worse than the wrong language: then the piece is written as before.
+    func testAStrayPieceThatLoopsOrDisappearsIsWrittenOnItsOwn() throws {
+        try writeStray()
+        for text in [String(repeating: "and then ", count: 20), nil] {
+            let runner = FakeWhisper()
+            runner.strayText = .some(text)
+            let result = try engine(runner).transcribeByLanguage(job(spoken: ["en", "hi"]))
+            XCTAssertEqual(result.segments.map(\.language), ["en", "is", "en"])
+            XCTAssertEqual(result.segments.map(\.text), ["Good morning", "Good morning", "Good morning"])
+            XCTAssertEqual(result.segments[1].startTime, 12.6, accuracy: 0.6)
+            XCTAssertEqual(result.segments, result.segments.sorted { $0.startTime < $1.startTime })
+            XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["en", "is"], "only that piece again")
+            XCTAssertEqual(leftovers, [])
+        }
+    }
+
+    func testAStrayPieceThatLoopsInARecordingWithSeveralRuns() throws {
+        try write([.tone(12, FakeWhisper.en), .silence(0.6), .tone(3, FakeWhisper.icelandic), .silence(0.6), .tone(12, FakeWhisper.hi)])
+        for text in [String(repeating: "and then ", count: 20), nil] {
+            let runner = FakeWhisper()
+            runner.strayText = .some(text)
+            let result = try engine(runner).transcribeByLanguage(job(spoken: ["en", "hi"]))
+            XCTAssertEqual(result.segments.map(\.language), ["en", "is", "hi"])
+            XCTAssertEqual(result.text, "Good morning Good morning नमस्ते")
+            XCTAssertEqual(runner.calls.filter { $0.contains("-oj") }.map { FakeWhisper.value("-l", $0) }, ["en", "hi", "is"])
+        }
+    }
+
     // MARK: long recordings
 
     /// Foundation's Process raises an Objective-C exception above 4096 arguments, which ends the app.
@@ -352,13 +402,15 @@ final class WhisperFileProgressTests: XCTestCase {
 
 /// Stands in for whisper-cli: the loudness of the tones in a file says which language was spoken.
 private final class FakeWhisper: LocalTranscriptionProcessRunning {
-    static let en: Int16 = 3_000, hi: Int16 = 4_000, te: Int16 = 5_000, urdu: Int16 = 6_000, noise: Int16 = 900
+    static let en: Int16 = 3_000, hi: Int16 = 4_000, te: Int16 = 5_000, urdu: Int16 = 6_000, icelandic: Int16 = 7_000, noise: Int16 = 900
     enum Failure { case exit, noAnswer }
 
     var calls: [[String]] = []
     var timeouts: [TimeInterval] = []
     var extraLine: String?
     var overrun: TimeInterval = 0
+    /// What whisper writes for the Icelandic piece in a run in another language. The inner nil is no line at all.
+    var strayText: String??
     var failing: (flag: String, how: Failure)?
 
     static func value(_ flag: String, _ arguments: [String]) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
@@ -384,6 +436,7 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
                 case Self.hi: ("hi", 0.97)
                 case Self.te: ("ta", 0.81)
                 case Self.urdu: ("ur", 0.55)
+                case Self.icelandic: ("is", 0.99)
                 default: ("en", 0.5)
                 }
                 log += "whisper_full_with_state: auto-detected language: \(code) (p = \(p))\n"
@@ -400,7 +453,11 @@ private final class FakeWhisper: LocalTranscriptionProcessRunning {
             let offset = Self.value("-ot", arguments).flatMap(Double.init).map { $0 / 1000 } ?? 0
             let text = ["hi": "नमस्ते", "ta": "நாளை", "te": "నమస్కారం"][language] ?? "Good morning"
             var lines: [[String: Any]] = tones.filter { $0.end > offset && $0.amplitude > 1_000 }
-                .map { ["start": max(offset, $0.start), "end": $0.end + overrun, "text": text] }
+                .compactMap { tone in
+                    var own: String? = text
+                    if let strayText, language != "is", tone.amplitude > Int(Self.icelandic) - 100 { own = strayText }
+                    return own.map { ["start": max(offset, tone.start), "end": tone.end + overrun, "text": $0] }
+                }
             if let extraLine { lines.append(["start": offset, "end": offset + 0.1, "text": extraLine]) }
             try write(["result": ["language": language == "auto" ? "en" : language], "transcription": lines], for: file)
         }

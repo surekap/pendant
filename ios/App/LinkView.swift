@@ -11,7 +11,7 @@ struct LinkView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            LookForm {
                 Section {
                     if camera == .authorized {
                         CodeScanner { save($0) }.frame(height: 280).clipShape(.rect(cornerRadius: 12)).listRowInsets(EdgeInsets())
@@ -33,6 +33,13 @@ struct LinkView: View {
                     // Not a SecureField: iOS would offer to store the key in Passwords, which other devices can read too.
                     TextField("pendant-link:…", text: $text, axis: .vertical).lineLimit(1...4).autocorrectionDisabled().textInputAutocapitalization(.never).privacySensitive()
                     Button("Link") { save(text) }.disabled(text.isEmpty)
+                }
+                if CloudPhone.isAvailable {
+                    Section {
+                        Button("Use iCloud instead") { if model.setWay(iCloud: true) { dismiss() } }
+                    } footer: {
+                        Text("Without Tailscale and without a code. The two find each other when both have the same Apple Account. Text can come later than with Tailscale.")
+                    }
                 }
                 if let wrong { Section { Problem(text: wrong) } }
             }

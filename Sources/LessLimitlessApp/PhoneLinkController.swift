@@ -16,8 +16,14 @@ final class PhoneLinkController: ObservableObject {
     /// Why the key cannot be used or saved.
     @Published private(set) var keyProblem: String?
 
+    /// The second way for the same messages. Off until a person turns it on.
+    let cloud: CloudLinkController
+
     /// Takes live audio from the iPhone. Set before `start`.
     var onLive: ((LiveRequest) async -> LiveAnswer)?
+
+    /// Something new is in the inbox.
+    var onInbox: (() -> Void)?
 
     private let client: PendantClient
     private let library: LibraryController
@@ -52,6 +58,7 @@ final class PhoneLinkController: ObservableObject {
         contact = .load(from: defaults)
         keyFile = PhoneLinkKeyFile(libraryFolder: library.libraryFolder)
         audio = PhoneAudioCache(libraryFolder: library.libraryFolder)
+        cloud = CloudLinkController(library: library, defaults: defaults)
         library.waitsForLatePages = collector == .iPhone
         do { key = try keyFile.load() } catch { keyProblem = "The key of the iPhone (\(PhoneLinkKeyFile.fileName) in the library folder) could not be read. Make a new key." }
     }
@@ -75,6 +82,8 @@ final class PhoneLinkController: ObservableObject {
             }
         }.store(in: &subscriptions)
         startServer()
+        cloud.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
+        cloud.start(handlers(), knows: { [weak self] mark in await self?.key.map { CloudMark.of($0) == mark } ?? false }) { [logFile] text in try? logFile.append("\(Date().ISO8601Format()) [Mac] \(text)") }
         if collector == .iPhone { imports?.request() }
     }
 
@@ -87,7 +96,7 @@ final class PhoneLinkController: ObservableObject {
         library.waitsForLatePages = new == .iPhone
         if new == .iPhone {
             client.disable()
-            if key == nil, keyProblem == nil { makeNewKey() }
+            if key == nil, keyProblem == nil, !cloud.isOn { makeNewKey() } // with iCloud, no code is needed
             imports?.request()
         } else {
             client.enableIfRemembered()
@@ -103,7 +112,11 @@ final class PhoneLinkController: ObservableObject {
         startServer()
     }
 
-    func removePhone() {
+    var routes: PhoneRoutes { PhoneRoutes(tailscale: key != nil, iCloud: cloud.isOn) }
+
+    func removePhone(stopBoth: Bool = false) {
+        let remaining = routes.removingCode(stopBoth: stopBoth)
+        cloud.set(remaining.iCloud)
         // The server stops also when the file cannot be removed.
         key = nil
         startServer()
@@ -166,7 +179,7 @@ final class PhoneLinkController: ObservableObject {
         return PhoneLinkHandlers(
             hello: { [weak self] in
                 guard let self else { throw Problem.notReady }
-                return HelloAnswer(pendantID: try await self.pages().pendantID(), macCollects: await self.collector == .mac)
+                return HelloAnswer(pendantID: try await self.pages().pendantID(), macCollects: await self.collector == .mac, mac: await self.cloud.macID())
             },
             pages: { [weak self] bundle in
                 guard let self else { throw Problem.notReady }
@@ -185,8 +198,39 @@ final class PhoneLinkController: ObservableObject {
             },
             log: { text in try logFile.append(text) },
             contact: { [weak self] in Task { @MainActor in self?.noteContact() } },
-            live: { [weak self] in await self?.takeLive($0) })
+            live: { [weak self] in await self?.takeLive($0) },
+            recordings: recordingHandlers(),
+            assistant: { AssistantOfferSource().offer(AssistantOfferLines.chosen) })
     }
+
+    /// Sound of all other devices. It never touches the pages of the Pendant.
+    private func recordingHandlers() -> RecordingHandlers {
+        let inbox = library.inbox, library = library
+        return RecordingHandlers(
+            states: { try await library.inboxStates() },
+            store: { [weak self] bundle in
+                let result = try await inbox.store(bundle)
+                if !result.changed.isEmpty { await self?.inboxChanged() }
+                return result.answer
+            },
+            // The mark is enough: the import completes the deletion, also after a stop of the app.
+            delete: { [weak self] ids in
+                try await Self.each(ids) { try await inbox.mark($0, as: .deleted) } then: { await self?.inboxChanged() }
+            },
+            importAgain: { [weak self] ids in
+                try await Self.each(ids) { try await library.importAgain($0) } then: { await self?.inboxChanged() }
+            })
+    }
+
+    /// One recording with a problem must not stop the others. The iPhone gets the first error and asks again.
+    private nonisolated static func each(_ ids: [UUID], _ work: (UUID) async throws -> Void, then: () async -> Void) async throws {
+        var problem: (any Error)?
+        for id in ids { do { try await work(id) } catch { problem = problem ?? error } }
+        await then()
+        if let problem { throw problem }
+    }
+
+    private func inboxChanged() { onInbox?() }
 
     private func takeLive(_ request: LiveRequest) async -> LiveAnswer? { await onLive?(request) }
 
@@ -202,7 +246,7 @@ final class PhoneLinkController: ObservableObject {
 
     private func apply(_ changes: [PhoneChange]) async throws -> [ChangeAnswer] {
         try await library.applyPhoneChanges(changes, encounterGapMilliseconds: settings.encounterGapMilliseconds, job: settings.transcriptionChoice,
-                                            summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                                            summaryBackend: settings.automaticSummaryBackend)
     }
 
     func audioCopy(of id: UUID) async throws -> URL? {
@@ -252,6 +296,9 @@ final class PhoneLinkController: ObservableObject {
 extension PhoneLinkController {
     /// For the menu bar icon.
     var phoneStatus: AppStatusInput.Phone {
+        if let warning = AppProfileEnd.warning(end: AppProfileEnd.ofThisApp, now: .now) { return .problem(warning) }
+        if cloud.isUsed { return .ready } // one way is enough
+        if cloud.isOn, key == nil { return cloud.problem.map { .problem($0) } ?? .ready }
         if key == nil { return .problem(keyProblem ?? "No iPhone is linked. Open Settings to link it.") }
         switch state {
         case .waitingForAddress: return .problem("The iPhone cannot reach this Mac: Tailscale is not connected.")

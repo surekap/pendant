@@ -26,9 +26,15 @@ public struct PendantLibraryPages: Sendable {
     /// See `PendantPageLedger.changeCount`. Opens the vault.
     public func vaultChangeCount() throws -> Int { try PendantPageLedger.shared(rootURL: vaultRootURL).changeCount }
 
+    public func validateHistory() throws {
+        try boundaries.validateHistory()
+        try deleted.validateHistory()
+    }
+
     /// Opens the vault. `joining` looks at how things would be after joining at these pages.
     public func pipeline(joining keys: [String] = []) throws -> PendantVaultSessionPipeline {
-        try PendantVaultSessionPipeline(
+        try boundaries.validateHistory()
+        return try PendantVaultSessionPipeline(
             vaultRootURL: vaultRootURL,
             assembler: boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterJoining: keys),
             deleted: deleted, library: library, checksOldFiles: checksOldFiles)
@@ -37,6 +43,7 @@ public struct PendantLibraryPages: Sendable {
     /// Each of these cuts would start a recording of its own, and the pages between two cuts would be one recording. To
     /// look at before the cuts are stored.
     public func wouldCut(_ audio: ShownAudio, at cuts: [ShownAudio.Cut]) throws -> Bool {
+        try boundaries.validateHistory()
         let assembler = boundaries.assembler(encounterGapMilliseconds: encounterGapMilliseconds, afterSplitting: cuts.map(\.pageKey))
         let pipeline = try PendantVaultSessionPipeline(
             vaultRootURL: vaultRootURL, assembler: assembler, deleted: deleted, library: library, checksOldFiles: checksOldFiles)
@@ -69,6 +76,8 @@ public struct RecordingDeletion: Sendable {
         public var grown: [UUID: [PendantPageIdentity]] = [:]
         /// Recordings that are different in another way since the user saw them. Nothing of them has changed.
         public var changed: [UUID] = []
+        /// A committed row with staged audio that still has to be removed.
+        public var cleanupPending: [UUID] = []
         /// The list of deleted pages could not be saved, or the vault could not be opened. Nothing was deleted for it.
         public var problem: String?
 
@@ -78,6 +87,9 @@ public struct RecordingDeletion: Sendable {
         public func message(for part: Part) -> String? {
             var lines: [String] = []
             if let problem { lines.append(problem) }
+            if !cleanupPending.isEmpty {
+                lines.append("Removed from the library. Audio cleanup is pending. Check disk permissions and reopen Chinwaggle to retry.")
+            }
             if !changed.isEmpty {
                 lines.append("\(changed.count) recording(s) are different now: Pendant pages arrived, or they were joined with another recording. "
                     + (part == .recording ? "They were not deleted." : "The audio was kept.") + " Look at them again, then repeat.")
@@ -125,7 +137,7 @@ public struct RecordingDeletion: Sendable {
             var added: [DeletedPage] = []
             var kept = false
             if case .pendant = recording.source {
-                guard let map, holders != nil else {
+                guard deleted.damagedFile == nil, let map, holders != nil else {
                     report.problem = Self.vaultProblem
                     report.failed.append(id)
                     continue
@@ -171,6 +183,9 @@ public struct RecordingDeletion: Sendable {
                 case .recording: try await store.delete(id: id)
                 case .audioOnly: try await store.removeMedia(id: id)
                 }
+            } catch LocalLibraryStoreError.mediaCleanupPending {
+                // The library committed. Keep the page tombstones and the inbox deletion mark.
+                report.cleanupPending.append(id)
             } catch {
                 // If this fails too, the pages stay: the recording is still there and holds them.
                 try? registry.remove(added)

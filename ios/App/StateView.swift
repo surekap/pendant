@@ -16,7 +16,7 @@ struct StateView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            LookList {
                 if !model.allProblems.isEmpty {
                     Section("Problems") {
                         ForEach(model.allProblems, id: \.self) { Problem(text: $0) }
@@ -43,6 +43,12 @@ struct StateView: View {
                         if let last = model.collector?.lastSync {
                             LabeledContent("Last check", value: "\(ClockTime.text(last)), \(model.collector?.lastSyncWasComplete == true ? "complete" : "stopped early")")
                         }
+                        if let client = model.collector?.client, client.needsPairingReset {
+                            Button("Try reconnecting once") {
+                                if !client.tryReconnectingOnce() { model.problem = "Check that Bluetooth is on and the Pendant is still paired." }
+                            }
+                            Text(client.lastEvent).font(.footnote)
+                        }
                         Button("Sync now") { model.syncNow() }.disabled(model.step != .collect)
                     }
                     Button("Add Pendant") { model.addPendant() }.disabled((model.step != .addPendant || model.macCollects) && model.step != .collect)
@@ -53,17 +59,30 @@ struct StateView: View {
                     }
                 }
                 Section("Mac") {
+                    if CloudPhone.isAvailable || model.usesICloud {
+                        Toggle("Connect through iCloud", isOn: Binding(get: { model.choseICloud }, set: { model.setWay(iCloud: $0) }))
+                    }
+                    if model.choseICloud {
+                        if let cloud = model.cloud { CloudRows(cloud: cloud) }
+                    } else if model.hasCode, CloudPhone.isAvailable {
+                        Toggle("Use iCloud when Tailscale fails", isOn: Binding(get: { model.iCloudMayHelp }, set: { model.setICloudHelp($0) }))
+                        if let text = model.iCloudHelpText { Text(text).font(.footnote).foregroundStyle(.secondary) }
+                    }
                     LabeledContent("Last contact", value: model.uploader?.lastAnswer.map(ClockTime.text) ?? "none")
                     LabeledContent("Audio waiting", value: model.waitingText)
+                    SoundRows(link: model.sounds)
                     if library.waitingChanges > 0 { LabeledContent("Changes waiting", value: library.waitingChanges.formatted()) }
-                    Button(model.hasLink ? "Link again" : "Link with the Mac") { showsLink = true }
+                    if !model.choseICloud { Button(model.hasLink ? "Link again" : CloudPhone.isAvailable ? "Link with a code (Tailscale)" : "Link with the Mac") { showsLink = true } }
                 }
                 QuickSettings(model: model, quick: quick)
                 freeing
-                GlassesState(glasses: model.glasses)
+                Section {
+                    NavigationLink("Glasses") { GlassesPage(app: model) }
+                }
                 Section {
                     if let end = model.signature?.end { LabeledContent("This app works until", value: end.formatted(.dateTime.day().month(.wide).year())) }
                     NavigationLink("Log") { LogView(model: model, journal: journal) }
+                    LookEntries()
                 } header: { Text("App") } footer: {
                     if model.signature != nil { Text("Then it must be installed again from the Mac. The recordings stay on this iPhone.") }
                 }
@@ -130,12 +149,54 @@ struct StateView: View {
     }
 }
 
+/// What the iCloud link does now, in plain words, and the one thing to press when it asks for something.
+struct CloudState: View {
+    @ObservedObject var cloud: CloudPhone
+
+    var body: some View {
+        if let problem = cloud.problem { Problem(text: problem) } else { Text(cloud.status.text(on: .iPhone)) }
+        if cloud.status.asksPerson { Button("Use iCloud again") { Task { await cloud.goOn() } } }
+    }
+}
+
+/// On top of the list, while the link is new or needs the person.
+struct CloudNotice: View {
+    @ObservedObject var cloud: CloudPhone
+    let hasLibrary: Bool
+
+    var body: some View {
+        if cloud.problem != nil || (!hasLibrary && cloud.status != .ready) { Section { CloudState(cloud: cloud) } }
+    }
+}
+
+/// The iCloud link.
+private struct CloudRows: View {
+    @ObservedObject var cloud: CloudPhone
+
+    var body: some View {
+        CloudState(cloud: cloud)
+        Text("Audio and text go through your own iCloud storage, locked with a key that only your devices have. Text can come later than with Tailscale.")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
+/// The personal notes and the inbox of the Mac.
+private struct SoundRows: View {
+    @ObservedObject var link: SoundLink
+
+    var body: some View {
+        if link.waiting > 0 { LabeledContent("Personal notes waiting", value: link.waiting.formatted()) }
+        if link.waiting > 0, link.macTakesSound == false { Problem(text: "Update Chinwaggle on your Mac. Then your personal notes can go there.") }
+        if link.refused > 0 { LabeledContent("Personal notes not taken by the Mac", value: link.refused.formatted()) }
+    }
+}
+
 private struct LogView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var journal: Journal
 
     var body: some View {
-        List {
+        LookList {
             Button("Send log to the Mac") { model.sendLog() }.disabled(model.uploader?.maySendLog != true)
             ForEach(journal.recent, id: \.self) { Text($0).font(.caption.monospaced()) }
         }
@@ -148,7 +209,7 @@ extension AppModel {
         guard let client = collector?.client, step == .collect else { return "not added" }
         return switch client.state {
         case .ready: "connected"
-        case .bluetoothUnavailable: "Bluetooth is off"
+        case .bluetoothUnavailable: "no Bluetooth in this app"
         case .unauthorized: "Bluetooth is not allowed"
         case .disabled: "off"
         default: client.isWaitingForPendant ? "not in range" : "connecting"
@@ -162,6 +223,15 @@ extension AppModel {
         return uploader.waiting == 0 ? "none" : ClockTime.minutes(FreeingGate.audio(inPages: uploader.waiting))
     }
 
+    var iCloudHelpText: String? {
+        guard iCloudMayHelp, uploader?.macIsReady == true else { return nil }
+        if ways.isHelping { return "Tailscale does not answer, so iCloud helps now. The app goes back to Tailscale by itself." }
+        if ways.isRefused { return nil }
+        if ways.mac == nil { return "Your Mac does not use iCloud yet. On the Mac, update Chinwaggle and turn iCloud on in Settings > iPhone." }
+        if let cloud, cloud.status != .starting { return "iCloud cannot help now. \(cloud.status.text(on: .iPhone))" }
+        return "After 15 minutes without an answer, audio and text go through your own iCloud storage, locked with a key that only your devices have."
+    }
+
     /// Everything that the person should know, in plain words.
     var allProblems: [String] {
         // For these two, the reason is known here.
@@ -170,13 +240,14 @@ extension AppModel {
         if let shownFreeingProblem { all.append(shownFreeingProblem) }
         if let openingProblem { all.append(openingProblem) }
         if let problem { all.append(problem) }
+        if usesICloud, let problem = cloud?.problem { all.append(problem) }
         if let problem = library.fileProblem { all.append(problem) }
         if step == .waitForFirstUnlock { all.append("The app waits until the iPhone is unlocked.") }
         if macCollects { all.append(step == .collect ? "The Mac also tries to collect from the Pendant. Turn that off in its settings." : "The Mac still collects from the Pendant. Turn that off in its settings first.") }
         if let macProblem, macProblem != .wrongKey { all.append(uploader?.macIsReady == true ? macProblem.text : "The Pendant app on the Mac is not ready yet. This app collects, and tries again by itself.") }
         if let refused = uploader?.refused, refused > 0 { all.append("Pages that the Mac did not take: \(refused). They stay on this iPhone. Sync now tries them again.") }
         if let problem = collector?.client.pageVaultError { all.append(PhoneText.of(problem)) }
-        if collector?.client.state == .bluetoothUnavailable, step == .collect { all.append("Bluetooth is off, so nothing is collected.") }
+        if collector?.client.state == .bluetoothUnavailable, step == .collect { all.append("Bluetooth is unavailable. Turn it on in Settings. If it is already on, close Chinwaggle in the app switcher and open it again.") }
         return all
     }
 }

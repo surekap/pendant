@@ -24,13 +24,13 @@ An app signed with a free Personal Team stops 7 days after signing. Install the 
 2. Accept the Program License Agreement in App Store Connect (appstoreconnect.apple.com > Business). Free apps need no other agreement.
 3. On the Mac, in Xcode > Settings > Accounts: select the account and click "Download Manual Profiles" or sign in again. The paid team must show without "(Personal Team)". (Screen Sharing over Tailscale works for this.) As an alternative, make an App Store Connect API key (role Admin) and use `scripts/testflight-ios.sh --key`. Then Xcode needs no account. Keep the key file out of git.
 4. Create the two app records in App Store Connect (Apps > + > New App), with the bundle IDs and texts in `store-listings.md`. An agent can do this in the browser when the owner is signed in.
-5. For the DMG: create a "Developer ID Application" certificate (Xcode > Settings > Accounts > Manage Certificates > +). Then make an app-specific password (account.apple.com) and run `xcrun notarytool store-credentials pendant-notary` on the Mac. An agent must never type the password.
+5. For the DMG: the Account Holder makes a "Developer ID Application" certificate (G2) on the developer website, with a request file made in Keychain Access on the build Mac. Then `notarytool` gets the team API key. An agent never types a password.
 
 ## What an agent may do after that
 
 | Step | Needs | Yes from the owner |
 |---|---|---|
-| iPhone TestFlight upload (`scripts/testflight-ios.sh`) | items 1–4 | ask |
+| iPhone TestFlight upload (`scripts/testflight-ios.sh --upload`, omit the flag to export locally) | items 1–4 | ask |
 | Signed, notarized DMG (`scripts/make-dmg.sh`) | items 1, 3, 5 | no upload; ask before a GitHub Release |
 | GitHub Release on github.com/surekap/pendant with the DMG | DMG | ask |
 | Mac App Store build (sandbox changes, see `mac-sandbox.md`) | items 1–4 | ask before code changes and before upload |

@@ -1,4 +1,18 @@
+import ChinwaggleUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct ShareableText: Transferable {
+    let text: String
+    let allowed: @MainActor @Sendable () -> Bool
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .utf8PlainText) { item in
+            guard await item.allowed() else { throw CocoaError(.fileReadNoPermission) }
+            return Data(item.text.utf8)
+        }
+    }
+}
 
 /// The mark of a draft in a list.
 struct DraftMark: View {
@@ -12,7 +26,7 @@ struct DraftMark: View {
 /// One line of a draft. A tap plays it.
 struct DraftLine: View {
     let line: QuickText.Line
-    let source: QuickShare.Source
+    let allowed: @MainActor @Sendable () -> Bool
     let play: () -> Void
 
     var body: some View {
@@ -26,19 +40,46 @@ struct DraftLine: View {
             .overlay(alignment: .leading) { DashedLine().stroke(Color.secondary, style: StrokeStyle(lineWidth: 2, dash: [4, 4])).frame(width: 2) }
         }
         .buttonStyle(.borderless).accessibilityHint("Plays from here")
-        .contextMenu { Button("Copy this line as a draft", systemImage: "doc.on.doc") { UIPasteboard.general.string = QuickShare.text([line], from: source) } }
+        .contextMenu {
+            if allowed() {
+                Button("Copy this line as a draft", systemImage: "doc.on.doc") {
+                    if allowed() { UIPasteboard.general.string = QuickShare.text([line]) }
+                }
+            }
+        }
+    }
+}
+
+/// Above a draft that has lines.
+struct DraftHeader: View {
+    let isFinal: Bool
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("DRAFT").font(.headline).accessibilityLabel("Draft")
+            // Very large text would fill the screen, because the header stays at the top.
+            if !size.isAccessibilitySize { Text(Self.banner(isFinal: isFinal)).font(.footnote) }
+        }
+        .foregroundStyle(.primary).textCase(nil).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    static func banner(isFinal: Bool) -> String {
+        "Made on this iPhone. It can have mistakes. Hindi and Telugu are in Latin letters. "
+            + (isFinal ? "The Mac will not replace this text by itself." : "The text from the Mac replaces it automatically.")
     }
 }
 
 struct DraftButtons: View {
     let lines: [QuickText.Line]
-    let source: QuickShare.Source
+    let allowed: @MainActor @Sendable () -> Bool
 
     var body: some View {
-        if let text = QuickShare.text(lines, from: source) {
+        if allowed(), let text = QuickShare.text(lines) {
             RowLayout {
-                Button("Copy draft", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-                ShareLink("Share draft", item: text)
+                Button("Copy draft", systemImage: "doc.on.doc") { if allowed() { UIPasteboard.general.string = text } }
+                ShareLink("Share draft", item: ShareableText(text: text, allowed: allowed), preview: SharePreview("Draft"))
             }
             .buttonStyle(.bordered)
         }
@@ -53,34 +94,22 @@ struct QuickTextView: View {
     let span: DateInterval?
     let isFinal: Bool
     let job: QuickPages
+    var allowed: @MainActor @Sendable () -> Bool = { true }
     let play: (QuickText.Line) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Section {
-            if size.isAccessibilitySize, !lines.isEmpty { Text(banner).font(.footnote).foregroundStyle(.secondary) }
+            if size.isAccessibilitySize, !lines.isEmpty { Text(DraftHeader.banner(isFinal: isFinal)).font(.footnote).foregroundStyle(.secondary) }
             ForEach(lines) { line in
-                DraftLine(line: line, source: .pendant) { play(line) }
+                DraftLine(line: line, allowed: allowed) { play(line) }
             }
             work
-            DraftButtons(lines: lines, source: .pendant)
+            DraftButtons(lines: lines, allowed: allowed)
         } header: {
-            if !lines.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("DRAFT").font(.headline).accessibilityLabel("Draft")
-                    // Very large text would fill the screen, because the header stays at the top.
-                    if !size.isAccessibilitySize { Text(banner).font(.footnote) }
-                }
-                .foregroundStyle(.primary).textCase(nil).frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-            }
+            if !lines.isEmpty { DraftHeader(isFinal: isFinal) }
         }
         .listRowSeparator(.hidden)
-    }
-
-    private var banner: String {
-        "Made on this iPhone. It can have mistakes. Hindi and Telugu are in Latin letters. "
-            + (isFinal ? "The Mac will not replace this text by itself." : "The text from the Mac replaces it automatically.")
     }
 
     /// What the iPhone does now, and what the person can do.
@@ -138,7 +167,7 @@ struct LocalRecordingView: View {
             if let recording = library.local.first(where: { $0.id == id }) {
                 content(recording)
             } else if let ofTheMac {
-                RecordingView(model: model, library: library, player: player, quick: quick, id: ofTheMac)
+                RecordingView(model: model, library: library, player: player, quick: quick, clips: model.clips, link: model.sounds, id: ofTheMac)
             } else {
                 ContentUnavailableView("This recording is not in the list any more", systemImage: "waveform", description: Text("The Mac has its sound."))
             }
@@ -155,10 +184,10 @@ struct LocalRecordingView: View {
     }
 
     private func content(_ recording: LocalRecording) -> some View {
-        List {
+        LookList {
             Section {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Waiting for text").font(.title2.bold())
+                    Text("Waiting for text").font(.system(.title2, design: .serif).bold()).foregroundStyle(Color.lookInk)
                     Text("\(recording.start.formatted(.dateTime.weekday().day().month())) · \(ClockTime.clock(recording.start)) · \(ClockTime.minutes(recording.end.timeIntervalSince(recording.start)))")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("The Mac does not have this recording in its library yet.").font(.footnote).foregroundStyle(.secondary)

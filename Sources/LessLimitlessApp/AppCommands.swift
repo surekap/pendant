@@ -14,6 +14,13 @@ struct AppCommands: Commands {
     @FocusedValue(\.recordingActions) private var recording
 
     var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Import Audio…") {
+                AppModel.shared.openMainWindow?()
+                AppModel.shared.files.choose()
+            }
+            .keyboardShortcut("o")
+        }
         CommandGroup(after: .sidebar) {
             Divider()
             Button("Library") { navigation.destination = .library }.keyboardShortcut("1")

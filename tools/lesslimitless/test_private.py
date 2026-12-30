@@ -79,7 +79,8 @@ class PrivateRecordings(unittest.TestCase):
         self.assertNotIn(self.secret["title"], done.stdout)
 
     def test_the_mark_can_be_set(self):
-        self.output("edit", self.open["id"], "--add-tag", "Private")
+        reply = self.output("edit", self.open["id"], "--add-tag", "Private")
+        self.assertEqual(reply, {"id": self.open["id"].upper(), "status": "private"})
         self.assertEqual(self.output("list"), [])
 
 

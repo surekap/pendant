@@ -29,14 +29,14 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Pendant uses Bluetooth to connect directly to your pendant and copy recordings to this Mac.</string>
+	<string>Chinwaggle uses Bluetooth to connect directly to your pendant and copy recordings to this Mac.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Pendant will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
+	<string>Chinwaggle will use the microphone only when you explicitly start a Mac recording with microphone capture enabled.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Pendant adds a task to Reminders when you choose Add to Reminders.</string>
+	<string>Chinwaggle adds a task to Reminders when you choose Add to Reminders.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Pendant uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
+	<string>Chinwaggle uses Screen Recording permission only when you explicitly capture local system or application audio.</string>
 </dict>
 </plist>

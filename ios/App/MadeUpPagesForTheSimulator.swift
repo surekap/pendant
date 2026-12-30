@@ -1,4 +1,5 @@
 #if targetEnvironment(simulator)
+import Domain
 import Foundation
 import PendantKit
 
@@ -77,4 +78,62 @@ enum MadeUpPage {
         return field(1, UInt64(time.timeIntervalSince1970 * 1_000)) + (0..<frames).reduce(into: Data()) { data, _ in data += field(3, field(2, audio)) }
     }
 }
+
+/// Live text without a Pendant: `-madeUpLive text|older|silent` starts it, and gives a made-up page each 1.5 seconds.
+@MainActor
+enum MadeUpLiveStart {
+    private static let kind = UserDefaults.standard.string(forKey: "madeUpLive")
+    static let isOn = kind != nil
+
+    static func run(_ live: Live) {
+        guard let kind else { return }
+        Task {
+            // `-madeUpLiveWaits YES`: a person taps "Go live".
+            if !UserDefaults.standard.bool(forKey: "madeUpLiveWaits") { try? await Task.sleep(for: .seconds(2)); live.start() }
+            for number in 0... {
+                try? await Task.sleep(for: .milliseconds(1_500))
+                guard kind != "silent" else { continue }
+                let chunk = LiveChunk(number: number, previous: number - 1, start: .now.addingTimeInterval(-1.5), samples: 24_000, packets: Array(repeating: Data([0xF8]), count: 75))
+                live.take(kind == "older" ? .older(seconds: 720 - number) : .chunk(chunk), of: PendantPageIdentity(deviceID: "made-up", sessionID: "1", runID: "2", sequence: number, pageIndex: number), now: .now)
+            }
+        }
+    }
+}
+
+/// One made-up word for each piece of sound.
+actor MadeUpLiveEngine: LiveTranscriber {
+    private static let text = "We can send the revised price on Monday. Hum kal payment bhej denge, but the invoice is not ready. Then we need the drawings before Friday. Theek hai, I will call them after lunch.".split(separator: " ")
+    private var output: AsyncThrowingStream<LivePiece, Error>.Continuation?
+    private var recognizer = LiveRecognizer(locale: "mul-IN", languages: ["en"])
+    private var words: [LiveWord] = [], said = 0
+
+    func start(_ recognizers: [LiveRecognizer]) async throws -> AsyncThrowingStream<LivePiece, Error> {
+        (recognizer, words) = (recognizers[0], [])
+        let (pieces, output) = AsyncThrowingStream.makeStream(of: LivePiece.self)
+        self.output = output
+        return pieces
+    }
+
+    func hear(_ samples: [Float], at time: TimeInterval) async {
+        let end = time + Double(samples.count) / 16_000
+        let count = max(1, Int((end - time) * 2)) // two words in a second
+        for place in 0..<count {
+            let start = time + (end - time) * Double(place) / Double(count)
+            words.append(LiveWord(text: " \(Self.text[said % Self.text.count])", start: start, end: start + 0.3, confidence: 0.9))
+            said += 1
+        }
+        let isFinal = words.last?.text.hasSuffix(".") == true || words.count > 12
+        output?.yield(LivePiece(recognizer: recognizer, words: words, end: end, isFinal: isFinal))
+        if isFinal { words = [] }
+    }
+
+    func finish() async {
+        if let last = words.last { output?.yield(LivePiece(recognizer: recognizer, words: words, end: last.end, isFinal: true)) }
+        output?.finish()
+        (output, words) = (nil, [])
+    }
+}
+#else
+/// Only in the simulator.
+enum MadeUpLiveStart { static let isOn = false }
 #endif

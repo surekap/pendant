@@ -113,12 +113,11 @@ public struct TranscriptTools {
         let file = root.appendingPathComponent("library.json")
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
             file.resolvingSymlinksInPath().standardizedFileURL == file.standardizedFileURL,
-            let library = try? LocalLibraryStore.readOnlyRecordings(in: root),
-            let hidden = try? MergedRecordings(root: root).privateIDs(of: library)
+            let library = try? RecordingAccess(root: root).shareable()
         else { throw MCPToolError("Cannot read the configured library.") }
         let scope = LibraryFilter(tag: permission.flatMap { $0.tag.isEmpty ? nil : $0.tag })
         let recordings = library.filter { recording in
-            scope.matches(recording) && !hidden.contains(recording.id) && recording.processingState == .ready
+            scope.matches(recording) && recording.processingState == .ready
                 && recording.transcriptSegments.contains { !recording.hiddenSegmentIDs.contains($0.id) }
         }
         if name == Self.search {

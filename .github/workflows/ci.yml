@@ -2,26 +2,42 @@ name: CI
 
 'on':
   push:
-    branches: [pendant]
+    branches: [main, pendant]
   pull_request:
-    branches: [pendant]
+    branches: [main, pendant]
 
 permissions:
   contents: read
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v7
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install native dependencies
         run: brew install opus pkg-config cmake
-      - name: Resolve dependencies
-        run: swift package resolve
-      - name: Run tests
-        run: swift test
+      - name: Run tests with locked dependencies
+        run: swift test --disable-automatic-resolution
+      - name: CLI and MCP integration
+        run: |
+          swift build --disable-automatic-resolution --product lesslimitless
+          swift build --disable-automatic-resolution --product chinwaggle-mcp
+          LESSLIMITLESS_TEST_BINARY="$PWD/.build/debug/lesslimitless" \
+          CHINWAGGLE_MCP_TEST_BINARY="$PWD/.build/debug/chinwaggle-mcp" \
+            python3 -B -m unittest tools/chinwaggle-mcp/test_server.py tools/lesslimitless/test_private.py
+      - name: Installer and release safeguards
+        run: |
+          ./scripts/test-install-app.sh
+          ./scripts/test-release.sh
       - name: Verify local app bundle
         run: ./scripts/build-macos.sh --debug
+      - name: Build iOS libraries and test the app
+        run: |
+          ./scripts/build-opus-ios.sh
+          ./scripts/build-ios.sh
+          ./ios/build-app.sh simulator
+      - name: Check both dependency locks
+        if: always()
+        run: git diff --exit-code HEAD -- Package.resolved ios/Pendant.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved

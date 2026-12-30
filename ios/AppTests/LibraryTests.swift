@@ -1,16 +1,18 @@
 import Domain
-import PendantKit
+@testable import PendantKit
 import XCTest
 @testable import Pendant
 
 @MainActor
 final class LibraryTests: XCTestCase {
     private var made: MadeUpPages!
+    private let run = UUID().uuidString
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
     override func setUp() async throws {
         made = try MadeUpPages()
         FakeMac.headers = [:]
     }
+    override func tearDown() async throws { FakeMac.ended(run) } // a last refresh can go on
 
     private func until(_ what: () -> Bool) async { for _ in 0..<250 where !what() { try? await Task.sleep(for: .milliseconds(20)) } }
 
@@ -20,7 +22,7 @@ final class LibraryTests: XCTestCase {
 
     private func store() -> LibraryStore {
         let store = LibraryStore()
-        store.makeClient = { MacClient($0, session: URLSession(configuration: FakeMac.settings)) }
+        store.makeClient = { [run] in MacClient($0, session: URLSession(configuration: FakeMac.settings(of: run))) }
         store.link = FakeMac.link
         store.open(folder: made.folder)
         return store
@@ -32,10 +34,10 @@ final class LibraryTests: XCTestCase {
 
     func testTheLibraryIsSavedAndAnErrorIsNeverAnEmptyLibrary() async throws {
         let one = recording("One"), two = recording("Two", at: 100)
-        nonisolated(unsafe) var status = 200, asked: [String?] = []
+        let status = Locked(200), asked = Locked<[String?]>([])
         FakeMac.answer = { request, _ in
-            asked.append(request.value(forHTTPHeaderField: "If-None-Match"))
-            return (status, status == 200 ? Self.data([one, two], revision: "\"1\"") : Data())
+            asked.value.append(request.value(forHTTPHeaderField: "If-None-Match"))
+            return (status.value, status.value == 200 ? Self.data([one, two], revision: "\"1\"") : Data())
         }
         let first = store()
         XCTAssertFalse(first.hasLibrary)
@@ -46,30 +48,30 @@ final class LibraryTests: XCTestCase {
         let later = store()
         await until { later.hasLibrary }
         for next in [503, 401, 500, 304] {
-            status = next
+            status.value = next
             later.refresh()
             await until { !later.isRefreshing }
             XCTAssertEqual(later.recordings.count, 2, "\(next)")
             XCTAssertEqual(later.problem == nil, next == 304)
         }
-        XCTAssertEqual(asked, [nil, "\"1\"", "\"1\"", "\"1\"", "\"1\""])
+        XCTAssertEqual(asked.value, [nil, "\"1\"", "\"1\"", "\"1\"", "\"1\""])
     }
 
     func testAnEditIsShownAtOnceSurvivesANewStartAndLeavesWhenTheLibraryCame() async throws {
         let one = recording("Old")
-        nonisolated(unsafe) var isThere = true, library = one, sent: [PhoneChange] = [], result = ChangeResult.applied
+        let isThere = Locked(true), library = Locked(one), sent = Locked<[PhoneChange]>([]), result = Locked(ChangeResult.applied)
         FakeMac.answer = { request, body in
-            guard isThere else { return (503, Data()) }
-            guard request.url?.path == "/v1/changes" else { return (200, Self.data([library], revision: "\(library.title)")) }
+            guard isThere.value else { return (503, Data()) }
+            guard request.url?.path == "/v1/changes" else { return (200, Self.data([library.value], revision: "\(library.value.title)")) }
             let changes = try! PhoneLink.decoder.decode([PhoneChange].self, from: body)
-            sent += changes
-            if result == .applied { for change in changes { _ = change.edit.apply(to: &library) } }
-            return (200, try! PhoneLink.encoder.encode(changes.map { ChangeAnswer(id: $0.id, result: result) }))
+            sent.value += changes
+            if result.value == .applied { for change in changes { _ = change.edit.apply(to: &library.value) } }
+            return (200, try! PhoneLink.encoder.encode(changes.map { ChangeAnswer(id: $0.id, result: result.value) }))
         }
         let first = store()
         first.refresh()
         await until { first.hasLibrary && !first.isRefreshing }
-        isThere = false
+        isThere.value = false
         XCTAssertNil(first.edit(first.recordings[0], .title(old: "Old", new: "New")))
         XCTAssertEqual(first.recordings[0].title, "New")
         XCTAssertTrue(first.isWaiting(one.id))
@@ -79,66 +81,93 @@ final class LibraryTests: XCTestCase {
         let later = store()
         await until { later.hasLibrary }
         XCTAssertEqual(later.recordings[0].title, "New")
-        isThere = true
-        result = .failed
+        isThere.value = true
+        result.value = .failed
         later.refresh()
         await until { !later.isRefreshing }
         XCTAssertEqual(later.recordings[0].title, "New", "a change that failed is tried again")
         XCTAssertEqual(later.waitingChanges, 1)
-        result = .applied
+        result.value = .applied
         later.refresh()
         await until { !later.isRefreshing }
         XCTAssertEqual(later.recordings[0].title, "New")
         XCTAssertEqual(later.changes?.items, [])
-        XCTAssertEqual(Set(sent.map(\.id)).count, 1, "the same change keeps its ID")
+        XCTAssertEqual(Set(sent.value.map(\.id)).count, 1, "the same change keeps its ID")
+    }
+
+    /// Through iCloud, both can come at the same time, and the one that came by itself is gone there.
+    func testAnOlderAnswerDoesNotReplaceALibraryThatCameByItself() async throws {
+        let isHeld = Locked(true), asked = Locked(0)
+        FakeMac.answer = { request, _ in
+            guard request.url?.path == "/v1/library" else { return (404, Data()) }
+            asked.value += 1
+            guard asked.value == 1 else { return (304, Data()) }
+            while isHeld.value { Thread.sleep(forTimeInterval: 0.005) }
+            return (200, Self.data([], revision: "old"))
+        }
+        let store = store()
+        store.refresh()
+        await until { asked.value == 1 }
+        await store.libraryCame(Self.data([recording("New")], revision: "new"), madeAt: .now.addingTimeInterval(1))
+        XCTAssertEqual(store.recordings.map(\.title), ["New"])
+        isHeld.value = false
+        await until { !store.isRefreshing }
+        XCTAssertEqual(store.recordings.map(\.title), ["New"])
+        XCTAssertEqual(asked.value, 2, "it asks again")
+        let file = made.folder.appendingPathComponent(LibraryStore.libraryFile)
+        XCTAssertEqual(try PhoneLink.decoder.decode(LibrarySnapshot.self, from: Data(contentsOf: file)).revision, "new")
     }
 
     func testThePrivateSwitch() async throws {
         var one = recording("One")
         one.tags = ["Work"]
-        nonisolated(unsafe) var isThere = true, library = one, sent: [PhoneEdit] = []
+        let isThere = Locked(true), library = Locked(one), sent = Locked<[PhoneEdit]>([])
         FakeMac.answer = { request, body in
-            guard isThere else { return (503, Data()) }
-            guard request.url?.path == "/v1/changes" else { return (200, Self.data([library], revision: library.tags.joined())) }
+            guard isThere.value else { return (503, Data()) }
+            guard request.url?.path == "/v1/changes" else { return (200, Self.data([library.value], revision: library.value.tags.joined())) }
             let changes = try! PhoneLink.decoder.decode([PhoneChange].self, from: body)
-            sent += changes.map(\.edit)
-            for change in changes { _ = change.edit.apply(to: &library) }
+            sent.value += changes.map(\.edit)
+            for change in changes { _ = change.edit.apply(to: &library.value) }
             return (200, try! PhoneLink.encoder.encode(changes.map { ChangeAnswer(id: $0.id, result: .applied) }))
         }
         let store = store()
         store.refresh()
         await until { store.hasLibrary && !store.isRefreshing }
-        isThere = false
+        isThere.value = false
         XCTAssertNil(store.edit(store.recordings[0], .privateMark(true, on: store.recordings[0])))
         XCTAssertTrue(store.recordings[0].isPrivate)
         XCTAssertEqual(store.recordings[0].visibleTags, ["Work"])
         XCTAssertTrue(store.isPrivateMarkWaiting(one.id), "other apps can still get it")
+        XCTAssertFalse(store.mayShare(one.id))
         await until { !store.isRefreshing }
-        isThere = true
+        isThere.value = true
         store.refresh()
         await until { !store.isRefreshing }
-        XCTAssertTrue(library.isPrivate)
+        XCTAssertTrue(library.value.isPrivate)
         XCTAssertFalse(store.isPrivateMarkWaiting(one.id))
+        XCTAssertFalse(store.mayShare(one.id))
         XCTAssertNil(store.edit(store.recordings[0], .title(old: "One", new: "Two")))
         XCTAssertFalse(store.isPrivateMarkWaiting(one.id), "this is another change")
         await until { !store.isRefreshing }
         XCTAssertNil(store.edit(store.recordings[0], .privateMark(false, on: store.recordings[0])))
+        XCTAssertFalse(store.mayShare(one.id), "Wait for the Mac to confirm the removal too")
         store.refresh()
         await until { !store.isRefreshing && !store.isWaiting(one.id) }
-        XCTAssertEqual(library.tags, ["Work"])
-        XCTAssertEqual(sent.first, .tags(added: ["Private"], removed: []), "a message that every version of the Mac app knows")
+        XCTAssertEqual(library.value.tags, ["Work"])
+        XCTAssertTrue(store.mayShare(one.id))
+        XCTAssertEqual(sent.value.first, .tags(added: ["Private"], removed: []), "a message that every version of the Mac app knows")
     }
 
     func testAnEditThatTheMacDoesNotTakeStopsNeitherTheLibraryNorTheOthers() async throws {
         let bad = recording("Bad"), good = recording("Good", at: 100)
         for (status, isLasting) in [(400, true), (503, false)] {
-            nonisolated(unsafe) var isThere = false, isWell = false, revision = 0
+            let isThere = Locked(false), isWell = Locked(false), revision = Locked(0)
             let badID = bad.id
             FakeMac.answer = { request, body in
-                guard isThere else { return (503, Data()) }
-                guard request.url?.path == "/v1/changes" else { revision += 1; return (200, Self.data([bad, good], revision: "\(revision)")) }
+                guard isThere.value else { return (503, Data()) }
+                guard request.url?.path == "/v1/changes" else { revision.value += 1; return (200, Self.data([bad, good], revision: "\(revision.value)")) }
                 let changes = try! PhoneLink.decoder.decode([PhoneChange].self, from: body)
-                if !isWell, changes.contains(where: { @Sendable in $0.recordingID == badID }) { return (status, Data()) }
+                if !isWell.value, changes.contains(where: { @Sendable in $0.recordingID == badID }) { return (status, Data()) }
                 return (200, try! PhoneLink.encoder.encode(changes.map { @Sendable in ChangeAnswer(id: $0.id, result: .applied) }))
             }
             try? FileManager.default.removeItem(at: made.file(LibraryStore.changesFile))
@@ -147,7 +176,7 @@ final class LibraryTests: XCTestCase {
             XCTAssertNil(store.edit(good, .title(old: "Good", new: "Y")))
             await until { !store.isRefreshing }
             XCTAssertEqual(store.waitingChanges, 2, "the Mac was not there")
-            isThere = true
+            isThere.value = true
             store.refresh()
             await until { !store.isRefreshing }
             XCTAssertTrue(store.hasLibrary, "\(status)")
@@ -160,7 +189,7 @@ final class LibraryTests: XCTestCase {
                 store.drop(store.needThePerson[0])
             } else {
                 XCTAssertEqual(store.recording(bad.id)?.title, "X")
-                isWell = true
+                isWell.value = true
                 store.refresh()
                 await until { !store.isRefreshing }
             }
@@ -283,6 +312,85 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(found("CAFE budget"), [one.id.uuidString])
         XCTAssertEqual(found("shoes"), [two.id.uuidString])
         XCTAssertEqual(found("shoes budget"), [])
+    }
+
+    private func sound(_ id: UUID = UUID(), at offset: TimeInterval, _ words: String? = nil) -> LibraryDays.Sound {
+        let from = start.addingTimeInterval(offset)
+        let line = words.map { QuickText.Line(id: UUID(), start: from, end: from.addingTimeInterval(2), text: $0) }
+        return LibraryDays.Sound(recording: SoundRecording(id: id, start: from, end: from.addingTimeInterval(51), audio: 51, isClosed: true, damaged: 0), device: "Glasses", lines: line.map { [$0] } ?? [])
+    }
+
+    func testRecordingsOfAllDevicesAreInOneListByTime() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let one = recording("Budget"), two = recording("Walk", at: 86_400), note = sound(at: 86_450, "Call the café"), old = sound(at: 60)
+        let local = LocalRecording(id: "x", start: start.addingTimeInterval(86_500), end: start.addingTimeInterval(86_600), pages: [], audio: 60)
+        func days(_ search: String) -> [[String]] { LibraryDays.days([one, two], [local], [old, note], search: search, calendar: calendar).map { $0.rows.map(\.id) } }
+        XCTAssertEqual(days(""), [["x", note.recording.id.uuidString, two.id.uuidString], [old.recording.id.uuidString, one.id.uuidString]])
+        XCTAssertEqual(days("cafe"), [[note.recording.id.uuidString]])
+        XCTAssertEqual(days("personal note").flatMap { $0 }, [note.recording.id.uuidString, old.recording.id.uuidString])
+    }
+
+    func testARecordingThatTheMacHasGivesOneRow() {
+        let id = UUID(), ofTheMac = LibraryRecording(id: id, title: "A plan", source: .imported, startedAt: start)
+        let rows = LibraryDays.days([ofTheMac], [], [sound(id, at: 0, "draft words")], search: "").flatMap(\.rows)
+        XCTAssertEqual(rows.map(\.title), ["A plan"])
+        XCTAssertEqual(LibraryDays.days([ofTheMac], [], [sound(id, at: 0, "draft words")], search: "").flatMap(\.rows).map(\.id), [id.uuidString])
+    }
+
+    /// The person deleted it here, and the Mac did not answer yet. The sound is still on this iPhone.
+    func testARowThatWasJustDeletedDoesNotComeBackAsTheOneOfTheIPhone() async throws {
+        let one = recording("One")
+        let isThere = Locked(true)
+        FakeMac.answer = { _, _ in isThere.value ? (200, Self.data([one], revision: "\"1\"")) : (503, Data()) }
+        let store = store()
+        store.refresh()
+        await until { store.hasLibrary && !store.isRefreshing }
+        isThere.value = false
+        XCTAssertNil(store.delete(one))
+        XCTAssertEqual(store.recordings, [])
+        XCTAssertEqual(store.idsOfTheMac, [one.id])
+        let note = sound(one.id, at: 0)
+        XCTAssertEqual(LibraryDays.days([], [], [note], hidden: store.idsOfTheMac, search: "").count, 0)
+        XCTAssertEqual(LibraryDays.days([], [], [note], search: "").count, 1)
+        await until { !store.isRefreshing }
+    }
+
+    /// By the ID, and never by the clock: a recording of the Pendant can have the same time.
+    func testTheDraftStaysUntilTheMacHasText() {
+        let note = sound(at: 0, "draft words")
+        var ofTheMac = LibraryRecording(id: note.recording.id, title: "Glasses recording", source: .imported, startedAt: start, device: "Glasses")
+        func found(_ all: [LibraryRecording]) -> [String] { LibraryDays.days(all, [], [note], search: "draft words").flatMap(\.rows).map(\.id) }
+        XCTAssertEqual(found([ofTheMac, recording("Of the Pendant")]), [note.recording.id.uuidString])
+        XCTAssertEqual(LibraryDays.Row.recording(ofTheMac).device, "Glasses")
+        ofTheMac.transcriptSegments = [TranscriptSegment(startTime: 0, endTime: 1, text: "Final")]
+        XCTAssertEqual(found([ofTheMac]), [])
+        ofTheMac.transcriptSegments = []
+        ofTheMac.processingState = .ready
+        XCTAssertEqual(found([ofTheMac]), [], "the Mac found no speech")
+    }
+
+    /// The Mac needs some seconds to delete it, and its library can come before that.
+    func testARecordingThatWasDeletedHereDoesNotShowWhileTheMacStillHasIt() {
+        let id = UUID(), ofTheMac = LibraryRecording(id: id, title: "A plan", source: .imported, startedAt: start)
+        XCTAssertEqual(LibraryDays.days([ofTheMac], [], hidden: [id], deleted: [id], search: "").count, 0)
+        XCTAssertEqual(LibraryDays.days([ofTheMac], [], hidden: [id], deleted: [UUID()], search: "").count, 1)
+    }
+
+    func testTheSearchFindsWhatEachRowShows() {
+        let local = LocalRecording(id: "x", start: start, end: start.addingTimeInterval(60), pages: [], audio: 60)
+        func found(_ text: String) -> [String] { LibraryDays.days([recording("Budget", at: 10)], [local], [sound(at: 20)], search: text).flatMap(\.rows).map(\.title) }
+        XCTAssertEqual(found("glasses"), ["Personal note"])
+        XCTAssertEqual(found("pendant"), ["Budget", "New recording"])
+        XCTAssertEqual(found("new rec"), ["New recording"])
+        XCTAssertEqual(found("pendant budget"), ["Budget"])
+    }
+
+    func testEachRowNamesItsDevice() {
+        let local = LocalRecording(id: "x", start: start, end: start.addingTimeInterval(60), pages: [], audio: 60)
+        let rows: [LibraryDays.Row] = [.recording(LibraryRecording(title: "", source: .macApplication(name: "Zoom"))), .local(local), .sound(sound(at: 0))]
+        XCTAssertEqual(rows.map(\.device), ["Mac", "Pendant", "Glasses"])
+        XCTAssertEqual(rows.map(\.title), ["No title", "New recording", "Personal note"])
     }
 
     // MARK: Recordings that the Mac does not have yet

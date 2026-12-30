@@ -21,14 +21,9 @@ public enum LiveMacState: Equatable, Sendable {
 public actor LiveHub {
     private struct Session {
         let id: UUID
-        var decoder: LiveOpusStream?
-        var pending: [Int: LiveChunk] = [:]
-        /// The highest chunk number that came, and the highest one that was played.
+        var track = LiveTrack()
+        /// The highest chunk number that came.
         var taken: Int?
-        var played: Int?
-        /// Where the played sound ends.
-        var end: Date?
-        var missingSince: Date?
         var contact: Date
         var lastChunk: Date?
         /// The last sign of any page, old or new.
@@ -36,10 +31,6 @@ public actor LiveHub {
         var phone = LivePhoneState.noNewAudio
         var olderSeconds = 0
     }
-
-    /// Smaller steps come from rough page times.
-    private static let smallStep: TimeInterval = 0.25
-    private static let longPause: TimeInterval = 5
 
     public nonisolated let events: AsyncStream<LiveEvent>
     private let continuation: AsyncStream<LiveEvent>.Continuation
@@ -62,17 +53,15 @@ public actor LiveHub {
             end(now)
             continuation.yield(.began(request.session, now))
         }
-        var current = session ?? Session(id: request.session, decoder: try? LiveOpusStream(), contact: now, lastPage: now)
-        if session == nil, let ended, ended.id == current.id { (current.played, current.end) = (ended.played, ended.end) }
+        var current = session ?? Session(id: request.session, contact: now, lastPage: now)
+        if session == nil, let ended, ended.id == current.id { current.track = LiveTrack(after: ended.track) }
         current.contact = now
         current.phone = request.state
         current.olderSeconds = request.olderSeconds ?? 0
         if !request.chunks.isEmpty || request.state == .catchingUp || request.state == .wrongClock { current.lastPage = now }
         for chunk in request.chunks {
             current.taken = max(current.taken ?? chunk.number, chunk.number)
-            guard chunk.number > current.played ?? -1, current.pending[chunk.number] == nil else { continue }
-            current.pending[chunk.number] = chunk
-            current.lastChunk = now
+            if current.track.add(chunk) { current.lastChunk = now }
         }
         session = current
         let answer = LiveAnswer(taken: current.taken, stop: false)
@@ -106,32 +95,7 @@ public actor LiveHub {
     }
 
     private func play(_ now: Date, waits: Bool) {
-        while let chunk = session?.pending.values.min(by: { $0.number < $1.number }) {
-            let step = session?.end.map { chunk.start.timeIntervalSince($0) } ?? 0
-            let isMissing = session?.played.map { chunk.previous > $0 } ?? false && step > Self.smallStep
-            if isMissing, waits {
-                let since = session?.missingSince ?? now
-                session?.missingSince = since
-                guard now.timeIntervalSince(since) >= LiveLimits.missingChunk else { return }
-            }
-            session?.missingSince = nil
-            session?.pending[chunk.number] = nil
-            session?.played = chunk.number
-            play(chunk, step: step, isMissing: isMissing)
-        }
-    }
-
-    private func play(_ chunk: LiveChunk, step: TimeInterval, isMissing: Bool) {
-        var start = session?.end ?? chunk.start
-        if step > Self.smallStep {
-            if isMissing { continuation.yield(.gap(from: start, to: chunk.start)) }
-            let silence = step <= Self.longPause ? step : 1
-            continuation.yield(.audio(Array(repeating: 0, count: Int((silence * 16_000).rounded())), at: start))
-            start = chunk.start
-        }
-        let samples = session?.decoder?.decode(chunk.packets) ?? Array(repeating: 0, count: chunk.samples)
-        session?.end = start.addingTimeInterval(Double(samples.count) / 16_000)
-        continuation.yield(.audio(samples, at: start))
+        for event in session?.track.play(now, waits: waits) ?? [] { continuation.yield(event) }
     }
 
     private func updateState(_ now: Date) {

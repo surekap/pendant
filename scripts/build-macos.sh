@@ -19,9 +19,18 @@ NOTARIZE=0
 RUN_TESTS=0
 SKIP_WHISPER=0
 INSTALL=0
+# The iCloud link needs a profile of Apple for this app. Without one, the app shows only Tailscale.
+CLOUD_PROFILE="${CLOUD_PROFILE:-}"
+CLOUD_CONTAINER="iCloud.capital.sureka.chinwaggle"
+CLOUD_KEYCHAIN="capital.sureka.chinwaggle.link"
 # whisper.cpp is built from source, not taken from Homebrew: Homebrew's build has no Core ML, which runs the encoder
 # on the Neural Engine. The tag is what Homebrew shipped when this was written; change it here to update.
-WHISPER_TAG="v1.9.5"
+# libopus is built from the release tarball for the same reason as whisper.cpp below: Homebrew's build is made for the
+# macOS of the build Mac, so on an older macOS the app would not start. Same version as Homebrew's, so the Swift
+# binaries (linked against Homebrew's headers and library) find the same compatibility version.
+OPUS_VERSION="1.6.1"
+OPUS_SHA256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+HARDENED=0
 
 usage() {
   cat <<'EOF'
@@ -38,14 +47,18 @@ Options:
   --notary-profile NAME   notarytool keychain profile (or set NOTARY_PROFILE).
   --test                  Run swift test before building.
   --skip-whisper          Do not build and bundle whisper.cpp (faster local iteration).
+  --hardened              Use the hardened runtime also with the ad-hoc identity (a test of the release signature
+                          without a certificate). A Developer ID identity always uses it.
   --install               Copy dist/Pendant.app to /Applications/Pendant.app after the signature check.
                           Stops with an error if Pendant is running (checked before the build
                           and again before the copy). Installs after notarization. The copy gets a
                           temporary name and a signature check before it replaces the old app.
+  --cloud-profile FILE    Give the app the rights for the iCloud link, from this provisioning profile. Needs a
+                          signing identity that the profile has. Without it, the app offers only Tailscale.
   --help                  Show this help.
 
 Environment:
-  SIGN_IDENTITY, NOTARY_PROFILE, VERSION, BUILD_NUMBER.
+  SIGN_IDENTITY, NOTARY_PROFILE, VERSION, BUILD_NUMBER, CLOUD_PROFILE.
 
 Examples:
   ./scripts/build-macos.sh --debug
@@ -124,7 +137,9 @@ while (($#)); do
     --notary-profile) NOTARY_PROFILE="${2:?missing profile}"; shift ;;
     --test) RUN_TESTS=1 ;;
     --skip-whisper) SKIP_WHISPER=1 ;;
+    --hardened) HARDENED=1 ;;
     --install) INSTALL=1 ;;
+    --cloud-profile) CLOUD_PROFILE="${2:?missing profile}"; shift ;;
     --help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -142,6 +157,12 @@ if (( ! SKIP_WHISPER )); then
   command -v git >/dev/null || { echo "git is required to fetch whisper.cpp (or pass --skip-whisper)." >&2; exit 1; }
 fi
 
+if [[ -n "$CLOUD_PROFILE" ]]; then
+  [[ -f "$CLOUD_PROFILE" ]] || { echo "error: the profile for the iCloud link was not found." >&2; exit 1; }
+  # macOS ends an app at its start when it has these rights without a real signature.
+  [[ "$SIGN_IDENTITY" != "-" ]] || { echo "error: --cloud-profile needs a signing identity." >&2; exit 1; }
+fi
+
 if (( NOTARIZE )); then
   [[ "$SIGN_IDENTITY" != "-" ]] || { echo "Notarization requires a Developer ID identity." >&2; exit 1; }
   [[ -n "$NOTARY_PROFILE" ]] || { echo "--notarize requires --notary-profile or NOTARY_PROFILE." >&2; exit 1; }
@@ -156,12 +177,11 @@ install_name_tool() {
 if (( INSTALL )); then refuse_if_running || exit 1; fi
 
 cd "$ROOT"
-if (( RUN_TESTS )); then swift test -c "$CONFIGURATION"; fi
-swift package resolve
-swift build -c "$CONFIGURATION" --product "$EXECUTABLE"
-swift build -c "$CONFIGURATION" --product "$CLI"
-swift build -c "$CONFIGURATION" --product "$MCP"
-BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path)"
+if (( RUN_TESTS )); then swift test --disable-automatic-resolution -c "$CONFIGURATION"; fi
+swift build --disable-automatic-resolution -c "$CONFIGURATION" --product "$EXECUTABLE"
+swift build --disable-automatic-resolution -c "$CONFIGURATION" --product "$CLI"
+swift build --disable-automatic-resolution -c "$CONFIGURATION" --product "$MCP"
+BIN_DIR="$(swift build --disable-automatic-resolution -c "$CONFIGURATION" --show-bin-path)"
 
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
@@ -183,9 +203,25 @@ printf 'APPL????' > "$CONTENTS/PkgInfo"
 if [[ -n "$VERSION" ]]; then /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$CONTENTS/Info.plist"; fi
 if [[ -n "$BUILD_NUMBER" ]]; then /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$CONTENTS/Info.plist"; fi
 
-OPUS_LIBDIR="$(pkg-config --variable=libdir opus)"
-OPUS_DYLIB="$(find "$OPUS_LIBDIR" -maxdepth 1 -type f -name 'libopus*.dylib' -print -quit)"
-[[ -n "$OPUS_DYLIB" ]] || { echo "Could not locate libopus dylib in $OPUS_LIBDIR" >&2; exit 1; }
+# The lowest macOS the app is for. Every binary in the bundle is built for it and checked against it below.
+MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$CONTENTS/Info.plist")"
+export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
+
+OPUS_SRC="$ROOT/.build/opus-$OPUS_VERSION"
+OPUS_PREFIX="$OPUS_SRC/install-macos$MIN_MACOS"
+OPUS_DYLIB="$OPUS_PREFIX/lib/libopus.0.dylib"
+if [[ ! -f "$OPUS_DYLIB" ]]; then
+  rm -rf "$OPUS_SRC"
+  mkdir -p "$OPUS_SRC"
+  curl -fsSL "https://downloads.xiph.org/releases/opus/opus-$OPUS_VERSION.tar.gz" -o "$OPUS_SRC.tar.gz"
+  echo "$OPUS_SHA256  $OPUS_SRC.tar.gz" | shasum -a 256 -c - >/dev/null \
+    || { rm -f "$OPUS_SRC.tar.gz"; echo "error: the libopus download does not have the pinned SHA-256." >&2; exit 1; }
+  tar -xzf "$OPUS_SRC.tar.gz" -C "$OPUS_SRC" --strip-components 1
+  rm -f "$OPUS_SRC.tar.gz"
+  ( cd "$OPUS_SRC" && ./configure --quiet --prefix="$OPUS_PREFIX" --disable-static --disable-doc --disable-extra-programs \
+      CFLAGS="-O2 -mmacosx-version-min=$MIN_MACOS" >/dev/null && make -s -j "$(sysctl -n hw.ncpu)" >/dev/null && make -s install >/dev/null )
+fi
+[[ -f "$OPUS_DYLIB" ]] || { echo "Could not build libopus in $OPUS_SRC" >&2; exit 1; }
 OPUS_NAME="$(basename "$OPUS_DYLIB")"
 cp "$OPUS_DYLIB" "$FRAMEWORKS/$OPUS_NAME"
 
@@ -205,18 +241,8 @@ if (( ! SKIP_WHISPER )); then
 
   # whisper.cpp with Core ML. The fallback option lets it run on the GPU when a model has no Core ML encoder next to
   # it (without it, whisper-cli refuses to start). The checkout and build are kept in .build and reused.
-  WHISPER_SRC="$ROOT/.build/whisper.cpp-$WHISPER_TAG"
-  WHISPER_BUILD="$WHISPER_SRC/build-coreml"
-  if [[ ! -d "$WHISPER_SRC/.git" ]]; then
-    rm -rf "$WHISPER_SRC"
-    git clone --quiet --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$WHISPER_SRC"
-  fi
-  if [[ ! -x "$WHISPER_BUILD/bin/whisper-cli" ]]; then
-    cmake -S "$WHISPER_SRC" -B "$WHISPER_BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-      -DWHISPER_COREML=1 -DWHISPER_COREML_ALLOW_FALLBACK=1 \
-      -DWHISPER_SDL2=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
-    cmake --build "$WHISPER_BUILD" --config Release --target whisper-cli -j "$(sysctl -n hw.ncpu)"
-  fi
+  source "$ROOT/scripts/whisper-build.sh"
+  prepare_whisper
 
   # whisper-cli and the libraries it loads (found by @rpath), copied as real files under the names it asks for.
   cp "$WHISPER_BUILD/bin/whisper-cli" "$RESOURCES/whisper-cli"
@@ -256,12 +282,51 @@ if (( ! SKIP_WHISPER )); then
   SIGN_TARGETS+=("${WHISPER_DYLIBS[@]}" "$RESOURCES/whisper-cli")
 fi
 
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
+# A bundle that says "macOS $MIN_MACOS" must not hold a binary that needs a newer macOS: dyld refuses to load it, and
+# the app stops at launch. Checks every Mach-O file, the main executables too.
+too_new=0
+while IFS= read -r -d '' file; do
+  file -b "$file" | grep -q 'Mach-O' || continue
+  minos="$(vtool -show-build "$file" 2>/dev/null | awk '$1 == "minos" { print $2; exit }')"
+  if [[ -z "$minos" ]]; then echo "error: $file has no minimum macOS." >&2; too_new=1; continue; fi
+  if [[ "$(printf '%s\n%s\n' "$minos" "$MIN_MACOS" | sort -V | tail -1)" != "$MIN_MACOS" ]]; then
+    echo "error: $file needs macOS $minos, but the app says macOS $MIN_MACOS." >&2; too_new=1
+  fi
+done < <(find "$CONTENTS" -type f -print0)
+(( ! too_new )) || exit 1
+
+# The licence texts of the code in the bundle. MIT, BSD and Apache-2.0 ask for them in a binary distribution.
+LICENSES="$CONTENTS/Resources/Licenses"
+mkdir -p "$LICENSES"
+cp "$ROOT/LICENSE" "$LICENSES/Chinwaggle-LICENSE.txt"
+cp "$OPUS_SRC/COPYING" "$LICENSES/libopus-COPYING.txt"
+# Every package in Package.resolved. A checkout folder has the name of the repository, which the identity matches.
+while IFS= read -r identity; do
+  checkout="$(find "$ROOT/.build/checkouts" -maxdepth 1 -iname "$identity" -print -quit)"
+  license="$(find "${checkout:-/nonexistent}" -maxdepth 1 -iname 'LICENSE*' -print -quit 2>/dev/null || true)"
+  [[ -n "$license" ]] || { echo "error: no licence file for the package $identity in .build/checkouts." >&2; exit 1; }
+  cp "$license" "$LICENSES/$identity-LICENSE.txt"
+done < <(grep -o '"identity" *: *"[^"]*"' "$ROOT/Package.resolved" | sed 's/.*"\([^"]*\)"$/\1/')
+if (( ! SKIP_WHISPER )); then cp "$WHISPER_SRC/LICENSE" "$LICENSES/whisper.cpp-LICENSE.txt"; fi
+
+ENTITLEMENTS="$ROOT/Resources/LessLimitless.entitlements"
+if [[ -n "$CLOUD_PROFILE" ]]; then
+  ENTITLEMENTS="$DIST/cloud.entitlements"
+  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$CONTENTS/Info.plist")"
+  cloud_group="$("$ROOT/scripts/cloud-rights.sh" "$CLOUD_PROFILE" "$bundle_id" "$CLOUD_CONTAINER" "$CLOUD_KEYCHAIN" "$ROOT/Resources/LessLimitless.entitlements" "$ENTITLEMENTS")"
+  cp "$CLOUD_PROFILE" "$CONTENTS/embedded.provisionprofile"
+  /usr/libexec/PlistBuddy -c "Add :PendantCloudContainer string $CLOUD_CONTAINER" -c "Add :PendantCloudKeychainGroup string $cloud_group" "$CONTENTS/Info.plist"
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]] && (( HARDENED )); then
+  for target in "${SIGN_TARGETS[@]}"; do codesign --force --options runtime --preserve-metadata=entitlements --sign - "$target"; done
+  codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - "$APP"
+elif [[ "$SIGN_IDENTITY" == "-" ]]; then
   for target in "${SIGN_TARGETS[@]}"; do codesign --force --preserve-metadata=entitlements --sign - "$target"; done
-  codesign --force --entitlements "$ROOT/Resources/LessLimitless.entitlements" --sign - "$APP"
+  codesign --force --entitlements "$ENTITLEMENTS" --sign - "$APP"
 else
   for target in "${SIGN_TARGETS[@]}"; do codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$SIGN_IDENTITY" "$target"; done
-  codesign --force --options runtime --timestamp --entitlements "$ROOT/Resources/LessLimitless.entitlements" --sign "$SIGN_IDENTITY" "$APP"
+  codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 

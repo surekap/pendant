@@ -1,3 +1,4 @@
+import ChinwaggleUI
 import Domain
 import PendantKit
 import SwiftUI
@@ -111,6 +112,7 @@ struct DayTimelineView: View {
                 Divider()
                 content(shown, request)
             }
+            .frame(maxHeight: .infinity, alignment: .top) // a day with recordings has a fixed height, and it stood in the middle
             .navigationTitle("Day")
             .navigationDestination(item: $openedID) { id in
                 if let recording = library.recordings.first(where: { $0.id == id }) { LibraryDetailView(recording: recording) }
@@ -184,7 +186,7 @@ struct DayTimelineView: View {
 
     private var legend: some View {
         HStack(spacing: 10) {
-            legendItem("Transcribed", .accentColor)
+            legendItem("Transcribed", Color.lookPrimary)
             legendItem("Waiting", .orange)
             legendItem("Not transcribed", .gray)
         }
@@ -278,6 +280,7 @@ struct DayTimelineView: View {
                 Text("\(Self.time(selected.interval.start))–\(Self.time(selected.interval.end)) · \(Self.length(selected.interval.duration))")
                     .font(.callout.monospacedDigit())
                 if let block = selected.block {
+                    DeviceTag(name: block.recording.deviceTag)
                     selectionActions(block, selected)
                 } else {
                     Text("Select inside one recording to cut it out.").foregroundStyle(.secondary).lineLimit(1)
@@ -295,7 +298,7 @@ struct DayTimelineView: View {
             }
         }
         .padding(10)
-        .background(.bar)
+        .background(Color.lookSurface)
     }
 
     /// Why the stretch cannot go, or how the sound that goes differs from the selection.
@@ -365,14 +368,14 @@ struct DayTimelineView: View {
             case .recordings(let list):
                 await library.deleteRecordings(
                     list, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                    job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                    job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
                 )
             case .stretch(let recording, let plan):
                 let done = await library.deleteRange(
                     of: recording, plan: plan,
                     encounterGapMilliseconds: settings.encounterGapMilliseconds,
                     job: settings.transcriptionChoice,
-                    summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                    summaryBackend: settings.automaticSummaryBackend
                 )
                 if !done { deleteError = library.errorMessage ?? "The stretch could not be deleted." }
             }
@@ -386,7 +389,7 @@ struct DayTimelineView: View {
                 of: recording, plan: plan, title: name,
                 encounterGapMilliseconds: settings.encounterGapMilliseconds,
                 job: settings.transcriptionChoice,
-                summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                summaryBackend: settings.automaticSummaryBackend
             )
             if done { self.selection = nil; title = "" } else { cutError = library.errorMessage ?? "The recording could not be cut." }
         }
@@ -531,7 +534,7 @@ private struct DayLane: View {
     private func color(for recording: LibraryRecording) -> Color {
         if recording.skipTranscription { return .gray }
         switch recording.processingState {
-        case .ready: return recording.transcriptSegments.isEmpty ? .gray : .accentColor
+        case .ready: return recording.transcriptSegments.isEmpty ? .gray : Color.lookPrimary
         case .captured, .queued, .processing: return .orange
         case .failed: return .red
         }
@@ -570,8 +573,11 @@ private struct DayLane: View {
             drawBurst(&context, burst, values: values, scale: scale, tint: tint, size: size, top: top + 14, bottom: bottom - 2)
         }
         if frame.width > 70 {
-            let name = block.recording.title
-            context.draw(Text(name).font(.caption2).foregroundStyle(tint), at: CGPoint(x: frame.minX + 5, y: frame.minY + 2), anchor: .topLeading)
+            // A small block has only space for the title. The bar below names the device too.
+            let name = frame.width > 160 ? "\(block.recording.deviceTag) · \(block.recording.title)" : block.recording.title
+            var inside = context
+            inside.clip(to: Path(frame))
+            inside.draw(Text(name).font(.caption2).foregroundStyle(tint), at: CGPoint(x: frame.minX + 5, y: frame.minY + 2), anchor: .topLeading)
         }
     }
 
@@ -597,8 +603,8 @@ private struct DayLane: View {
         guard let selection else { return }
         let left = x(selection.start, size.width), right = x(selection.end, size.width)
         let frame = CGRect(x: left, y: 16, width: Swift.max(1, right - left), height: size.height - 16)
-        context.fill(Path(frame), with: .color(.accentColor.opacity(0.18)))
-        context.stroke(Path(frame), with: .color(.accentColor), lineWidth: 1.5)
+        context.fill(Path(frame), with: .color(Color.lookPrimary.opacity(0.18)))
+        context.stroke(Path(frame), with: .color(Color.lookPrimary), lineWidth: 1.5)
     }
 
     private func drawPlayhead(_ context: inout GraphicsContext, _ size: CGSize) {

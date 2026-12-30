@@ -6,11 +6,11 @@ public enum LocalLibraryStoreError: Error, Equatable, Sendable {
     case invalidMediaRelativePath(String)
     case recordingNotFound(UUID)
     case corruptStore
+    case mediaCleanupPending(UUID)
 }
 
-/// A caller-rooted, actor-isolated JSON library. Media is never created or
-/// moved by this store; it may only be removed when its validated relative path
-/// still resolves beneath the supplied root.
+/// A caller-rooted, actor-isolated JSON library. Deletion stages owned media
+/// under the library lock until the JSON commit decides whether to remove or restore it.
 public actor LocalLibraryStore {
     private struct PersistedLibrary: Codable {
         var version: Int
@@ -24,13 +24,28 @@ public actor LocalLibraryStore {
     /// Modification date of `library.json` when `records` was last in step with it.
     private var syncedModificationDate: Date?
 
+    public private(set) var cleanupPending = false
+
     public init(rootURL: URL) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
         self.rootURL = rootURL.standardizedFileURL.resolvingSymlinksInPath()
         self.storeURL = self.rootURL.appendingPathComponent("library.json", isDirectory: false)
         self.lockURL = self.rootURL.appendingPathComponent("library.lock", isDirectory: false)
-        self.records = try Self.loadRecords(from: storeURL)
+        let root = self.rootURL, url = self.storeURL
+        if fileManager.fileExists(atPath: MediaDeletion.journal(root).path) {
+            let recovered = try Self.withLock(lockURL) {
+                guard fileManager.fileExists(atPath: url.path) else { throw LocalLibraryStoreError.corruptStore }
+                let rows = try Self.loadRecords(from: url)
+                do { try MediaDeletion.recover(root, rows: rows) }
+                catch LocalLibraryStoreError.mediaCleanupPending { return (rows, true) }
+                return (rows, false)
+            }
+            self.records = recovered.0
+            self.cleanupPending = recovered.1
+        } else {
+            self.records = try Self.loadRecords(from: url)
+        }
         self.syncedModificationDate = Self.modificationDate(of: storeURL)
     }
 
@@ -93,15 +108,21 @@ public actor LocalLibraryStore {
 
     /// Runs a mutation under an exclusive file lock, starting from what is on disk, so two
     /// processes never overwrite each other's changes. Every mutation goes through here.
-    private func locked<T>(_ body: () throws -> T) throws -> T {
+    private static func withLock<T>(_ lockURL: URL, _ body: () throws -> T) throws -> T {
         let descriptor = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         defer { close(descriptor) }
         guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { flock(descriptor, LOCK_UN) }
-        records = try Self.loadRecords(from: storeURL)
-        syncedModificationDate = Self.modificationDate(of: storeURL)
         return try body()
+    }
+
+    private func locked<T>(_ body: () throws -> T) throws -> T {
+        try Self.withLock(lockURL) {
+            records = try Self.loadRecords(from: storeURL)
+            syncedModificationDate = Self.modificationDate(of: storeURL)
+            return try body()
+        }
     }
 
     public func recordings() -> [LibraryRecording] {
@@ -165,10 +186,10 @@ public actor LocalLibraryStore {
     /// only the fields `change` touches are written. Prefer this over `upsert` whenever the
     /// caller's copy may be stale, for example after a long transcription or summary.
     @discardableResult
-    public func update(id: UUID, privateWith sources: Set<UUID> = [], _ change: (inout LibraryRecording) -> Void) throws -> LibraryRecording {
+    public func update(id: UUID, privateWith sources: Set<UUID> = [], _ change: (inout LibraryRecording) throws -> Void) throws -> LibraryRecording {
         try locked {
             guard var recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
-            change(&recording)
+            try change(&recording)
             if isPrivate(sources) { recording.setPrivate(true) }
             recording.updatedAt = Date()
             try applyUpsert(recording)
@@ -176,14 +197,79 @@ public actor LocalLibraryStore {
         }
     }
 
+    /// Compare under the same file lock as the write. An outdated result must
+    /// never even stamp updatedAt, which is also used for phone edit conflicts.
+    public enum GeneratedWork: Sendable {
+        case summary, cleanText, translation
+
+        func matches(_ original: LibraryRecording, _ current: LibraryRecording) -> Bool {
+            guard original.isPrivate == current.isPrivate,
+                  original.mediaRelativePath == current.mediaRelativePath,
+                  original.audioChangedAt == current.audioChangedAt else { return false }
+            switch self {
+            case .translation:
+                return original.language == current.language && original.transcriptSegments == current.transcriptSegments
+                    && original.englishSegments == current.englishSegments
+            case .summary, .cleanText:
+                guard original.visibleSegments == current.visibleSegments, original.speakerNames == current.speakerNames,
+                      original.clockAnchors == current.clockAnchors, original.startedAt == current.startedAt,
+                      original.notes == current.notes, original.languages == current.languages else { return false }
+                if self == .cleanText { return original.latestCleanText == current.latestCleanText }
+                return original.latestSummary == current.latestSummary && original.title == current.title
+                    && original.decisions == current.decisions && original.openQuestions == current.openQuestions
+                    && original.actionItems == current.actionItems
+            }
+        }
+    }
+
+    public struct StaleResult: Error, Sendable { public init() {} }
+
+    @discardableResult
+    public func applyGenerated(_ work: GeneratedWork, basedOn original: LibraryRecording,
+                               _ change: (inout LibraryRecording) -> Void) throws -> LibraryRecording {
+        // Match the precision of persisted dates, including nested artifacts and clock anchors.
+        let snapshot = try JSONDecoder.libraryDecoder.decode(LibraryRecording.self, from: JSONEncoder.libraryEncoder.encode(original))
+        return try update(id: original.id) { current in
+            guard work.matches(snapshot, current) else { throw StaleResult() }
+            change(&current)
+        }
+    }
+
+    public enum Requeue: Sendable { case interrupted, failed }
+
+    /// The candidates can be stale by the time we acquire library.lock.
+    @discardableResult
+    public func requeue(_ reason: Requeue, candidates: [UUID]) throws -> Int {
+        guard !candidates.isEmpty else { return 0 }
+        var count = 0
+        try update(ids: Array(Set(candidates)), skippingMissing: true) { rows in
+            for index in rows.indices {
+                switch reason {
+                case .interrupted: guard rows[index].processingState == .processing else { continue }
+                case .failed: guard rows[index].processingState == .failed, rows[index].mediaRelativePath != nil else { continue }
+                }
+                rows[index].processingState = .captured
+                count += 1
+            }
+        }
+        return count
+    }
+
     /// Changes several recordings in one write: all of them, or none. They come in the order of `ids`.
     public func update(ids: [UUID], _ change: (inout [LibraryRecording]) throws -> Void) throws {
+        try update(ids: ids, skippingMissing: false, change)
+    }
+
+    private func update(ids: [UUID], skippingMissing: Bool, _ change: (inout [LibraryRecording]) throws -> Void) throws {
         try locked {
-            var all = try ids.map { id in
-                guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
-                return recording
+            var all = try ids.compactMap { id -> LibraryRecording? in
+                if let row = records[id] { return row }
+                if skippingMissing { return nil }
+                throw LocalLibraryStoreError.recordingNotFound(id)
             }
             try change(&all)
+            if skippingMissing { all.removeAll { records[$0.id] == $0 } }
+            guard !all.isEmpty else { return }
             let old = records, now = Date()
             do {
                 for var recording in all {
@@ -211,7 +297,7 @@ public actor LocalLibraryStore {
                 recording.updatedAt = Date()
                 try applyUpsert(recording)
             }
-            try applyDelete(id: id)
+            try removeRow(id: id)
         }
     }
 
@@ -219,80 +305,71 @@ public actor LocalLibraryStore {
     func delete(id: UUID, if condition: @Sendable (LibraryRecording) -> Bool) throws -> Bool {
         try locked {
             guard let recording = records[id], condition(recording) else { return false }
-            try applyDelete(id: id)
+            try removeRow(id: id)
             return true
         }
     }
 
+    /// For callers that only need to know whether the row is gone. The next deletion or start removes the staged sound.
+    private func removeRow(id: UUID) throws {
+        do { try applyDelete(id: id) } catch LocalLibraryStoreError.mediaCleanupPending {}
+    }
+
     private func applyDelete(id: UUID) throws {
         guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
-        var trashedURL: URL?
-        var originalURL: URL?
-        if let path = recording.mediaRelativePath {
-            let mediaURL = try ownedMediaURL(for: path)
-            if FileManager.default.fileExists(atPath: mediaURL.path) {
-                let trash = rootURL.appendingPathComponent(".trash", isDirectory: true)
-                    .appendingPathComponent("\(recording.id.uuidString)-\(mediaURL.lastPathComponent)")
-                try FileManager.default.createDirectory(at: trash.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try FileManager.default.moveItem(at: mediaURL, to: trash)
-                trashedURL = trash
-                originalURL = mediaURL
-            }
+        try commitRemoval(recording, replacement: nil)
+    }
+
+    /// The library write is the commit point. Before it, recovery restores the staged media.
+    /// After it, recovery may only remove the staged copy, never a new file at the old path.
+    private func commitRemoval(_ recording: LibraryRecording, replacement: LibraryRecording?) throws {
+        let id = recording.id
+        if FileManager.default.fileExists(atPath: MediaDeletion.journal(rootURL).path) {
+            do { try MediaDeletion.recover(rootURL, rows: records) }
+            catch { throw CocoaError(.fileWriteUnknown) } // This deletion has not started.
+            cleanupPending = false
         }
-        records.removeValue(forKey: id)
-        do {
-            try persist()
-        } catch {
+        var staged: MediaDeletion?
+        if let path = recording.mediaRelativePath {
+            _ = try ownedMediaURL(for: path)
+            staged = try MediaDeletion.stage(rootURL, id: id, path: path)
+        }
+        records[id] = replacement
+        do { try persist() }
+        catch {
             records[id] = recording
-            if let trashedURL, let originalURL, FileManager.default.fileExists(atPath: trashedURL.path) {
-                try? FileManager.default.createDirectory(at: originalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? FileManager.default.moveItem(at: trashedURL, to: originalURL)
-            }
+            try staged?.finish(rootURL, committed: false)
             throw error
         }
-        if let trashedURL { try? FileManager.default.removeItem(at: trashedURL) }
-        if let path = recording.mediaRelativePath, let mediaURL = try? ownedMediaURL(for: path) {
-            Self.removeExportDirectory(of: mediaURL)
+        if let staged {
+            do {
+                try DiskFlush.disk.writeOut(storeURL)
+                try DiskFlush.disk.handOver(rootURL)
+                try staged.finish(rootURL, committed: true)
+            } catch {
+                cleanupPending = true
+                throw LocalLibraryStoreError.mediaCleanupPending(id)
+            }
         }
     }
 
     public func delete(_ id: UUID) throws { try delete(id: id) }
 
     /// Permanently deletes a recording's media file but keeps the recording: transcript,
-    /// summary, tasks, notes and tags stay. The record is saved first, so a failed save
-    /// deletes nothing. `pendantEncounterKey` is adopted if the recording has none yet.
+    /// summary, tasks, notes and tags stay. A failed save restores the staged media. `pendantEncounterKey` is adopted if the recording has none yet.
     public func removeMedia(id: UUID, pendantEncounterKey: String? = nil) throws {
         try locked { try applyRemoveMedia(id: id, pendantEncounterKey: pendantEncounterKey) }
     }
 
     private func applyRemoveMedia(id: UUID, pendantEncounterKey: String?) throws {
         guard let recording = records[id] else { throw LocalLibraryStoreError.recordingNotFound(id) }
-        guard let path = recording.mediaRelativePath else { return }
-        let mediaURL = try ownedMediaURL(for: path)
+        guard recording.mediaRelativePath != nil else { return }
         var updated = recording
+        if updated.device == nil, updated.deviceName != updated.source.displayName { updated.device = updated.deviceName } // it may come from the path
         updated.mediaRelativePath = nil
         updated.updatedAt = Date()
         if updated.pendantEncounterKey == nil { updated.pendantEncounterKey = pendantEncounterKey }
-        records[id] = updated
-        do {
-            try persist()
-        } catch {
-            records[id] = recording
-            throw error
-        }
-        try? FileManager.default.removeItem(at: mediaURL)
-        Self.removeExportDirectory(of: mediaURL)
-    }
-
-    /// Pendant audio lives in `<id>.wav.export/` beside a manifest. Removing only the WAV
-    /// leaves a manifest without audio, which makes every later sync fail to re-export
-    /// that encounter, so the whole export folder goes. A Mac capture's folder goes for another reason: its
-    /// raw segments would keep the deleted sound on disk.
-    private static func removeExportDirectory(of mediaURL: URL) {
-        let directory = mediaURL.deletingLastPathComponent()
-        // A Mac capture keeps its raw segments and manifest beside the audio, in a folder of its own.
-        let isCapture = directory.deletingLastPathComponent().lastPathComponent == "MacCapture"
-        if directory.lastPathComponent.hasSuffix(".wav.export") || isCapture { try? FileManager.default.removeItem(at: directory) }
+        try commitRemoval(recording, replacement: updated)
     }
 
     /// Returns the safe on-disk location for a recording's media, if it has one.
@@ -355,7 +432,7 @@ public actor LocalLibraryStore {
         return candidate
     }
 
-    private static func validateRelativePath(_ path: String) throws {
+    fileprivate static func validateRelativePath(_ path: String) throws {
         guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\\") else {
             throw LocalLibraryStoreError.invalidMediaRelativePath(path)
         }
@@ -365,7 +442,7 @@ public actor LocalLibraryStore {
         }
     }
 
-    private static func isDescendant(_ url: URL, of root: URL) -> Bool {
+    fileprivate static func isDescendant(_ url: URL, of root: URL) -> Bool {
         let candidate = url.standardizedFileURL.pathComponents
         let base = root.standardizedFileURL.pathComponents
         return candidate.count > base.count && candidate.starts(with: base)
@@ -384,6 +461,94 @@ public actor LocalLibraryStore {
         }
         if !current.isEmpty { result.append(String(current)) }
         return result
+    }
+}
+
+/// One operation per library, serialized by library.lock. Only the UUID-named staged
+/// item is disposable. The journal never authorizes deleting anything at the source.
+struct MediaDeletion: Codable {
+    let id: UUID
+    let path: String
+    let token: UUID
+
+    static func journal(_ root: URL) -> URL { root.appendingPathComponent(".media-deletion.json") }
+
+    private func locations(_ root: URL) throws -> (source: URL, staged: URL) {
+        try LocalLibraryStore.validateRelativePath(path)
+        let media = root.appendingPathComponent(path)
+        let folder = media.deletingLastPathComponent()
+        // A capture owns raw segments too. A Pendant export owns its manifest.
+        let whole = folder.lastPathComponent.hasSuffix(".wav.export") || folder.deletingLastPathComponent().lastPathComponent == "MacCapture"
+        let source = whole ? folder : media
+        let trash = root.appendingPathComponent(".trash", isDirectory: true)
+        guard LocalLibraryStore.isDescendant(source.resolvingSymlinksInPath(), of: root),
+              trash.resolvingSymlinksInPath().path == trash.path,
+              path.split(separator: "/").first != ".trash" else { throw LocalLibraryStoreError.invalidMediaRelativePath(path) }
+        return (source, trash.appendingPathComponent(token.uuidString))
+    }
+
+    private static func exists(_ url: URL) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) == 0 { return true }
+        if errno == ENOENT { return false }
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+
+    static func stage(_ root: URL, id: UUID, path: String) throws -> Self? {
+        let entry = Self(id: id, path: path, token: UUID())
+        let (source, staged) = try entry.locations(root)
+        guard try exists(source) else { return nil }
+        // A plain media path cannot authorize recursive deletion of a library folder.
+        let info = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let plainFile = source.path == root.appendingPathComponent(path).path
+        guard info.isSymbolicLink != true, !plainFile || info.isDirectory != true,
+              !["json", "lock", "backup"].contains(source.pathExtension.lowercased()) else {
+            throw LocalLibraryStoreError.invalidMediaRelativePath(path)
+        }
+        let trash = staged.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        guard try !exists(staged), try !exists(journal(root)) else { throw CocoaError(.fileWriteFileExists) }
+        try JSONEncoder().encode(entry).write(to: journal(root), options: .atomic)
+        try DiskFlush.disk.writeOut(journal(root))
+        try DiskFlush.disk.handOver(root)
+        // Atomic rename only. Never copy across volumes and then delete the original.
+        guard rename(source.path, staged.path) == 0 else {
+            let failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try FileManager.default.removeItem(at: journal(root))
+            throw failure
+        }
+        do {
+            try DiskFlush.disk.handOver(trash)
+            try DiskFlush.disk.handOver(source.deletingLastPathComponent())
+        } catch {
+            try entry.finish(root, committed: false)
+            throw error
+        }
+        return entry
+    }
+
+    static func recover(_ root: URL, rows: [UUID: LibraryRecording]) throws {
+        guard try exists(journal(root)) else { return }
+        let entry = try JSONDecoder().decode(Self.self, from: Data(contentsOf: journal(root)))
+        let committed = rows[entry.id]?.mediaRelativePath != entry.path
+        do { try entry.finish(root, committed: committed) }
+        catch {
+            if committed { throw LocalLibraryStoreError.mediaCleanupPending(entry.id) }
+            throw error
+        }
+    }
+
+    func finish(_ root: URL, committed: Bool) throws {
+        let (source, staged) = try locations(root)
+        if try Self.exists(staged) {
+            if committed { try FileManager.default.removeItem(at: staged) }
+            else {
+                guard try !Self.exists(source), rename(staged.path, source.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+                try DiskFlush.disk.handOver(source.deletingLastPathComponent())
+            }
+            try DiskFlush.disk.handOver(staged.deletingLastPathComponent())
+        }
+        try FileManager.default.removeItem(at: Self.journal(root))
     }
 }
 

@@ -23,7 +23,7 @@ final class PendantSyncCoordinator: ObservableObject {
         guard phase == nil, !library.isCuttingConversations else { return .held }
         statusText = nil
         phase = .reading
-        let read = await client.syncStoredPages(freeAfterSync: { settings.freePendantStorageAfterSync }, mayFree: { _, _ in true })
+        let read = await client.syncStoredPages(freeAfterSync: { settings.freePendantStorageAfterSync && library.access.pendantHistoryAvailable }, mayFree: { _, _ in true })
         guard let outcome = read.outcome else {
             phase = nil
             return .skipped
@@ -70,7 +70,7 @@ final class PendantSyncCoordinator: ObservableObject {
         // In a task of its own: transcribing can take an hour, and the next sync must not wait for it. The queue
         // finds recordings by itself, so it needs nothing from this call, and a second one is refused while it runs.
         let job = settings.transcriptionChoice
-        let backend = settings.autoSummarize ? settings.summaryBackend : nil
+        let backend = settings.automaticSummaryBackend
         Task { await library.processPendingTranscriptions(job: job, summaryBackend: backend) }
         return imported
     }
@@ -85,7 +85,7 @@ final class PendantSyncCoordinator: ObservableObject {
         phase = nil
         statusText = imported.error
         let job = settings.transcriptionChoice
-        let backend = settings.autoSummarize ? settings.summaryBackend : nil
+        let backend = settings.automaticSummaryBackend
         Task { await library.processPendingTranscriptions(job: job, summaryBackend: backend) }
         return imported
     }

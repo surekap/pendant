@@ -179,4 +179,42 @@ final class LiveScribeTests: XCTestCase {
         await handle(.began(id, at(0)), speech(0), .audio(Array(repeating: 0, count: 16_000), at: at(1)), speech(2), .ended(id, at(9)))
         XCTAssertEqual(store.sessions().first?.lines.map(\.text), ["w0", "w1"])
     }
+
+    /// The iPhone app left the screen and came back.
+    func testAfterAPauseTheNextSoundStartsTheEngineAgain() async {
+        let id = UUID()
+        await handle(.began(id, at(0)), speech(0))
+        await scribe.pause()
+        XCTAssertEqual(scribe.finished.map(\.text), ["w0"], "what was heard is finished")
+        XCTAssertEqual(scribe.changing, [])
+        XCTAssertEqual(scribe.engine, .idle)
+        await handle(.gap(from: at(1), to: at(60)), speech(60))
+        await wait { !scribe.changing.isEmpty }
+        let starts = await engine.starts
+        XCTAssertEqual(starts, 2)
+        XCTAssertEqual(scribe.finished.map(\.isGap), [false, true])
+        XCTAssertEqual(scribe.changing.map(\.start), [at(60)])
+        await handle(.ended(id, at(70)))
+    }
+
+    func testAPauseGivesAStoppedEngineANewChance() async {
+        await engine.fail(always: true)
+        await handle(.began(UUID(), at(0)), speech(0), speech(1))
+        XCTAssertEqual(scribe.engine, .stopped)
+        await scribe.pause()
+        XCTAssertEqual(scribe.engine, .idle)
+    }
+
+    /// The iPhone keeps the lines itself.
+    func testWithoutAStoreNothingIsWritten() async {
+        let bare = LiveScribe(store: nil, transcriber: engine) { [unowned self] in plan }
+        var last: [String] = []
+        bare.onChange = { [unowned bare] in if bare.session != nil { last = bare.finished.map(\.text) } }
+        let id = UUID()
+        for event in [.began(id, at(0)), speech(0), .ended(id, at(5))] as [LiveEvent] { await bare.handle(event) }
+        bare.tick(now: at(9))
+        XCTAssertEqual(last, ["w0"], "the last change before the end has all lines")
+        XCTAssertFalse(bare.hasStoreProblem)
+        XCTAssertEqual(store.sessions(), [])
+    }
 }

@@ -2,6 +2,25 @@ import Domain
 import XCTest
 @testable import PendantKit
 
+/// Takes staged sound, and does not let it be removed.
+final class StuckTrash {
+    private let folder: URL
+
+    init(in root: URL) throws {
+        folder = root.appendingPathComponent(".trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try chmod(["+a", "everyone deny delete_child"])
+    }
+
+    func release() { try? chmod(["-N"]) }
+
+    private func chmod(_ arguments: [String]) throws {
+        let process = try Process.run(URL(fileURLWithPath: "/bin/chmod"), arguments: arguments + [folder.path])
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
 final class MergeFinishTests: XCTestCase {
     private var root: URL!
     private var store: LocalLibraryStore!
@@ -89,6 +108,32 @@ final class MergeFinishTests: XCTestCase {
         let export = try exportNow()
         XCTAssertEqual(export.recordings.map(\.id), [first.id], "the stuck recording's text is already in the first one")
         XCTAssertEqual(Set(export.merged.map(\.id)), [stuck.id, b.id])
+    }
+
+    /// The row is gone, and only the staged copy of its sound waits. That is no failure of the merge.
+    func testSoundThatCannotBeRemovedYetIsNoFailedDelete() async throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("m"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: root.appendingPathComponent("m/audio.wav"))
+        let trash = try StuckTrash(in: root)
+        defer { trash.release() }
+        let first = ready("joined"), a = ready("a", media: "m/audio.wav", started: -3000)
+        for r in [first, a] { try await store.create(r) }
+        let failed = try await MergedRecordings(root: root).finishMerge([a.id], into: first.id, store: store, at: now)
+        let pending = await store.cleanupPending
+        XCTAssertTrue(pending, "the test did not reach the case")
+        XCTAssertEqual(failed, [])
+        // The same step that `LateLeftovers` uses.
+        trash.release()
+        store = try LocalLibraryStore(rootURL: root) // completes the first one
+        try Data("y".utf8).write(to: root.appendingPathComponent("m/late.wav"))
+        let late = ready("late", media: "m/late.wav")
+        try await store.create(late)
+        let again = try StuckTrash(in: root)
+        defer { again.release() }
+        let gone = try await store.delete(id: late.id) { _ in true }
+        XCTAssertTrue(gone)
+        let left = await store.recordings().map(\.id)
+        XCTAssertEqual(left, [first.id])
     }
 
     func testAMergedAwayRecordingIsHeldBackWhileItsTargetIsNotExportedYet() throws {

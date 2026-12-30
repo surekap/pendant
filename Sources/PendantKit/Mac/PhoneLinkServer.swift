@@ -2,8 +2,7 @@ import Domain
 import Foundation
 
 /// The small HTTP server for the iPhone. It listens on the Mac's Tailscale address only, and takes connections only from
-/// Tailscale addresses. Each request needs the key. Tailscale encrypts the link. The gateway for other apps is a second one of
-/// these, with its own router and address (`GatewayServer.swift`).
+/// Tailscale addresses. DirectLinkRouter verifies sealed requests. The local gateway has its own router and address.
 public actor PhoneLinkServer {
     public enum State: Equatable, Sendable {
         case stopped
@@ -17,7 +16,7 @@ public actor PhoneLinkServer {
     struct Limits: Sendable {
         /// Places for requests with the right key. As many connections can wait for their first lines at the same time.
         var connections = 8
-        /// For all of the first lines, with the key. Short, because anybody in the Tailscale network can connect.
+        /// For the request headers. Short, because anybody in the Tailscale network can connect.
         var head: TimeInterval = 10
         /// For the next part of a body.
         var idle: TimeInterval = 30
@@ -53,14 +52,11 @@ public actor PhoneLinkServer {
     private(set) var state = State.stopped { didSet { if state != oldValue { onState(state) } } }
 
     public init(port: Int, key: String, handlers: PhoneLinkHandlers, onState: @escaping @Sendable (State) -> Void) {
-        self.init(port: port, key: key, handlers: handlers, address: { TailscaleAddress.current() }, allowsPeer: { PhoneLinkCode.isTailscale($0) },
-                  limits: Limits(), onState: onState)
-    }
-
-    init(port: Int, key: String, handlers: PhoneLinkHandlers, address: @escaping @Sendable () -> String?, allowsPeer: @escaping @Sendable (String) -> Bool,
-         limits: Limits = Limits(), answers: (@Sendable (String, Int) async -> Bool)? = nil, onState: @escaping @Sendable (State) -> Void = { _ in }) {
-        self.init(port: port, router: PhoneLinkRouter(key: key, handlers: handlers), address: address, allowsPeer: allowsPeer, limits: limits,
-                  answers: answers ?? { host, port in await PhoneLinkConnection.selfCheck(host: host, port: port, key: key, limit: limits.selfCheck) }, onState: onState)
+        let address: @Sendable () -> String? = { TailscaleAddress.current() }
+        let limits = Limits()
+        let router = DirectLinkRouter(key: key, handlers: handlers, address: address, port: { port })
+        self.init(port: port, router: router, address: address, allowsPeer: { PhoneLinkCode.isTailscale($0) }, limits: limits,
+                  answers: { host, port in await PhoneLinkConnection.selfCheck(host: host, port: port, limit: limits.selfCheck) }, onState: onState)
     }
 
     init(port: Int, router: any HTTPRouter, address: @escaping @Sendable () -> String?, allowsPeer: @escaping @Sendable (String) -> Bool, limits: Limits,
@@ -233,9 +229,9 @@ struct PhoneLinkConnection: Sendable {
     }
 
     /// A request from the server to itself. True when the answer is good. It does not count as contact from the iPhone.
-    static func selfCheck(host: String, port: Int, key: String, limit: TimeInterval, expecting good: String = "HTTP/1.1 200 ") async -> Bool {
+    static func selfCheck(host: String, port: Int, limit: TimeInterval, expecting good: String = "HTTP/1.1 200 ") async -> Bool {
         guard let socket = try? await PhoneSocket.connect(host: host, port: port, within: limit) else { return false }
-        let request = "GET /v1/hello HTTP/1.1\r\nHost: \(host)\r\nAuthorization: Bearer \(key)\r\n\(PhoneLinkRouter.selfCheckHeader): 1\r\n\r\n"
+        let request = "GET /v2/health HTTP/1.1\r\nHost: \(host)\r\n\r\n"
         var works = false
         if (try? await socket.send(Data(request.utf8), within: limit)) != nil,
            let head = try? await readHead(from: socket, within: limit).0 {

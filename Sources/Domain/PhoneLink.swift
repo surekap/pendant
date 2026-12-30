@@ -30,11 +30,14 @@ public struct HelloAnswer: Codable, Equatable, Sendable {
     public var pendantID: String
     /// The Mac still collects from the Pendant itself. Then the iPhone must not.
     public var macCollects: Bool
+    /// The name of this Mac in the iCloud link. Nil while it does not use iCloud, and from an older Mac app.
+    public var mac: String?
 
-    public init(version: Int = PhoneLink.version, pendantID: String, macCollects: Bool) {
+    public init(version: Int = PhoneLink.version, pendantID: String, macCollects: Bool, mac: String? = nil) {
         self.version = version
         self.pendantID = pendantID
         self.macCollects = macCollects
+        self.mac = mac
     }
 }
 
@@ -148,6 +151,11 @@ public struct PhoneLinkCode: Equatable, Sendable {
         self.port = port
         self.key = key
     }
+
+    /// The way through iCloud, in the place of an address. It is not a link code: nobody can save or scan it, and its
+    /// messages are sealed with a key from iCloud Keychain. So `key` is only a word.
+    public static let iCloud = PhoneLinkCode(host: "icloud.invalid", port: 1, key: "icloud")
+    public var isICloud: Bool { self == .iCloud }
 
     public var text: String { "pendant-link:1?host=\(host)&port=\(port)&key=\(key)" }
 

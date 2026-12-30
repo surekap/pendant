@@ -6,9 +6,9 @@ final class TranscriptionPolicyTests: XCTestCase {
     private func anchors(_ count: Int) -> [ClockAnchor] {
         (0..<count).map { ClockAnchor(audioOffset: Double($0) * 1.5, wallTime: t.addingTimeInterval(Double($0) * 1.5)) }
     }
-    private func recording(_ path: String?, state: LibraryProcessingState = .captured, skip: Bool = false) -> LibraryRecording {
+    private func recording(_ path: String?, state: LibraryProcessingState = .captured, skip: Bool = false, at seconds: TimeInterval = 0) -> LibraryRecording {
         LibraryRecording(title: "r", source: .pendant(deviceName: "p"), mediaRelativePath: path,
-                         processingState: state, skipTranscription: skip)
+                         startedAt: t.addingTimeInterval(seconds), processingState: state, skipTranscription: skip)
     }
 
     // MARK: What to do with a finished transcription
@@ -55,5 +55,24 @@ final class TranscriptionPolicyTests: XCTestCase {
         XCTAssertEqual(TranscriptionPolicy.next(in: [first, other], tried: tried)?.id, other.id)
         tried.insert(.init(other))
         XCTAssertNil(TranscriptionPolicy.next(in: [first, other], tried: tried))
+    }
+
+    func testTheQueueTakesTheNewestRecordingFirst() {
+        let old = recording("a", at: 0), newest = recording("b", at: 200), middle = recording("c", at: 100)
+        let newerButReady = recording("d", state: .ready, at: 300)
+        var tried: Set<TranscriptionPolicy.Attempt> = []
+        var order: [UUID] = []
+        while let next = TranscriptionPolicy.next(in: [old, newest, middle, newerButReady], tried: tried) {
+            tried.insert(.init(next))
+            order.append(next.id)
+        }
+        XCTAssertEqual(order, [newest.id, middle.id, old.id], "the old ones are still done, later")
+    }
+
+    func testRecordingsWithOneStartKeepTheirOrder() {
+        let old = recording("o", at: -1), first = recording("a"), second = recording("b"), third = recording("c")
+        let all = [old, first, second, third]
+        XCTAssertEqual(TranscriptionPolicy.next(in: all, tried: [])?.id, first.id)
+        XCTAssertEqual(TranscriptionPolicy.next(in: all, tried: [.init(first)])?.id, second.id)
     }
 }

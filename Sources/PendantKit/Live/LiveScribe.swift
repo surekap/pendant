@@ -44,7 +44,7 @@ public final class LiveScribe {
     /// Runs after each change of the values above.
     public var onChange: (() -> Void)?
 
-    private let store: LiveTextStore
+    private let store: LiveTextStore?
     private let transcriber: any LiveTranscriber
     private let plan: () async -> [LiveRecognizer]
     /// The lines of this session from before the present run.
@@ -61,8 +61,8 @@ public final class LiveScribe {
     /// Recordings that the user deleted during this session.
     private var deleted: [LibraryRecording] = []
 
-    /// `plan` gives the recognizers whose model is on this Mac.
-    public init(store: LiveTextStore, transcriber: any LiveTranscriber, plan: @escaping () async -> [LiveRecognizer]) {
+    /// `plan` gives the recognizers whose model is on this device. Without a store, the app keeps the lines itself.
+    public init(store: LiveTextStore?, transcriber: any LiveTranscriber, plan: @escaping () async -> [LiveRecognizer]) {
         (self.store, self.transcriber, self.plan) = (store, transcriber, plan)
     }
 
@@ -71,7 +71,7 @@ public final class LiveScribe {
     public func handle(_ event: LiveEvent) async {
         switch event {
         case .began(let id, let now):
-            let old = store.sessions().first { $0.id == id }
+            let old = store?.sessions().first { $0.id == id }
             session = LiveSession(id: id, start: old?.start ?? now)
             lostSince = known.insert(id).inserted ? old?.lines.map(\.end).max() : nil
             (before, deleted, failures, needsNewRun, engine, lastSave) = (old?.lines ?? [], [], 0, false, .idle, nil)
@@ -99,7 +99,18 @@ public final class LiveScribe {
     }
 
     /// Other languages, or a model that was downloaded. The text until now stays.
-    public func changeLanguages() async { needsNewRun = true }
+    public func changeLanguages() async {
+        needsNewRun = true
+        if engine == .stopped || engine == .noModel { engine = .idle }
+        update()
+    }
+
+    /// The app may not use the engine for some time. What was heard is finished, and the next sound starts the engine again.
+    public func pause() async {
+        await endRun()
+        if engine != .noModel { (failures, engine) = (0, .idle) }
+        update()
+    }
 
     /// The app calls this each second.
     public func tick(now: Date) {
@@ -184,7 +195,7 @@ public final class LiveScribe {
 
     /// A session without words leaves nothing.
     private func save() {
-        guard var session else { return }
+        guard let store, var session else { return }
         session.lines = finished + changing
         let hasText = session.lines.contains { !$0.isGap }
         perform { if hasText { try store.save(session) } else { try store.delete(session.id) } }
@@ -194,10 +205,11 @@ public final class LiveScribe {
         do { try work(); hasStoreProblem = false } catch { hasStoreProblem = true }
     }
 
-    private func reload() { earlier = store.sessions().filter { $0.id != session?.id } }
+    private func reload() { earlier = store?.sessions().filter { $0.id != session?.id } ?? [] }
 
     /// At launch: the app can have ended in the middle of a session.
     public func closeOpenSessions() {
+        guard let store else { return }
         for var open in store.sessions() where open.end == nil && open.id != session?.id {
             open.end = open.last
             perform { try store.save(open) }
@@ -208,6 +220,7 @@ public final class LiveScribe {
 
     /// After a transcript was finished, and at launch.
     public func clean(recordings: [LibraryRecording], now: Date) {
+        guard let store else { return }
         let old = earlier
         perform {
             let gone = try store.clean(recordings: recordings, now: now)
@@ -219,14 +232,14 @@ public final class LiveScribe {
 
     public func deleteLines(of recordings: [LibraryRecording]) {
         if session != nil { deleted += recordings }
-        perform { try store.deleteLines(of: recordings) }
+        perform { try store?.deleteLines(of: recordings) }
         reload()
         update()
     }
 
     public func delete(_ id: UUID) {
         guard id != session?.id else { return }
-        perform { try store.delete(id) }
+        perform { try store?.delete(id) }
         reload()
         update()
     }

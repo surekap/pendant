@@ -38,9 +38,9 @@ final class TakeoverTests: XCTestCase {
             for file in [old, Storage.confirmedPages] { try? FileManager.default.removeItem(at: file) }
         }
 
-        nonisolated(unsafe) var sent = 0
+        let sent = Locked(0)
         FakeMac.headers = [:]
-        FakeMac.answer = { _, body in sent += 1; return FakeMac.store(body) }
+        FakeMac.answer = { _, body in sent.value += 1; return FakeMac.store(body) }
         var uploader: Uploader?
         let model = AppModel(isUnlocked: { true }, request: LaunchRequest(), makeUploader: { journal in
             let new = Uploader(journal: journal, makeSession: { URLSession(configuration: FakeMac.settings, delegate: $0, delegateQueue: .main) })
@@ -54,7 +54,7 @@ final class TakeoverTests: XCTestCase {
         for _ in 0..<250 where model.ledger == nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(uploader?.waiting, before + 30, "the receiver of the test app confirmed nothing")
         XCTAssertNil(uploader?.confirmedHash(pages[0].identity))
-        XCTAssertEqual(sent, 0, "the Pendant app on the Mac did not answer yet")
+        XCTAssertEqual(sent.value, 0, "the Pendant app on the Mac did not answer yet")
         uploader?.macAnswered()
         uploader?.hurry()
         for _ in 0..<250 where uploader?.waiting != 0 { try await Task.sleep(for: .milliseconds(20)) }

@@ -48,6 +48,8 @@ public final class PendantClient: NSObject, ObservableObject {
     public private(set) var storedPageCount = 0
     /// The pendant's own report: pages used, and whether it is listening or recording.
     @Published public private(set) var deviceStatus: PendantDeviceStatus?
+    /// When the Pendant last answered with its state, also when nothing in it was new. Only this proves that the link works.
+    public private(set) var lastStatusAnswer: Date?
     /// Pages received since the current sync began, and how many of them were not already stored.
     public private(set) var syncPagesReceived = 0
     public private(set) var syncPagesNew = 0
@@ -96,7 +98,7 @@ public final class PendantClient: NSObject, ObservableObject {
     /// audio uses it: what it does has no effect on the read or on the freeing.
     public var onStoredPage: ((PendantPageIngestion) -> Void)?
 
-    private static let rememberedPeripheralKey = "LessLimitless.rememberedPeripheral"
+    private nonisolated static let rememberedPeripheralKey = "LessLimitless.rememberedPeripheral"
     private let defaults: UserDefaults
     // The main actor selects the active characteristic. Late callbacks from an old
     // connection must never contribute fragments to a new page with the same index.
@@ -164,8 +166,11 @@ public final class PendantClient: NSObject, ObservableObject {
 
     public var hasRememberedPendant: Bool { rememberedIdentifier != nil }
 
-    private var rememberedIdentifier: UUID? {
-        defaults.string(forKey: Self.rememberedPeripheralKey).flatMap(UUID.init(uuidString:))
+    private var rememberedIdentifier: UUID? { Self.rememberedPendant(in: defaults) }
+
+    /// The Bluetooth ID of the Pendant on this device. The iPhone app must never take it for another accessory.
+    public nonisolated static func rememberedPendant(in defaults: UserDefaults) -> UUID? {
+        defaults.string(forKey: rememberedPeripheralKey).flatMap(UUID.init(uuidString:))
     }
 
     /// With a `restoreIdentifier`, iOS can start the app again for the Pendant. For that, make the client at every launch,
@@ -236,6 +241,22 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Called when the Mac wakes. A link or an open request may have died while it slept.
     /// On iOS, call it when the app opens and when iOS wakes it.
     public func reconnectIfNeeded() {
+        guard !reconnectPolicy.tryingOnce else { return }
+        reconnect()
+    }
+
+    /// Only a deliberate button press can override a pairing stop.
+    @discardableResult
+    public func tryReconnectingOnce() -> Bool {
+        guard enabled, central?.state == .poweredOn, hasRememberedPendant,
+              state != .ready, reconnectPolicy.tryOnce() else { return false }
+        needsPairingReset = false
+        reconnect()
+        if needsAddingAgain { send(.pairingFailed) }
+        return true
+    }
+
+    private func reconnect() {
         guard enabled, let central, central.state == .poweredOn,
               hasRememberedPendant, !reconnectPolicy.isStopped else { return }
         guard state != .ready else { return }
@@ -976,10 +997,11 @@ public final class PendantClient: NSObject, ObservableObject {
     /// Gives the policy an event that ended an attempt. If the policy stopped because of the pairing,
     /// the screen shows the repair callout.
     private func send(_ event: ReconnectPolicy.Event) {
+        let manual = reconnectPolicy.tryingOnce
         let action = reconnectPolicy.handle(event)
         if reconnectPolicy.stoppedBecauseOfPairing {
             needsPairingReset = true
-            lastEvent = Self.pairingResetMessage
+            lastEvent = manual ? "The reconnect attempt failed. Check Bluetooth and pair the Pendant again." : Self.pairingResetMessage
         }
         apply(action)
     }
@@ -1271,6 +1293,7 @@ extension PendantClient: CBPeripheralDelegate {
             defer { self.unhandledMessages.withLock { $0 -= 1 } }
             guard self.isCurrent(peripheral), self.dataCharacteristic === characteristic else { return }
             if let status = PendantDeviceStatusParser.decode(from: payload) {
+                self.lastStatusAnswer = .now
                 if self.deviceStatus != status { self.deviceStatus = status }
                 if let used = status.usedPages, let total = status.totalPages {
                     self.storageSample = (received, total, used)

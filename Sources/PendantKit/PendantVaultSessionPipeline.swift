@@ -170,7 +170,8 @@ public struct PendantVaultSessionPipeline {
     public init(
         ledger: PendantPageLedger, parser: FlashPageParser, assembler: PendantSessionAssembler = PendantSessionAssembler(),
         deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = [], checksOldFiles: Bool = true
-    ) {
+    ) throws {
+        try deleted?.validateHistory()
         self.checksOldFiles = checksOldFiles
         self.ledger = ledger
         self.parser = parser
@@ -180,14 +181,14 @@ public struct PendantVaultSessionPipeline {
     }
 
     public init(ledger: PendantPageLedger) throws {
-        self.init(ledger: ledger, parser: try FlashPageParser())
+        try self.init(ledger: ledger, parser: FlashPageParser())
     }
 
     public init(
         vaultRootURL: URL, assembler: PendantSessionAssembler = PendantSessionAssembler(),
         deleted: DeletedEncounterRegistry? = nil, library: [LibraryRecording] = [], checksOldFiles: Bool = true
     ) throws {
-        self.init(ledger: try PendantPageLedger.shared(rootURL: vaultRootURL), parser: try FlashPageParser(),
+        try self.init(ledger: PendantPageLedger.shared(rootURL: vaultRootURL), parser: FlashPageParser(),
                   assembler: assembler, deleted: deleted, library: library, checksOldFiles: checksOldFiles)
     }
 
@@ -294,6 +295,7 @@ public struct PendantVaultSessionPipeline {
     /// they hold no sound the app could not decode, and the Mac may be the only copy.
     @discardableResult
     public func removeDeletedPages(receivedBefore cutoff: Date? = nil) throws -> Int {
+        try deleted?.validateHistory()
         guard let deleted, !deleted.isEmpty else { return 0 }
         let candidates = ledger.records.filter { record in
             (cutoff.map { record.receivedAt < $0 } ?? true) && deleted.contains(record.identity, rawPageHash: record.rawPageHash)

@@ -26,7 +26,8 @@ public extension LibraryRecording {
     /// The recording, or just one part of it, under its title and date. `plain` leaves out the Markdown marks;
     /// `english` takes the translated transcript when there is one.
     func export(_ only: LibraryExportPart? = nil, plain: Bool = false, english: Bool = false) -> String {
-        var meta = [source.displayName, startedAt.formatted(date: .abbreviated, time: .shortened)]
+        guard !isPrivate else { return "" }
+        var meta = [deviceName, startedAt.formatted(date: .abbreviated, time: .shortened)]
         if let duration { meta.append(Self.clock(duration)) }
         if !tags.isEmpty { meta.append(tags.map { "#\($0.replacingOccurrences(of: " ", with: "-"))" }.joined(separator: " ")) }
         var lines = [plain ? title : "# \(title)", "", meta.joined(separator: " · "), ""]

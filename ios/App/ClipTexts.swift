@@ -9,12 +9,15 @@ extension Storage {
     static let clipSound = FileManager.default.temporaryDirectory.appendingPathComponent("clip-sound", isDirectory: true)
 }
 
-/// Two makers of drafts use one speech engine, one after the other.
+/// Two makers of drafts use one speech engine, one after the other. The live text goes first: both stop for it.
 actor TurnEngine: QuickEngine {
     private let engine: any QuickEngine
     private var last: Task<Void, Never>?
 
     init(_ engine: any QuickEngine) { self.engine = engine }
+
+    /// Waits until no draft uses the engine. The live text has its own way to it.
+    func idle() async { await last?.value }
 
     nonisolated func language() async -> QuickLanguage { await engine.language() }
     nonisolated func download(_ language: String) async throws { try await engine.download(language) }
@@ -78,11 +81,15 @@ final class ClipTexts: ObservableObject {
 
     @Published private(set) var notes: [UUID: ClipNote] = [:]
     @Published private(set) var working: Working?
+    /// The live text of a clip, until its draft is there.
+    @Published private var live: [UUID: [QuickText.Line]] = [:]
     @Published private var problems: [UUID: String] = [:]
     @Published private var stopped: Set<UUID> = []
     @Published private var asked: UUID?
     var note: (String) -> Void = { _ in }
     var isRecording: () -> Bool = { false }
+    /// The recording that has no end yet. It can have live text.
+    var running: () -> UUID? = { nil }
 
     private let quick: QuickTextMaker
     private let engine: any QuickEngine
@@ -109,12 +116,24 @@ final class ClipTexts: ObservableObject {
     // MARK: What the screen shows
 
     func check(of id: UUID) -> SoundCheck? { notes[id]?.check }
-    func lines(of id: UUID) -> [QuickText.Line] { notes[id]?.lines ?? [] }
+    func lines(of id: UUID) -> [QuickText.Line] { live[id] ?? notes[id]?.lines ?? [] }
+
+    /// The live text until now. It stays with the clip until the draft is done and has words: the live text can have holes.
+    /// `from`: the start of this live session. The text of an earlier session on the same clip stays.
+    func keep(live new: [QuickText.Line], from start: Date, of id: UUID) {
+        let lines = (live[id] ?? []).filter { $0.start < start } + new
+        guard !lines.isEmpty, !hasDraft(id) else { return dropLive(id) }
+        live[id] = lines
+        do {
+            try FileManager.default.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(LiveFile(id: id, lines: lines)).write(to: liveFile(id), options: .atomic)
+        } catch { note("glasses: a live text could not be written: \(ErrorKind.name(error))") }
+    }
 
     func status(of id: UUID) -> ClipStatus {
         if let working, working.id == id, working.isText { return .making(working.share) }
-        if let note = notes[id], note.isDone { return note.lines.isEmpty ? .noText : .done }
-        if Self.isEmpty(check(of: id)), asked != id { return .noText }
+        if let note = notes[id], note.isDone { return lines(of: id).isEmpty ? .noText : .done }
+        if Self.isEmpty(check(of: id)), asked != id { return lines(of: id).isEmpty ? .noText : .done }
         if quick.isDownloading { return .fileComes }
         guard let language = quick.language else { return .waits }
         if language == .none { return .cannot }
@@ -142,6 +161,25 @@ final class ClipTexts: ObservableObject {
         }
     }
 
+    /// The quiet line in the list: the result when nobody spoke, or else what happens with the draft.
+    static func line(_ check: SoundCheck?, _ status: ClipStatus) -> String {
+        switch status {
+        case .making, .problem: return status.text ?? ""
+        default: break
+        }
+        guard let check, [.speech, .quietSpeech, .unknown].contains(check.result), status != .noText else { return text(check, hasText: false) }
+        return status.text ?? text(check, hasText: true)
+    }
+
+    /// Nil: nothing is more important than the draft, so the row shows that.
+    static func line(_ check: SoundCheck?, _ status: ClipStatus, hasText: Bool, damaged: Int, isPreparing: Bool) -> String? {
+        if isPreparing { return "Preparing the sound…" }
+        if damaged > 0 { return "Parts that cannot be read: \(damaged)" }
+        guard hasText else { return line(check, status) }
+        // The engine can make words of noise.
+        return check?.result == .clicks ? text(check, hasText: true) : nil
+    }
+
     // MARK: What happens
 
     /// All clips that are closed, after each change. Texts of other clips are deleted.
@@ -156,6 +194,7 @@ final class ClipTexts: ObservableObject {
             notes[note.id] = nil
             try? FileManager.default.removeItem(at: file(note.id))
         }
+        for id in live.keys where id != running() && !clips.contains(where: { $0.id == id }) { dropLive(id) }
         if let working, !clips.contains(where: { $0.id == working.id }) { task?.cancel() }
         start()
     }
@@ -306,6 +345,17 @@ final class ClipTexts: ObservableObject {
 
     // MARK: The files
 
+    private struct LiveFile: Codable { let id: UUID, lines: [QuickText.Line] }
+    /// Next to the notes and not in their folder: `load` deletes what is no note.
+    private var liveFolder: URL { folder.appendingPathExtension("live") }
+    private func liveFile(_ id: UUID) -> URL { liveFolder.appendingPathComponent("\(id.uuidString).json") }
+    private func hasDraft(_ id: UUID) -> Bool { notes[id].map { $0.isDone && !$0.lines.isEmpty } ?? false }
+
+    private func dropLive(_ id: UUID) {
+        guard live.removeValue(forKey: id) != nil else { return }
+        try? FileManager.default.removeItem(at: liveFile(id))
+    }
+
     private func file(_ id: UUID) -> URL { folder.appendingPathComponent("\(id.uuidString).json") }
 
     /// Only when the clip is still there.
@@ -314,6 +364,7 @@ final class ClipTexts: ObservableObject {
         var new = notes[clip.id] ?? ClipNote(id: clip.id, audio: clip.audio)
         change(&new)
         notes[clip.id] = new
+        if hasDraft(clip.id) { dropLive(clip.id) }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try JSONEncoder().encode(new).write(to: file(clip.id), options: .atomic)
@@ -326,6 +377,9 @@ final class ClipTexts: ObservableObject {
             if let data = try? Data(contentsOf: file), let note = try? JSONDecoder().decode(ClipNote.self, from: data), file.lastPathComponent == self.file(note.id).lastPathComponent { notes[note.id] = note } else {
                 try? FileManager.default.removeItem(at: file)
             }
+        }
+        for file in (try? FileManager.default.contentsOfDirectory(at: liveFolder, includingPropertiesForKeys: nil)) ?? [] {
+            if let data = try? Data(contentsOf: file), let one = try? JSONDecoder().decode(LiveFile.self, from: data), live[one.id] == nil { live[one.id] = one.lines }
         }
     }
 }

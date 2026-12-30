@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000021 /* PendantKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000031 /* PendantKit */; };
 		A10000000000000000000022 /* Domain in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000032 /* Domain */; };
+		A10000000000000000000023 /* ChinwaggleUI in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000034 /* ChinwaggleUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -59,6 +60,7 @@
 			files = (
 				A10000000000000000000021 /* PendantKit in Frameworks */,
 				A10000000000000000000022 /* Domain in Frameworks */,
+				A10000000000000000000023 /* ChinwaggleUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +114,7 @@
 			packageProductDependencies = (
 				A10000000000000000000031 /* PendantKit */,
 				A10000000000000000000032 /* Domain */,
+				A10000000000000000000034 /* ChinwaggleUI */,
 			);
 			productName = Pendant;
 			productReference = A10000000000000000000051 /* Pendant.app */;
@@ -256,6 +259,7 @@
 		A100000000000000000000B1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(PENDANT_ENTITLEMENTS)";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -267,6 +271,7 @@
 		A100000000000000000000B2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(PENDANT_ENTITLEMENTS)";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -344,6 +349,10 @@
 		A10000000000000000000032 /* Domain */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Domain;
+		};
+		A10000000000000000000034 /* ChinwaggleUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ChinwaggleUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

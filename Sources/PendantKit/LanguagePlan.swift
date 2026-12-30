@@ -21,6 +21,8 @@ public enum LanguagePlan {
     /// How much better another language must fit an unsure piece. Related languages fit nearly as well: Hindi written as
     /// Tamil scored 0.95 and as Hindi 0.94, but Telugu 0.94 and as Tamil 0.82.
     static let margin = 0.05
+    /// Seconds of speech. With less, a piece can be a cough or a chair, and whisper invents text for those in every language.
+    static let enoughSpeech = 0.5
 
     /// The Indian languages whisper mixes up with each other. English is compared too: their speakers use it all the time.
     private static let indian: Set = ["hi", "ta", "te", "kn", "ml", "mr", "gu", "bn", "pa", "ur", "as", "ne", "sa", "sd", "si"]
@@ -70,7 +72,7 @@ public enum LanguagePlan {
     /// would win for both. Steady noise is left out: whisper invents text for it in every language, with any probability
     /// ("* Musik *" 0.98).
     static func unsure(pieces: [SpeechPiece], heard: [WhisperLanguageDetector.Detection?], spoken: [String]) -> [Int] {
-        pieces.indices.filter { index in pieces[index].speech >= 0.5 && heard[index].map { needsComparison(heard: $0, spoken: spoken) } == true }
+        pieces.indices.filter { index in pieces[index].speech >= enoughSpeech && heard[index].map { needsComparison(heard: $0, spoken: spoken) } == true }
     }
 
     /// Whisper can be sure of a language for a sound that is no speech. One such piece between two in another language has
@@ -80,6 +82,81 @@ public enum LanguagePlan {
             guard index > 0, index < languages.count - 1, pieces[index].speech < 0.3,
                   let before = languages[index - 1], before == languages[index + 1] else { return languages[index] }
             return languages[index] == before ? before : nil
+        }
+    }
+
+    /// Whisper can be sure of a wrong language for a short sentence: an English question was "Icelandic" with 0.99. So a
+    /// language that the user did not choose, with less than ten seconds of speech in the whole recording, is not believed.
+    /// Its pieces get a close relative among the chosen languages, or else the language of the nearest piece in a chosen
+    /// one (the earlier of two), and are written with the sound around them.
+    static func withoutStrays(_ languages: [String?], pieces: [SpeechPiece], spoken: [String]) -> [String?] {
+        var speech: [String: TimeInterval] = [:]
+        for (piece, language) in zip(pieces, languages) { if let language { speech[language, default: 0] += piece.speech } }
+        let trusted = languages.indices.filter { languages[$0].map(spoken.contains) == true }
+        return languages.indices.map { index in
+            guard let language = languages[index], !spoken.contains(language), speech[language]! < 10, !trusted.isEmpty else { return languages[index] }
+            if let relative = meant(by: language, spoken: spoken).first { return relative }
+            func gap(_ other: Int) -> TimeInterval { other < index ? pieces[index].start - pieces[other].end : pieces[other].start - pieces[index].end }
+            return languages[trusted.min { gap($0) < gap($1) }!]
+        }
+    }
+
+    /// Whisper got stuck: the same few letters again and again, or hardly any text for a long time, which is what
+    /// `collapsingHallucinatedRepeats` leaves of a loop over many lines.
+    static func isLoop(_ line: TranscriptSegment) -> Bool {
+        let seconds = line.endTime - line.startTime
+        if seconds >= 10, Double(line.text.unicodeScalars.filter { $0.properties.isAlphabetic }.count) < seconds { return true }
+        var from = line.text.startIndex
+        while let found = line.text.range(of: #"(.{1,40}?)\1{4,}"#, options: .regularExpression, range: from..<line.text.endIndex) {
+            if line.text[found].unicodeScalars.count >= 30 { return true }
+            from = found.upperBound
+        }
+        return false
+    }
+
+    /// The pieces to write again in the language whisper heard, after `withoutStrays` changed `changed`: those that got a loop
+    /// or no line at all for a sound that is surely speech. With them go the pieces under every line that has to go, so no text is lost. Empty in the normal case.
+    static func toRewrite(changed: [Int], pieces: [SpeechPiece], lines: [TranscriptSegment]) -> (pieces: [Int], lines: Set<Int>) {
+        /// The times of whisper are rough: half a second in the next piece says nothing.
+        func isOver(_ line: TranscriptSegment, _ piece: SpeechPiece) -> Bool {
+            let from = piece.voices.first?.lowerBound ?? piece.start, to = piece.voices.last?.upperBound ?? piece.end
+            return min(line.endTime, to) - max(line.startTime, from) >= min(0.5, (line.endTime - line.startTime) / 2, (to - from) / 2)
+        }
+        func over(_ piece: Int) -> [Int] { lines.indices.filter { isOver(lines[$0], pieces[piece]) } }
+        var open = changed.filter { piece in
+            let own = over(piece)
+            return own.isEmpty ? pieces[piece].speech >= enoughSpeech : own.contains { isLoop(lines[$0]) }
+        }
+        var again = Set(open), gone: Set<Int> = []
+        while let piece = open.popLast() {
+            for line in over(piece) where gone.insert(line).inserted {
+                for other in pieces.indices where isOver(lines[line], pieces[other]) && again.insert(other).inserted { open.append(other) }
+            }
+        }
+        return (again.sorted(), gone)
+    }
+
+    /// The runs for some of the pieces only. Each stretch of neighbours is a recording of its own.
+    static func runs(for chosen: [Int], pieces: [SpeechPiece], languages: [String?], from start: TimeInterval, to end: TimeInterval) -> [LanguageRun] {
+        let languages = filled(languages)
+        var stretches: [ClosedRange<Int>] = []
+        for index in chosen {
+            if let last = stretches.last, last.upperBound == index - 1 { stretches[stretches.count - 1] = last.lowerBound...index } else { stretches.append(index...index) }
+        }
+        return stretches.flatMap { stretch in
+            let first = pieces[stretch.lowerBound].start, last = pieces[stretch.upperBound].end
+            let before = stretch.lowerBound == 0 ? first - start : (first - pieces[stretch.lowerBound - 1].end) / 2
+            let after = stretch.upperBound == pieces.count - 1 ? end - last : (pieces[stretch.upperBound + 1].start - last) / 2
+            return runs(pieces: Array(pieces[stretch]), languages: Array(languages[stretch]), from: first - min(0.5, before), to: last + min(0.5, after))
+        }
+    }
+
+    /// A piece without a language goes with the one before it, or the one after it at the start.
+    private static func filled(_ languages: [String?]) -> [String?] {
+        var current = languages.compactMap { $0 }.first
+        return languages.map { language in
+            current = language ?? current
+            return current
         }
     }
 
@@ -121,17 +198,15 @@ public enum LanguagePlan {
     /// after it at the start. One language in all pieces is one run from `start` to `end`.
     static func runs(pieces: [SpeechPiece], languages: [String?], from start: TimeInterval, to end: TimeInterval) -> [LanguageRun] {
         var runs: [LanguageRun] = []
-        var current = languages.compactMap { $0 }.first
+        let languages = filled(languages)
         for (piece, language) in zip(pieces, languages) {
-            let language = language ?? current
             if let last = runs.last, last.language == language {
                 runs[runs.count - 1] = LanguageRun(start: last.start, end: piece.end, language: language)
             } else {
                 runs.append(LanguageRun(start: piece.start, end: piece.end, language: language))
             }
-            current = language
         }
-        guard runs.count > 1 else { return [LanguageRun(start: start, end: end, language: current)] }
+        guard runs.count > 1 else { return [LanguageRun(start: start, end: end, language: languages.last ?? nil)] }
         // Digital silence between runs holds no speech, but a word must not start at the first sample of a file.
         return runs.indices.map { index in
             let before = index == 0 ? runs[index].start - start : (runs[index].start - runs[index - 1].end) / 2

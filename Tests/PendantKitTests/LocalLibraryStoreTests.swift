@@ -137,6 +137,94 @@ final class LocalLibraryStoreTests: XCTestCase {
         XCTAssertNil(reloadedRecording?.mediaRelativePath)
     }
 
+    func testUnwritableMediaDirectoryPreservesTheReference() async throws {
+        let root = try makeRoot(), fm = FileManager.default
+        let folder = root.appendingPathComponent("media")
+        let file = folder.appendingPathComponent("a.wav")
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? fm.removeItem(at: root)
+        }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: file)
+        let store = try LocalLibraryStore(rootURL: root)
+        let row = LibraryRecording(title: "Keep", source: .imported, mediaRelativePath: "media/a.wav")
+        try await store.create(row)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        do { try await store.removeMedia(id: row.id); XCTFail("Must report failure") } catch {}
+        XCTAssertEqual(try LocalLibraryStore.readOnlyRecordings(in: root).first?.mediaRelativePath, row.mediaRelativePath)
+        XCTAssertEqual(try Data(contentsOf: file), Data([1]))
+    }
+
+    func testAPlainMediaReferenceCannotStageAnEntireLibraryFolder() async throws {
+        let root = try makeRoot(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let store = try LocalLibraryStore(rootURL: root)
+        let folder = root.appendingPathComponent("media")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = folder.appendingPathComponent("other.wav")
+        try Data([1]).write(to: audio)
+        let row = LibraryRecording(title: "Invalid", source: .imported, mediaRelativePath: "media")
+        try await store.create(row)
+        await XCTAssertThrowsErrorAsync(try await store.delete(id: row.id)) { error in
+            XCTAssertEqual(error as? LocalLibraryStoreError, .invalidMediaRelativePath("media"))
+        }
+        XCTAssertEqual(try Data(contentsOf: audio), Data([1]))
+        XCTAssertFalse(fm.fileExists(atPath: MediaDeletion.journal(root).path))
+    }
+
+    func testPendingCleanupIsRetriedWhenTheStagingFolderIsAvailableAgain() async throws {
+        let root = try makeRoot().resolvingSymlinksInPath(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let store = try LocalLibraryStore(rootURL: root)
+        let path = "recording.wav"
+        try Data([1]).write(to: root.appendingPathComponent(path))
+        let row = LibraryRecording(title: "Partial", source: .systemAudio, mediaRelativePath: path)
+        try await store.create(row)
+        let entry = try XCTUnwrap(MediaDeletion.stage(root, id: row.id, path: path))
+        try await store.update(id: row.id) { $0.mediaRelativePath = nil }
+        // Simulate an inaccessible staging directory after commit, independently of filesystem ACLs.
+        let trash = root.appendingPathComponent(".trash"), saved = root.appendingPathComponent("saved")
+        try fm.moveItem(at: trash, to: saved)
+        try Data().write(to: trash)
+        let reopening = try LocalLibraryStore(rootURL: root)
+        let pending = await reopening.cleanupPending
+        XCTAssertTrue(pending)
+        XCTAssertTrue(fm.fileExists(atPath: MediaDeletion.journal(root).path))
+        try fm.removeItem(at: trash)
+        try fm.moveItem(at: saved, to: trash)
+        let recovered = try LocalLibraryStore(rootURL: root)
+        let clean = await recovered.cleanupPending
+        XCTAssertFalse(clean)
+        XCTAssertFalse(fm.fileExists(atPath: trash.appendingPathComponent(entry.token.uuidString).path))
+        XCTAssertFalse(fm.fileExists(atPath: MediaDeletion.journal(root).path))
+    }
+
+    func testReopensOnEitherSideOfTheDeletionCommit() async throws {
+        let root = try makeRoot().resolvingSymlinksInPath(), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let store = try LocalLibraryStore(rootURL: root)
+        let path = "MacCapture/A/recording.m4a"
+        let folder = root.appendingPathComponent("MacCapture/A")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let raw = folder.appendingPathComponent("raw.caf")
+        try Data([1]).write(to: raw)
+        let row = LibraryRecording(title: "Crash", source: .systemAudio, mediaRelativePath: path)
+        try await store.create(row)
+        _ = try XCTUnwrap(MediaDeletion.stage(root, id: row.id, path: path))
+        XCTAssertFalse(fm.fileExists(atPath: folder.path))
+        _ = try LocalLibraryStore(rootURL: root)
+        XCTAssertEqual(try Data(contentsOf: raw), Data([1]))
+        let staged = try XCTUnwrap(MediaDeletion.stage(root, id: row.id, path: path))
+        try await store.update(id: row.id) { $0.mediaRelativePath = nil }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([2]).write(to: raw)
+        _ = try LocalLibraryStore(rootURL: root)
+        XCTAssertEqual(try Data(contentsOf: raw), Data([2]))
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent(".trash/" + staged.token.uuidString).path))
+        XCTAssertFalse(fm.fileExists(atPath: MediaDeletion.journal(root).path))
+    }
+
     func testDeleteAlsoRemovesThePendantExportFolder() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

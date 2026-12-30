@@ -31,7 +31,12 @@ enum TranscriptionMode: String, CaseIterable, Identifiable {
 /// How one transcription runs: whisper.cpp on this Mac, or an online service the user agreed to send audio to.
 enum TranscriptionChoice {
     case local(LocalTranscriptionJob)
-    case online(any RemoteTranscriber, spokenLanguages: [String])
+    case online(ElevenLabsTranscriber, spokenLanguages: [String])
+
+    var allowsPrivate: Bool {
+        if case .local = self { return true }
+        return false
+    }
 }
 
 @MainActor
@@ -51,8 +56,10 @@ final class AppSettingsController: ObservableObject {
     @Published var staleSyncLimitHours: Double { didSet { defaults.set(staleSyncLimitHours, forKey: Keys.staleSyncLimitHours) } }
     /// Mac audio capture has its own sidebar tab; on by default, can be hidden.
     @Published var showMacRecording: Bool { didSet { defaults.set(showMacRecording, forKey: Keys.showMacRecording) } }
-    @Published var llmEndpoint: String { didSet { defaults.set(llmEndpoint, forKey: Keys.llmEndpoint) } }
-    @Published var llmModel: String { didSet { defaults.set(llmModel, forKey: Keys.llmModel) } }
+    @Published var providerDraft: ProviderDraft
+    @Published private(set) var llmConfiguration: OptionalLLMConfiguration?
+    private var appliedProvider: ProviderDraft
+    private struct SavedProvider: Codable { let endpoint: String, model: String, account: String? }
     @Published var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Keys.autoSummarize) } }
     /// Automatic summaries wait until the speakers have names.
     @Published var waitForSpeakerNames: Bool { didSet { defaults.set(waitForSpeakerNames, forKey: Keys.waitForSpeakerNames) } }
@@ -69,12 +76,12 @@ final class AppSettingsController: ObservableObject {
     }
     @Published var claudeExecutablePath: String { didSet { defaults.set(claudeExecutablePath, forKey: Keys.claudeExecutable) } }
     @Published var codexExecutablePath: String { didSet { defaults.set(codexExecutablePath, forKey: Keys.codexExecutable) } }
-    @Published var providerKeyDraft = ""
     @Published var transcriptionMode: TranscriptionMode { didSet { defaults.set(transcriptionMode.rawValue, forKey: Keys.transcriptionMode) } }
     @Published var onlineModel: String { didSet { defaults.set(onlineModel, forKey: Keys.onlineModel) } }
     /// The host the user agreed to upload audio to. Online transcription stays off until this matches the service's host.
     @Published var onlineAudioAcknowledgedHost: String { didSet { defaults.set(onlineAudioAcknowledgedHost, forKey: Keys.onlineAcknowledgedHost) } }
     @Published var onlineKeyDraft = ""
+    @Published private var savedOnlineKey = ""
     @Published private(set) var statusMessage: String?
     @Published private(set) var downloadingModel: WhisperModel?
     /// True while what is downloading is the model's Core ML encoder, not the model itself.
@@ -107,7 +114,7 @@ final class AppSettingsController: ObservableObject {
         static let onlineModel = "LessLimitless.onlineTranscriptionModel"
         static let onlineAcknowledgedHost = "LessLimitless.onlineAudioAcknowledgedHost"
         static let onlineKeyAccount = "elevenlabs-api-key"
-        static let providerKeyAccount = "optional-llm-api-key"
+        static let provider = "Chinwaggle.httpProvider"
         static let service = AppIdentity.bundleIdentifier
     }
 
@@ -131,8 +138,17 @@ final class AppSettingsController: ObservableObject {
         autoSyncPendant = defaults.object(forKey: Keys.autoSyncPendant) as? Bool ?? true
         staleSyncLimitHours = defaults.object(forKey: Keys.staleSyncLimitHours) as? Double ?? StaleSyncAlert.defaultLimitHours
         showMacRecording = defaults.object(forKey: Keys.showMacRecording) as? Bool ?? true
-        llmEndpoint = defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions"
-        llmModel = defaults.string(forKey: Keys.llmModel) ?? ""
+        let profile = defaults.data(forKey: Keys.provider).flatMap { try? JSONDecoder().decode(SavedProvider.self, from: $0) }
+        var draft = ProviderDraft(endpoint: profile?.endpoint ?? defaults.string(forKey: Keys.llmEndpoint) ?? "http://localhost:11434/v1/chat/completions",
+                                  model: profile?.model ?? defaults.string(forKey: Keys.llmModel) ?? "")
+        // The legacy key has no trustworthy origin. It stays in Keychain but must be re-entered.
+        if let account = profile?.account, account == draft.account {
+            draft.key = Keychain.value(service: Keys.service, account: account) ?? ""
+        }
+        providerDraft = draft
+        appliedProvider = draft
+        let confirmed = profile != nil && (profile?.account == nil || !draft.key.isEmpty)
+        llmConfiguration = confirmed ? draft.configuration : nil
         // Summaries now also produce a title and a todo list, and no recording
         // is ever sent anywhere until a provider is actually configured below
         // (llmConfiguration/CLI resolution stays nil otherwise) — so defaulting
@@ -141,17 +157,18 @@ final class AppSettingsController: ObservableObject {
         waitForSpeakerNames = defaults.object(forKey: Keys.waitForSpeakerNames) as? Bool ?? true
         // First launch: the model built into the Mac when it can run, unless an endpoint was already set up.
         summaryProviderKind = defaults.string(forKey: Keys.summaryProviderKind).flatMap(SummaryProviderKind.init)
-            ?? ((defaults.string(forKey: Keys.llmModel) ?? "").isEmpty && AppleIntelligenceBackend.availability == nil ? .appleIntelligence : .httpEndpoint)
+            ?? (draft.model.isEmpty && AppleIntelligenceBackend.availability == nil ? .appleIntelligence : .httpEndpoint)
         rewriteProviderKind = defaults.string(forKey: Keys.rewriteProviderKind).flatMap(SummaryProviderKind.init)
         let savedClaude = defaults.string(forKey: Keys.claudeExecutable)
         claudeExecutablePath = (savedClaude?.isEmpty == false ? savedClaude : nil) ?? Self.resolveExecutable("claude") ?? ""
         let savedCodex = defaults.string(forKey: Keys.codexExecutable)
         codexExecutablePath = (savedCodex?.isEmpty == false ? savedCodex : nil) ?? Self.resolveExecutable("codex") ?? ""
-        providerKeyDraft = Keychain.value(service: Keys.service, account: Keys.providerKeyAccount) ?? ""
         transcriptionMode = defaults.string(forKey: Keys.transcriptionMode).flatMap(TranscriptionMode.init) ?? .local
         onlineModel = defaults.string(forKey: Keys.onlineModel) ?? ElevenLabsTranscriber.defaultModel
         onlineAudioAcknowledgedHost = defaults.string(forKey: Keys.onlineAcknowledgedHost) ?? ""
-        onlineKeyDraft = Keychain.value(service: Keys.service, account: Keys.onlineKeyAccount) ?? ""
+        let saved = Keychain.value(service: Keys.service, account: Keys.onlineKeyAccount) ?? ""
+        onlineKeyDraft = saved
+        savedOnlineKey = saved
         fillMissingCLIPath()
     }
 
@@ -179,18 +196,28 @@ final class AppSettingsController: ObservableObject {
 
     enum DetectableTool { case claude, codex, whisper }
 
-    func saveProviderKey() {
-        do {
-            try Keychain.save(providerKeyDraft, service: Keys.service, account: Keys.providerKeyAccount)
-            statusMessage = "Provider key saved in Keychain"
-        } catch {
-            statusMessage = "Could not save provider key"
+    func cancelProviderChanges() { providerDraft = appliedProvider }
+
+    func applyProvider() {
+        let draft = providerDraft
+        guard let account = draft.account, let config = draft.configuration else {
+            statusMessage = "Enter a valid provider address and model."
+            return
         }
+        do {
+            let profile = try JSONEncoder().encode(SavedProvider(endpoint: draft.endpoint, model: draft.model, account: draft.key.isEmpty ? nil : account))
+            try Keychain.save(draft.key, service: Keys.service, account: account)
+            defaults.set(profile, forKey: Keys.provider)
+            llmConfiguration = config
+            appliedProvider = draft
+            statusMessage = "Provider settings saved."
+        } catch { statusMessage = "Could not save provider settings." }
     }
 
     func saveOnlineKey() {
         do {
             try Keychain.save(onlineKeyDraft, service: Keys.service, account: Keys.onlineKeyAccount)
+            savedOnlineKey = onlineKeyDraft
             statusMessage = "Transcription key saved in Keychain"
         } catch {
             statusMessage = "Could not save the transcription key"
@@ -210,18 +237,19 @@ final class AppSettingsController: ObservableObject {
         case .local:
             return transcriptionJobTemplate.map(TranscriptionChoice.local)
         case .online:
-            let key = onlineKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard onlineAudioAcknowledged, !key.isEmpty, !onlineModel.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return .online(ElevenLabsTranscriber(apiKey: key, model: onlineModel), spokenLanguages: spokenLanguages)
+            guard let permission = uploadPermission else { return nil }
+            let backend = ElevenLabsTranscriber(apiKey: permission.key, model: permission.model).checking { [weak self] in
+                try permission.require(await self?.uploadPermission)
+            }
+            return .online(backend, spokenLanguages: spokenLanguages)
         }
     }
 
-    var encounterGapMilliseconds: UInt64 { UInt64(encounterGapMinutes * 60_000) }
-
-    var llmConfiguration: OptionalLLMConfiguration? {
-        guard let endpoint = URL(string: llmEndpoint), !llmModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return OptionalLLMConfiguration(endpoint: endpoint, model: llmModel, apiKey: providerKeyDraft.isEmpty ? nil : providerKeyDraft)
+    private var uploadPermission: ElevenLabsTranscriber.Permission? {
+        .init(online: transcriptionMode == .online, acknowledged: onlineAudioAcknowledged, savedKey: savedOnlineKey, model: onlineModel)
     }
+
+    var encounterGapMilliseconds: UInt64 { UInt64(encounterGapMinutes * 60_000) }
 
     /// The backend `generateSummary` should use, or nil when the selected
     /// provider isn't configured/installed. GUI apps launched from Finder don't
@@ -229,22 +257,51 @@ final class AppSettingsController: ObservableObject {
     /// (`resolveExecutable`) and can be overridden here like the whisper paths.
     var summaryBackend: (any SummaryBackend)? { backend(for: summaryProviderKind) }
 
-    /// For Write Cleanly and Translate: the rewrite provider, or the summary provider when none is chosen.
-    var rewriteBackend: (any SummaryBackend)? { backend(for: rewriteProviderKind ?? summaryProviderKind) }
+    var automaticSummaryBackend: (any SummaryBackend)? {
+        guard autoSummarize, let backend = summaryBackend else { return nil }
+        if backend is AppleIntelligenceBackend { return backend }
+        return backend.checking { [weak self] in
+            guard await self?.autoSummarize == true else { throw RecordingAccess.Denied.provider }
+        }
+    }
 
-    private func backend(for kind: SummaryProviderKind) -> (any SummaryBackend)? {
+    /// For Write Cleanly and Translate: the rewrite provider, or the summary provider when none is chosen.
+    var rewriteBackend: (any SummaryBackend)? { backend(for: rewriteProviderKind ?? summaryProviderKind, rewrite: true) }
+
+    private func backend(for kind: SummaryProviderKind, rewrite: Bool = false) -> (any SummaryBackend)? {
+        let selected = providerIdentity(kind)
+        let check: SendCheck = { [weak self] in
+            guard await self?.currentProvider(rewrite: rewrite) == selected else { throw RecordingAccess.Denied.provider }
+        }
         switch kind {
         case .appleIntelligence:
             return AppleIntelligenceBackend.availability == nil ? AppleIntelligenceBackend() : nil
         case .httpEndpoint:
             guard let configuration = llmConfiguration else { return nil }
-            return HTTPSummaryBackend(configuration: configuration)
+            return HTTPSummaryBackend(configuration: configuration).checking(check)
         case .claudeCLI:
             guard !claudeExecutablePath.isEmpty else { return nil }
-            return CLISummaryBackend(tool: .claude, executableURL: URL(fileURLWithPath: claudeExecutablePath))
+            return CLISummaryBackend(tool: .claude, executableURL: URL(fileURLWithPath: claudeExecutablePath)).checking(check)
         case .codexCLI:
             guard !codexExecutablePath.isEmpty else { return nil }
-            return CLISummaryBackend(tool: .codex, executableURL: URL(fileURLWithPath: codexExecutablePath))
+            return CLISummaryBackend(tool: .codex, executableURL: URL(fileURLWithPath: codexExecutablePath)).checking(check)
+        }
+    }
+
+    private enum ProviderIdentity: Equatable, Sendable {
+        case apple, http(OptionalLLMConfiguration?), claude(String), codex(String)
+    }
+
+    private func currentProvider(rewrite: Bool) -> ProviderIdentity {
+        providerIdentity(rewrite ? (rewriteProviderKind ?? summaryProviderKind) : summaryProviderKind)
+    }
+
+    private func providerIdentity(_ kind: SummaryProviderKind) -> ProviderIdentity {
+        switch kind {
+        case .appleIntelligence: .apple
+        case .httpEndpoint: .http(llmConfiguration)
+        case .claudeCLI: .claude(claudeExecutablePath)
+        case .codexCLI: .codex(codexExecutablePath)
         }
     }
 
@@ -264,7 +321,7 @@ final class AppSettingsController: ObservableObject {
         switch kind {
         case .appleIntelligence: return nil
         case .httpEndpoint:
-            let host = URL(string: llmEndpoint)?.host?.lowercased() ?? ""
+            let host = llmConfiguration?.endpoint.host?.lowercased() ?? ""
             return OptionalLLMProvider.isLoopback(host) ? nil : host
         case .claudeCLI: return "Anthropic"
         case .codexCLI: return "OpenAI"
@@ -285,7 +342,9 @@ final class AppSettingsController: ObservableObject {
     var privacyStatus: (text: String, symbol: String) {
         var summaries = summaryPrivacyStatus
         if summaryDestination == nil, let rewrites = rewriteDestination { summaries = ("Rewrites sent to \(rewrites) on request", "icloud.and.arrow.up") }
-        guard transcriptionMode == .online, onlineAudioAcknowledged else { return summaries }
+        guard transcriptionMode == .online, onlineAudioAcknowledged else {
+            return summaries.text == "Local only" ? ("Local processing", summaries.symbol) : summaries
+        }
         let audio = "Audio sent to \(onlineHost)"
         return (summaries.text == "Local only" ? audio : "\(audio) · \(summaries.text)", "icloud.and.arrow.up")
     }

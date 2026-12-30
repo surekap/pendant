@@ -78,7 +78,7 @@ public struct PendantIDStore: Sendable {
         return id
     }
 
-    /// Only reads. `DeletedEncounterRegistry.init` would move a damaged list, and then the library could not report it.
+    /// Only read the IDs. An unreadable file must never be treated as an empty history.
     private func deletedIDs() throws -> Set<String> {
         do {
             guard let data = try Self.contents(of: folder.appendingPathComponent(DeletedEncounterRegistry.fileName)) else { return [] }

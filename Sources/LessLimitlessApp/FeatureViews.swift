@@ -1,3 +1,4 @@
+import ChinwaggleUI
 import AppKit
 import PendantKit
 import Domain
@@ -42,29 +43,44 @@ struct LibraryView: View {
                 if library.hasLoaded {
                     List {
                         ForEach(sections) { group in
-                            Section(group.title) {
+                            Section {
                                 ForEach(group.recordings) { recording in
                                     LibraryRecordingRow(recording: recording, selecting: isSelecting, selected: selectedIDs.contains(recording.id))
                                         .contentShape(Rectangle())
                                         .onTapGesture { click(recording.id) }
                                         .contextMenu { rowMenu(for: selectedIDs.contains(recording.id) ? selectedIDs : [recording.id]) }
+                                        .listRowSeparatorTint(Color.lookLine)
+                                        .listRowBackground(selectedIDs.contains(recording.id) ? Color.lookHighlight : Color.clear)
                                 }
+                            } header: {
+                                Text(group.title).font(.system(.title3, design: .serif).weight(.semibold)).foregroundStyle(Color.lookInk).textCase(nil).padding(.top, Space.s2)
                             }
                         }
                     }
+                    .scrollContentBackground(.hidden)
+                    .background(Color.lookGround)
                 } else {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .onDeleteCommand { if !selectedIDs.isEmpty { askToDelete(selectedIDs) } }
             .onExitCommand { if isSelecting { endSelecting() } }
+            #if DEBUG
+            // -madeUpOpen <title>: the page of one recording, for a picture.
+            .task(id: library.hasLoaded) {
+                if let title = UserDefaults.standard.string(forKey: "madeUpOpen") { openedID = library.recordings.first { $0.title == title }?.id }
+            }
+            #endif
             .navigationDestination(item: $openedID) { id in
                 if let recording = library.recordings.first(where: { $0.id == id }) {
                     LibraryDetailView(recording: recording)
                 }
             }
             .overlay {
-                if library.hasLoaded, recordings.isEmpty {
+                // Wag is for the calm empty list only. A problem with the library, and a search, get the plain text.
+                if library.hasLoaded, recordings.isEmpty, query.isEmpty, library.errorMessage == nil {
+                    WagNote(mood: .listening, saying: .emptyList(fact: "Sync your pendant to build your local library."))
+                } else if library.hasLoaded, recordings.isEmpty {
                     ContentUnavailableView(
                         query.isEmpty ? "No local recordings" : "No matching recordings",
                         systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
@@ -167,7 +183,7 @@ struct LibraryView: View {
                     Task {
                         await library.deleteRecordings(
                             shown, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                            job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                            job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
                         )
                         selectedIDs.removeAll()
                     }
@@ -205,7 +221,7 @@ struct LibraryView: View {
         guard settings.transcriptionChoice != nil else { return }
         Task {
             await library.retryFailedTranscriptions()
-            await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+            await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend)
         }
     }
 
@@ -220,24 +236,38 @@ struct LibraryView: View {
         if !picked.isEmpty {
             Button("Transcribe Again") {
                 guard let job = settings.transcriptionChoice else { return }
-                Task { for recording in picked where recording.mediaRelativePath != nil { await library.transcribe(recording, job: job) } }
+                Task {
+                    for recording in picked where recording.mediaRelativePath != nil && (job.allowsPrivate || library.shareVisible(recording)) {
+                        await library.transcribe(recording, job: job)
+                    }
+                }
             }
-            .disabled(settings.transcriptionChoice == nil || picked.allSatisfy { $0.mediaRelativePath == nil })
+            .disabled(settings.transcriptionChoice == nil || picked.allSatisfy {
+                $0.mediaRelativePath == nil || (settings.transcriptionMode == .online && !library.shareVisible($0))
+            })
             Button("Summarize Again") {
                 guard let backend = settings.summaryBackend else { return }
-                Task { for recording in picked where !recording.transcriptSegments.isEmpty { await library.generateSummary(recording, backend: backend) } }
+                Task {
+                    for recording in picked where !recording.transcriptSegments.isEmpty && (backend is AppleIntelligenceBackend || library.shareVisible(recording)) {
+                        await library.generateSummary(recording, backend: backend)
+                    }
+                }
             }
-            .disabled(settings.summaryBackend == nil || picked.allSatisfy { $0.transcriptSegments.isEmpty })
+            .disabled(settings.summaryBackend == nil || picked.allSatisfy {
+                $0.transcriptSegments.isEmpty || (settings.summaryProviderKind != .appleIntelligence && !library.shareVisible($0))
+            })
             Button("Copy as Markdown") {
+                guard library.canShare(picked) else { return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(picked.map { $0.markdown() }.joined(separator: "\n---\n\n"), forType: .string)
             }
+            .disabled(!picked.allSatisfy { library.shareVisible($0) })
             if picked.count >= 2 {
                 Button("Merge \(picked.count) Conversations") {
                     Task {
                         let merged = await library.mergePendantRecordings(
                             ids: ids, encounterGapMilliseconds: settings.encounterGapMilliseconds,
-                            job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil
+                            job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend
                         )
                         if merged { selectedIDs.removeAll() } else { mergeError = library.errorMessage ?? "Could not merge these recordings." }
                     }
@@ -253,6 +283,12 @@ struct LibraryView: View {
     }
 }
 
+/// What recorded it.
+struct DeviceTag: View {
+    let name: String
+    var body: some View { Text(name).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2).background(Color.lookTag, in: Capsule()).foregroundStyle(Color.lookSoftInk).fixedSize() }
+}
+
 private struct LibraryRecordingRow: View {
     @EnvironmentObject private var library: LibraryController
     let recording: LibraryRecording
@@ -265,35 +301,39 @@ private struct LibraryRecordingRow: View {
         HStack(spacing: 12) {
             if selecting {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .foregroundStyle(selected ? Color.lookPrimary : Color.lookSoftInk)
                     .imageScale(.large)
             }
-            Image(systemName: sourceSymbol).foregroundStyle(Color.accentColor).frame(width: 26)
+            Image(systemName: sourceSymbol).font(.callout.weight(.medium)).foregroundStyle(Color.lookPrimary)
+                .frame(width: 34, height: 34).background(Color.lookTag, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(recording.title).font(.headline)
+                Text(recording.title).font(.headline).foregroundStyle(Color.lookInk)
                 if let activity {
-                    ActivityLine(activity: activity).foregroundStyle(Color.accentColor)
+                    ActivityLine(activity: activity).foregroundStyle(Color.lookPrimary)
                 } else if let preview = recording.semanticPreview {
-                    Text(preview).font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+                    Text(preview).font(.subheadline).foregroundStyle(Color.lookInk.opacity(0.85)).lineLimit(2)
                 } else {
                     Text(statusText)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(Color.lookSoftInk)
                 }
                 HStack(spacing: 6) {
-                    Text(recording.source.displayName)
-                    Text("·")
+                    DeviceTag(name: recording.deviceTag)
+                    if let detail = recording.source.detail {
+                        Text(detail)
+                        Text("·")
+                    }
                     Text(recording.startedAt.formatted(date: .abbreviated, time: .shortened))
                     if let duration = recording.duration {
                         Text("·")
                         Text(duration.formattedDuration)
                     }
                     if recording.isPrivate { Image(systemName: "lock.fill").accessibilityLabel("Private").help("Other apps cannot get this recording") }
-                    ForEach(recording.visibleTags, id: \.self) { Text($0).padding(.horizontal, 5).background(.quaternary, in: Capsule()) }
-                }.font(.caption).foregroundStyle(.secondary)
+                    ForEach(recording.visibleTags, id: \.self) { Text($0).padding(.horizontal, 6).padding(.vertical, 1).background(Color.lookTag, in: Capsule()) }
+                }.font(.caption).monospacedDigit().foregroundStyle(Color.lookSoftInk)
             }
             Spacer()
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
     }
 
     /// `.ready` with no transcript segments means transcription ran and found no
@@ -378,7 +418,7 @@ struct RecordView: View {
             capture.onRecordingFinished = { directory, request in
                 Task {
                     await library.registerCapture(directory: directory, request: request)
-                    await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                    await library.processPendingTranscriptions(job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend)
                 }
             }
         }
@@ -412,7 +452,7 @@ private struct LevelRow: View {
     var body: some View {
         HStack {
             Text(label).frame(width: 100, alignment: .leading)
-            ProgressView(value: Double(value)).tint(.accentColor)
+            ProgressView(value: Double(value)).tint(Color.lookPrimary)
             Text("\(Int(value * 100))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
     }
@@ -773,7 +813,7 @@ struct TaskRow: View {
                     catch { remindersProblem = error.localizedDescription }
                 }
             }
-            .disabled(task.sentToReminders == true)
+            .disabled(task.sentToReminders == true || !library.recordings.contains { $0.id == task.recordingID && library.shareVisible($0) })
             Button("Delete", role: .destructive) { Task { await library.deleteActionItem(task) } }
         }
         .alert("Could not add to Reminders", isPresented: Binding(get: { remindersProblem != nil }, set: { if !$0 { remindersProblem = nil } })) {
@@ -817,7 +857,7 @@ struct SettingsView: View {
             }
             Text(settings.transcriptionChoice == nil
                  ? "Online transcription is off until the key is saved and the box above is ticked. Nothing is uploaded before that."
-                 : "Online transcription is on. Recordings are uploaded when you transcribe them, and automatically after a sync. ElevenLabs lists $0.20 per hour of audio.")
+                 : "Online transcription is on. Private recordings wait for local transcription. Other recordings are uploaded when you transcribe them, and automatically after a sync. ElevenLabs lists $0.20 per hour of audio.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -850,10 +890,16 @@ struct SettingsView: View {
             Text("A small model: long recordings are summarized in many parts, and results are rougher than a large model. For better quality, run a bigger one with Ollama through the OpenAI-compatible endpoint.")
                 .font(.caption).foregroundStyle(.secondary)
         case .httpEndpoint:
-            TextField("OpenAI-compatible endpoint", text: $settings.llmEndpoint)
-            TextField("Model", text: $settings.llmModel)
-            SecureField("API key (Keychain)", text: $settings.providerKeyDraft)
-            Button("Save API Key in Keychain") { settings.saveProviderKey() }
+            TextField("OpenAI-compatible endpoint", text: $settings.providerDraft.endpoint)
+            TextField("Model", text: $settings.providerDraft.model)
+            SecureField("API key (Keychain)", text: $settings.providerDraft.key)
+            HStack {
+                Button("Apply Provider") { settings.applyProvider() }
+                Button("Cancel Changes") { settings.cancelProviderChanges() }
+            }
+            Text(settings.llmConfiguration.map { "Active endpoint: \($0.endpoint.host ?? "") · \($0.model). Changes take effect when applied." }
+                 ?? "Provider inactive. Re-enter any existing API key and apply these settings to confirm the destination.")
+                .font(.caption).foregroundStyle(.secondary)
         case .claudeCLI:
             FilePathField(label: "claude executable", text: $settings.claudeExecutablePath,
                           kind: .executable, detected: settings.detectedExecutable(.claude))
@@ -966,6 +1012,7 @@ struct SettingsView: View {
             Section("Mac audio") {
                 Toggle("Show Mac audio recording", isOn: $settings.showMacRecording)
             }
+            LookSettingsSection()
             Section("About") {
                 let info = Bundle.main.infoDictionary
                 LabeledContent("Version", value: "\(info?["CFBundleShortVersionString"] as? String ?? "dev") (\(info?["CFBundleVersion"] as? String ?? "0"))")
@@ -975,17 +1022,20 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.lookGround)
+        .tint(Color.lookPrimary)
         // Here and not on its section, which does not exist while it is scrolled away.
         .sheet(isPresented: $gateway.showsRequest) { if let request = gateway.request { ConsentSheet(request: request, apps: gateway.apps).id(request.id) } }
         .navigationTitle("Settings")
         .confirmationDialog(
-            "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.\(settings.transcriptionMode == .online ? " All their audio is uploaded to \(settings.onlineHost)." : "")",
+            "Re-transcribe all \(library.recordings.count(where: { $0.mediaRelativePath != nil })) recording(s) with the current model and language setting? This replaces existing transcripts and summaries.\(settings.transcriptionMode == .online ? " Private recordings are skipped. Other audio is uploaded to \(settings.onlineHost)." : "")",
             isPresented: $confirmingRetranscribeAll,
             titleVisibility: .visible
         ) {
             Button("Re-transcribe All", role: .destructive) {
                 Task {
-                    await library.retranscribeAll(job: settings.transcriptionChoice, summaryBackend: settings.autoSummarize ? settings.summaryBackend : nil)
+                    await library.retranscribeAll(job: settings.transcriptionChoice, summaryBackend: settings.automaticSummaryBackend)
                 }
             }
         }
@@ -1056,9 +1106,10 @@ struct FeatureHeader: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 50)).foregroundStyle(Color.accentColor)
-            Text(title).font(.title.bold())
-            Text(subtitle).multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Image(systemName: symbol).font(.system(size: 34, weight: .medium)).foregroundStyle(Color.lookPrimary)
+                .frame(width: 76, height: 76).background(Color.lookTag, in: Circle())
+            Text(title).font(.system(.title, design: .serif).bold()).foregroundStyle(Color.lookInk)
+            Text(subtitle).multilineTextAlignment(.center).foregroundStyle(Color.lookSoftInk)
         }
     }
 }

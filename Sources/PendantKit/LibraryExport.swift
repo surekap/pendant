@@ -62,9 +62,10 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
     /// this export.
     public static func make(recordings: [LibraryRecording], owner: OwnerProfile, merged: [MergedRecordings.Entry], now: Date) -> LibraryExport {
         let library = Set(recordings.map(\.id)), ends = mergeEnds(recordings: recordings, merged: merged)
+        let hidden = MergedRecordings.privateIDs(marked: Set(recordings.filter(\.isPrivate).map(\.id)), ends: ends)
         let mergedAway = Set(ends.filter { library.contains($0.key) && library.contains($0.value) }.keys)
         let exported = recordings.filter { !mergedAway.contains($0.id) }.compactMap { recording -> Recording? in
-            guard case .pendant = recording.source, recording.processingState == .ready, !recording.isPrivate else { return nil }
+            guard case .pendant = recording.source, recording.processingState == .ready, !hidden.contains(recording.id) else { return nil }
             let changed = recording.audioChangedAt ?? recording.createdAt
             guard now.timeIntervalSince(changed) >= settleTime else { return nil } // also false when `changed` is in the future
             let lines = lines(of: recording, owner: owner)
@@ -136,6 +137,9 @@ public struct LibraryExport: Encodable, Equatable, Sendable {
     /// A damaged `library.json` or `merged-recordings.json` throws: a silent loss would leave copies in the other program.
     public static func read(root: URL, now: Date = Date()) throws -> LibraryExport {
         try requireLibraryFolder(root)
+        guard RecordingAccess(root: root).pendantHistoryAvailable else {
+            throw LibraryExportError.unreadable("Restore the Pendant deletion and conversation history before exporting.")
+        }
         let recordings: [LibraryRecording]
         do { recordings = try LocalLibraryStore.readOnlyRecordings(in: root) } catch {
             throw LibraryExportError.unreadable("library.json cannot be read, so nothing was exported")

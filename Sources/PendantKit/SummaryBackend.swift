@@ -45,13 +45,41 @@ extension SummaryBackend {
     }
 }
 
+/// A check runs for every request, including subsequent chunks and transport retries.
+public typealias SendCheck = @Sendable () async throws -> Void
+
+public extension SummaryBackend {
+    func checking(_ check: @escaping SendCheck) -> any SummaryBackend {
+        if let http = self as? HTTPSummaryBackend {
+            return HTTPSummaryBackend(configuration: http.configuration, provider: http.provider.checking(check))
+        }
+        return CheckedSummaryBackend(base: self, check: check)
+    }
+}
+
+private struct CheckedSummaryBackend: SummaryBackend {
+    let base: any SummaryBackend
+    let check: SendCheck
+    var maximumInputCharacters: Int { base.maximumInputCharacters }
+
+    func complete(system: String, transcript: String) async throws -> SummaryCompletion {
+        try await check()
+        return try await base.complete(system: system, transcript: transcript)
+    }
+
+    func completeSummary(system: String, transcript: String) async throws -> SummaryCompletion {
+        try await check()
+        return try await base.completeSummary(system: system, transcript: transcript)
+    }
+}
+
 /// Wraps the existing OpenAI-compatible transport. `jsonMode` is always on
 /// here: a summary is the only caller of `OptionalLLMProvider`, and every
 /// request benefits from asking for structured output when the endpoint
 /// supports it.
 public struct HTTPSummaryBackend: SummaryBackend {
-    private let configuration: OptionalLLMConfiguration
-    private let provider: OptionalLLMProvider
+    fileprivate let configuration: OptionalLLMConfiguration
+    fileprivate let provider: OptionalLLMProvider
 
     public init(configuration: OptionalLLMConfiguration, provider: OptionalLLMProvider = OptionalLLMProvider()) {
         self.configuration = configuration

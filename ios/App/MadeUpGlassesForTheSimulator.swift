@@ -2,8 +2,8 @@
 import Foundation
 import PendantKit
 
-/// The simulator has no Bluetooth headset. Start the app with `-madeUpGlasses list|choices|recording|silent|paused` to see the
-/// screens, and with `-madeUpScreen clip -madeUpDraft ready|download|none -Phone.quickTexts '<true/>'` to see one recording. The
+/// The simulator has no Bluetooth headset. Start the app with `-madeUpGlasses list|ready|choices|recording|silent|paused` to
+/// see the screens (`ready`: they are chosen, for the live text), and with `-madeUpScreen clip -madeUpDraft ready|download|none -Phone.quickTexts '<true/>'` to see one recording. The
 /// sound is a tone, made here.
 @MainActor
 final class MadeUpGlasses: MicrophoneInput {
@@ -41,10 +41,11 @@ final class MadeUpGlasses: MicrophoneInput {
         }
         let settings = UserDefaults(suiteName: "madeUpGlasses")!
         settings.removePersistentDomain(forName: "madeUpGlasses")
+        if what == "ready" { settings.set(try? JSONEncoder().encode(microphone.connected[0]), forKey: Glasses.headsetKey) }
         let glasses = Glasses(microphone: microphone, folder: folder, settings: settings, askPermission: { true }, notify: { _ in })
         Task {
             try? await Task.sleep(for: .seconds(2))
-            guard what != "list" else { return }
+            guard what != "list", what != "ready" else { return }
             await glasses.press()
             guard what != "choices" else { return }
             glasses.choose(microphone.connected[0])

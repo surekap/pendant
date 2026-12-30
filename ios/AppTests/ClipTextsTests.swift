@@ -170,6 +170,39 @@ final class ClipTextsTests: XCTestCase {
         XCTAssertLessThan(heard.seconds - before, 45, "not from the beginning")
     }
 
+    /// One quiet line in the list: the result when nobody spoke, or else what happens with the draft.
+    func testTheLineOfTheList() {
+        func line(_ level: Float, _ speech: TimeInterval, _ status: ClipStatus) -> String? {
+            var meter = SoundMeter()
+            meter.add((0..<64_000).map { level * sin(Float($0) / 6) })
+            return ClipTexts.line(SoundCheck(meter, speech: speech), status)
+        }
+        XCTAssertEqual(ClipTexts.line(nil, .waits), "Checking the sound")
+        XCTAssertEqual(line(0, 0, .noText), "No sound")
+        XCTAssertEqual(line(0.3, 0, .waits), "Sound, but no speech found")
+        XCTAssertEqual(line(0.3, 4, .waits), "The draft comes soon")
+        XCTAssertEqual(line(0.3, 4, .off), "No text: drafts are off")
+        XCTAssertEqual(line(0.3, 4, .noText), "Speech heard")
+        // The person asked for a draft of a quiet clip.
+        XCTAssertEqual(line(0, 0, .making(0.5)), "Making the draft… 50%")
+        XCTAssertEqual(line(0, 0, .problem("It did not work")), "It did not work")
+    }
+
+    /// Nil: the row shows the draft.
+    func testWhatIsMoreImportantThanTheDraft() {
+        func meter(_ sample: (Int) -> Float) -> SoundMeter {
+            var meter = SoundMeter()
+            meter.add((0..<64_000).map(sample))
+            return meter
+        }
+        let speech = SoundCheck(meter { 0.3 * sin(Float($0) / 6) }, speech: 4), clicks = SoundCheck(meter { $0 % 8_000 < 48 ? 0.05 : 0 }, speech: 1)
+        XCTAssertNil(ClipTexts.line(speech, .done, hasText: true, damaged: 0, isPreparing: false))
+        XCTAssertEqual(ClipTexts.line(clicks, .done, hasText: true, damaged: 0, isPreparing: false), "Mostly clicks, some words found")
+        XCTAssertEqual(ClipTexts.line(speech, .done, hasText: true, damaged: 2, isPreparing: false), "Parts that cannot be read: 2")
+        XCTAssertEqual(ClipTexts.line(speech, .done, hasText: true, damaged: 2, isPreparing: true), "Preparing the sound…")
+        XCTAssertEqual(ClipTexts.line(speech, .waits, hasText: false, damaged: 0, isPreparing: false), "The draft comes soon")
+    }
+
     func testClicksAreNoSpeechAlsoWithWordsOfTheEngine() {
         var meter = SoundMeter()
         meter.add((0..<64_000).map { $0 % 8_000 < 48 ? 0.05 : 0 })
@@ -451,11 +484,10 @@ final class ClipTextsTests: XCTestCase {
         XCTAssertEqual(calls.count, 2, "the cancelled one never began")
     }
 
-    /// The marks are the same, but the Mac does not get these recordings.
-    func testTheMarkOfAGlassesDraft() throws {
+    /// The Mac gets these recordings too.
+    func testTheMarkOfADraft() throws {
         let line = QuickText.Line(id: UUID(), start: start, end: start, text: "Hello")
         XCTAssertTrue(try XCTUnwrap(QuickShare.text([line])).hasPrefix("DRAFT: made on iPhone, not checked. The final text comes from the Mac.\n"))
-        XCTAssertTrue(try XCTUnwrap(QuickShare.text([line], from: .glasses)).hasPrefix("DRAFT: made on iPhone, not checked.\n"))
-        XCTAssertNil(QuickShare.text([], from: .glasses))
+        XCTAssertNil(QuickShare.text([]))
     }
 }

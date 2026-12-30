@@ -520,6 +520,14 @@ final class PhoneLinkServerTests: XCTestCase {
 }
 
 final class PhoneLinkSettingsTests: XCTestCase {
+    func testRemovingCodeLeavesOnlyTheIndependentlyEnabledRoute() {
+        let both = PhoneRoutes(tailscale: true, iCloud: true)
+        XCTAssertEqual(both.label, "Tailscale and iCloud")
+        XCTAssertEqual(both.removingCode(stopBoth: false).label, "iCloud")
+        XCTAssertEqual(both.removingCode(stopBoth: true).label, "Off")
+        XCTAssertEqual(PhoneRoutes(tailscale: true, iCloud: false).removingCode(stopBoth: false).label, "Off")
+    }
+
     func testCollectorAndPort() throws {
         let name = "PhoneLinkTests-\(UUID().uuidString)", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -697,5 +705,66 @@ final class PhoneAudioCacheTests: XCTestCase {
         let cache = PhoneAudioCache(libraryFolder: root)
         do { _ = try await cache.copy(of: source, for: LibraryRecording(title: "", source: .pendant(deviceName: ""))); XCTFail("made") } catch {}
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("PhoneAudio").path), [])
+    }
+}
+
+// Exercise the inner HTTP router in isolation in the existing socket tests.
+extension PhoneLinkServer {
+    init(port: Int, key: String, handlers: PhoneLinkHandlers, address: @escaping @Sendable () -> String?, allowsPeer: @escaping @Sendable (String) -> Bool,
+         limits: Limits = Limits(), answers: (@Sendable (String, Int) async -> Bool)? = nil, onState: @escaping @Sendable (State) -> Void = { _ in }) {
+        self.init(port: port, router: PhoneLinkRouter(key: key, handlers: handlers), address: address, allowsPeer: allowsPeer, limits: limits,
+                  answers: answers ?? { host, port in await PhoneLinkConnection.selfCheck(host: host, port: port, limit: limits.selfCheck, expecting: "HTTP/1.1 ") }, onState: onState)
+    }
+}
+
+extension PhoneLinkServerTests {
+    func testDirectLinkVerifiesPeerAndReplyAndRejectsReplays() async throws {
+        let mac = try TestMac(), address = Address()
+        let port = States()
+        let router = DirectLinkRouter(key: key, handlers: mac.handlers, address: { address.host }, port: {
+            if case .listening(_, let value) = port.last { return value }
+            return 0
+        })
+        let server = PhoneLinkServer(port: 0, router: router, address: { "127.0.0.1" }, allowsPeer: { $0 == "127.0.0.1" },
+                                     limits: .init(), answers: { _, _ in true }, onState: { port.add($0) })
+        await server.start()
+        addTeardownBlock { await server.stop() }
+        try await wait("secure router") { if case .listening = port.last { return true }; return false }
+        guard case .listening(_, let number) = port.last else { return XCTFail() }
+        let code = PhoneLinkCode(host: "127.0.0.1", port: number, key: key)
+        let link = try DirectLink(code), session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: URL(string: "http://127.0.0.1:\(number)/v1/hello")!)
+        let unknown = HTTPRequestHead(method: "POST", target: "/v2/send/\(UUID())", headers: ["content-length": "4000000"])
+        XCTAssertEqual(router.refusal(unknown)?.status, 401)
+        let old = try await call(number, "GET", "/v1/hello")
+        XCTAssertEqual(old.1.statusCode, 503, "an old iPhone app sets pages aside after 400")
+        let oldPages = HTTPRequestHead(method: "POST", target: "/v1/pages", headers: ["content-length": "4000", "authorization": "Bearer \(key)"])
+        XCTAssertEqual(router.refusal(oldPages)?.status, 503)
+        XCTAssertEqual(router.refusal(HTTPRequestHead(method: "GET", target: "/other", headers: [:]))?.status, 400)
+        XCTAssertEqual(mac.counts.contacts + mac.counts.bundles, 0)
+        let secret = Data("private test payload".utf8)
+        let upload = try await link.prepare(request, body: secret, session: session)
+        XCTAssertNil(upload.request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(upload.body.range(of: secret))
+        let good = try await link.prepare(request, body: Data(), session: session)
+        let (bytes, response) = try await session.upload(for: good.request, from: good.body)
+        let answer = try link.response(original: good.request, data: bytes, response: response)
+        XCTAssertEqual(answer.1.statusCode, 200)
+        XCTAssertNoThrow(try PhoneLink.decoder.decode(HelloAnswer.self, from: answer.0))
+        XCTAssertThrowsError(try link.response(original: good.request, data: answer.0, response: response))
+        XCTAssertThrowsError(try link.response(original: upload.request, data: bytes, response: response))
+        let replay = try await session.upload(for: good.request, from: good.body)
+        XCTAssertEqual((replay.1 as? HTTPURLResponse)?.statusCode, 401)
+        for destination in [nil, "100.64.0.2"] as [String?] {
+            address.host = destination
+            do {
+                _ = try await link.prepare(request, body: secret, session: session)
+                XCTFail("Unverified peer received an upload")
+            } catch {}
+        }
+        address.host = code.host
+        let restored = try await link.exchange(request, body: Data(), session: session)
+        XCTAssertEqual(restored.1.statusCode, 200)
     }
 }

@@ -1,11 +1,11 @@
+#if canImport(Speech)
 import AVFAudio
 import Foundation
-import PendantKit
 import Speech
 import Synchronization
 
-/// Apple's speech engine for the live text. It works on this Mac only. This is the only file that uses the Speech framework.
-actor AppleLiveTranscriber: LiveTranscriber {
+/// Apple's speech engine for the live text. It works on this device only. The Mac and the iPhone use the same one.
+public actor AppleLiveTranscriber: LiveTranscriber {
     /// The readers of the results use it at the same time as `hear`.
     private final class MapBox: Sendable { let map = Mutex(LiveTimeMap()) }
 
@@ -19,6 +19,11 @@ actor AppleLiveTranscriber: LiveTranscriber {
     private static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private var running: Running?
 
+    private let endLimit: Duration
+
+    /// `endLimit`: how long the last text may take. After a long catch-up it needs more time.
+    public init(endLimit: Duration = .seconds(10)) { self.endLimit = endLimit }
+
     private static func module(_ locale: String) -> SpeechTranscriber {
         SpeechTranscriber(locale: Locale(identifier: locale), transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
                           attributeOptions: [.audioTimeRange, .transcriptionConfidence])
@@ -26,23 +31,23 @@ actor AppleLiveTranscriber: LiveTranscriber {
 
     // MARK: - Models
 
-    static func offered() async -> Set<String> { Set(await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }) }
+    public static func offered() async -> Set<String> { Set(await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) }) }
 
     /// Not `AssetInventory.status`: it says "supported" about a model that is there, until this app reserved it.
-    static func isInstalled(_ recognizer: LiveRecognizer) async -> Bool {
+    public static func isInstalled(_ recognizer: LiveRecognizer) async -> Bool {
         await SpeechTranscriber.installedLocales.contains { $0.identifier(.bcp47) == recognizer.locale }
     }
 
-    /// Only after a click of the user. The download reserves the language for this app, and macOS allows only a few: the
+    /// Only after a click of the user. The download reserves the language for this app, and the system allows only a few: the
     /// ones that `plan` does not need are given back.
-    static func download(_ recognizer: LiveRecognizer, plan: Set<String>) async throws {
+    public static func download(_ recognizer: LiveRecognizer, plan: Set<String>) async throws {
         for old in await AssetInventory.reservedLocales where !plan.contains(old.identifier(.bcp47)) { await AssetInventory.release(reservedLocale: old) }
         try await AssetInventory.assetInstallationRequest(supporting: [module(recognizer.locale)])?.downloadAndInstall()
     }
 
     // MARK: - The session
 
-    func start(_ recognizers: [LiveRecognizer]) async throws -> AsyncThrowingStream<LivePiece, Error> {
+    public func start(_ recognizers: [LiveRecognizer]) async throws -> AsyncThrowingStream<LivePiece, Error> {
         await cancel()
         let modules = recognizers.map { Self.module($0.locale) }
         let analyzer = SpeechAnalyzer(modules: modules)
@@ -78,7 +83,7 @@ actor AppleLiveTranscriber: LiveTranscriber {
         return LivePiece(recognizer: recognizer, words: words, end: map.range(result.range.end.seconds, result.range.end.seconds).upperBound, isFinal: result.isFinal)
     }
 
-    func hear(_ samples: [Float], at time: TimeInterval) async {
+    public func hear(_ samples: [Float], at time: TimeInterval) async {
         guard let running, !samples.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: AVAudioFrameCount(samples.count)),
               let sound = buffer.int16ChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
@@ -88,12 +93,12 @@ actor AppleLiveTranscriber: LiveTranscriber {
     }
 
     /// Waits for the last text, but not for ever: the next session waits too.
-    func finish() async {
+    public func finish() async {
         guard let ending = running else { return }
         running = nil
         ending.input.finish()
         let limit = Task {
-            try await Task.sleep(for: .seconds(10))
+            try await Task.sleep(for: endLimit)
             await ending.analyzer.cancelAndFinishNow()
         }
         try? await ending.analyzer.finalizeAndFinishThroughEndOfInput()
@@ -109,3 +114,4 @@ actor AppleLiveTranscriber: LiveTranscriber {
         await old.analyzer.cancelAndFinishNow()
     }
 }
+#endif
